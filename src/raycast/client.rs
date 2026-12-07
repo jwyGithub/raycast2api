@@ -176,11 +176,12 @@ impl RaycastClient {
     /// the real client carry *no* DeviceId and no signature pair, so
     /// `device_id` is `None` there.
     ///
-    /// The `accept-encoding` values are the exact strings got/undici generate
-    /// (measured against the bundled Node's stacks, 2026-11-23). They are set
-    /// explicitly so reqwest sends byte-identical headers; the tower-http
-    /// decompression layer only injects its own value when the header is
-    /// absent, so responses still get transparently decompressed.
+    /// The `accept-encoding` values are the exact strings the real client's
+    /// two stacks send (verified against Charles captures 2026-12-07; the
+    /// per-stack derivations are documented on `Transport::accept_encoding`).
+    /// They are set explicitly so reqwest sends byte-identical headers; the
+    /// tower-http decompression layer only injects its own value when the
+    /// header is absent, so responses still get transparently decompressed.
     fn base_headers(
         &self,
         transport: Transport,
@@ -301,6 +302,100 @@ impl RaycastClient {
             attempt.fail(error);
         }
         result
+    }
+
+    /// Background title-generation POST (`source:"ai_chat_title"`), byte-level
+    /// mirror of the real client's post-first-turn request (2026-12-07 capture):
+    /// same signed chat transport and endpoint as [`Self::chat`], non-streaming
+    /// body, response discarded. Never fails the caller — the title has no
+    /// gateway-visible effect, so any transport/HTTP error is swallowed after
+    /// logging. Bypasses `send()`/statistics entirely: a title request is not
+    /// an inference attempt and must not appear in usage stats.
+    pub(crate) async fn send_title_background(&self, email: &str, token: &str, device_id: &str, body: &str) {
+        let timestamp = unix_secs().to_string();
+        let signature = calculate_signature_v2(
+            &timestamp,
+            device_id,
+            body,
+            &self.settings.raycast_signature_secret,
+        );
+        let mut headers = self.base_headers(
+            Transport::ChatFetch,
+            token,
+            Some(device_id),
+            Some((&timestamp, &signature)),
+        );
+        headers.insert("Content-Type", HeaderValue::from_static("application/json"));
+        headers.insert("Accept", HeaderValue::from_static("application/json"));
+
+        #[cfg(test)]
+        let url = self.chat_url.as_deref().unwrap_or(RAYCAST_API_URL);
+        #[cfg(not(test))]
+        let url = RAYCAST_API_URL;
+        let request = match self
+            .chat_http
+            .post(url)
+            .headers(headers)
+            .body(body.to_owned())
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+        {
+            Ok(request) => request,
+            Err(error) => {
+                crate::log::trace::warn_once(
+                    "title-build-failed",
+                    &format!("background title request build failed: {error}"),
+                );
+                return;
+            }
+        };
+        // Direct execute on the account-bound chat pool, bypassing send(): no
+        // statistics Attempt, no account rotation, no retry.
+        let channels = match self.request_channels(Transport::ChatFetch) {
+            Ok(channels) => channels,
+            Err(error) => {
+                crate::log::trace::warn_once(
+                    "title-channel-failed",
+                    &format!("background title request has no channel: {error}"),
+                );
+                return;
+            }
+        };
+        let started = std::time::Instant::now();
+        for (_, client) in channels {
+            match tokio::time::timeout(self.settings.upstream_timeout(), client.execute(request))
+                .await
+            {
+                Ok(Ok(response)) => {
+                    let status = response.status().as_u16();
+                    // Drain (bounded) so the connection returns to the pool.
+                    let _ =
+                        tokio::time::timeout(std::time::Duration::from_secs(5), response.bytes())
+                            .await;
+                    crate::trace_info!(
+                        "title",
+                        "background title sent account={email} status={status} elapsed={}ms",
+                        started.elapsed().as_millis(),
+                    );
+                    return;
+                }
+                Ok(Err(error)) => {
+                    crate::trace_info!(
+                        "title",
+                        "background title request failed account={email}: {error}",
+                    );
+                    return;
+                }
+                Err(_) => {
+                    crate::trace_info!(
+                        "title",
+                        "background title request timed out account={email}",
+                    );
+                    return;
+                }
+            }
+        }
+        let _ = email;
     }
 
     /// Fetch the account's model list and format the gateway model IDs.

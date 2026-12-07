@@ -14,8 +14,8 @@ use reqwest::Client;
 pub enum Transport {
     /// AI 对话(`POST /ai/chat_completions`):内嵌 Node 的 undici `fetch`。
     /// UA 用 `x-Windows Version` 变体;undici 自动补 `accept-language: *`、
-    /// `sec-fetch-mode: cors`、`accept-encoding: gzip, deflate`(Node
-    /// 26.13.1 实测);
+    /// `sec-fetch-mode: cors`、`accept-encoding: br, gzip, deflate, zstd`
+    /// (2026-12-07 真机抓包,br 在前);
     /// ALPN 全量协商,服务端选 h2 即 h2。
     ChatFetch,
     /// 其余 API(got 实例,`prefixUrl .../api/v1`):/me、/ai/credits、
@@ -27,13 +27,16 @@ pub enum Transport {
 }
 
 impl Transport {
-    /// got/undici 自动写入的 `accept-encoding`。chat 值用 Raycast 自带的
-    /// Node 26.13.1 二进制实测(`fetch()` 全局 undici → `gzip, deflate`,
-    /// 2026-11-25);got 按 brotli+zstd 能力检测拼 `gzip, deflate, br, zstd`
-    /// (index.mjs `vVt`/`yVt`,Node 26 两者皆可用)。
+    /// got/undici 自动写入的 `accept-encoding`。chat 值以 2026-12-07 真机
+    /// Charles 抓包为准:主对话与标题 POST 实发 `br, gzip, deflate, zstd`
+    /// (顺序如此,br 在前)。此前按 Raycast 内嵌 Node 26.13.1 的 undici
+    /// `fetch()` 实测写的 `gzip, deflate` 与线上行为不符 — 客户端实际通过
+    /// 自定义 undici dispatcher 显式带上了 brotli/zstd。got 系按 brotli+zstd
+    /// 能力检测拼 `gzip, deflate, br, zstd`(index.mjs `vVt`/`yVt`,Node 26
+    /// 两者皆可用;2026-12-07 抓包同值)。
     pub fn accept_encoding(self) -> &'static str {
         match self {
-            Self::ChatFetch => "gzip, deflate",
+            Self::ChatFetch => "br, gzip, deflate, zstd",
             Self::Got => "gzip, deflate, br, zstd",
         }
     }

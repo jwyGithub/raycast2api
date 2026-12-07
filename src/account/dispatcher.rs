@@ -270,6 +270,11 @@ impl AccountDispatcher {
                     let (peeked, response) =
                         peek_first_payload(response, self.client.settings.upstream_timeout()).await;
                     let Some(err) = peeked else {
+                        // 行为对齐:首轮对话后异步补发标题请求(真客户端
+                        // `ai_chat_title`),后台任务,失败静默,不占统计。
+                        // 挂在 peek 成功后:流内错误轮次不发标题(真客户端
+                        // 在 run 失败时同样跳过标题生成)。
+                        self.maybe_spawn_title(&client, &request, &account, &device_id, call);
                         let mut response = response;
                         response
                             .extensions_mut()
@@ -403,6 +408,40 @@ impl AccountDispatcher {
     /// message text gains the client's omission placeholder, mirroring how the
     /// official client handles images it cannot attach. Requests still go out
     /// (text-only) when everything fails.
+    ///
+    /// 首轮对话成功受理后异步补发会话标题请求(`ai_chat_title`,真客户端
+    /// 行为对齐):独立 tokio 任务,失败静默,不影响响应路径。上下文全部
+    /// 克隆进任务,持借用直接 spawn 会撞 'static。
+    fn maybe_spawn_title(
+        &self,
+        client: &RaycastClient,
+        request: &RaycastChatRequest,
+        account: &AccountRow,
+        device_id: &str,
+        call: &CallContext,
+    ) {
+        // 仅真实推理调用补标题:compaction/summarize 等内部调用的历史形状
+        // 可能恰好是"单条 user 消息"(巨型首消息触发压缩时),发标题反而假。
+        if call.call_type != "inference" {
+            return;
+        }
+        if !crate::raycast::title::is_first_turn(request) {
+            return;
+        }
+        let Some(body) = crate::raycast::title::build_title_body(request) else {
+            return;
+        };
+        let client = client.clone();
+        let email = account.email.clone();
+        let token = account.access_token.clone();
+        let device_id = device_id.to_string();
+        tokio::spawn(async move {
+            client
+                .send_title_background(&email, &token, &device_id, &body)
+                .await;
+        });
+    }
+
     async fn upload_attachments(
         &self,
         client: &RaycastClient,

@@ -12,6 +12,7 @@ pub mod parser;
 pub mod peek;
 pub mod sse;
 pub mod stream;
+pub mod title;
 pub mod wire;
 
 mod transport;

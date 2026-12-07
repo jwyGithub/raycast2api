@@ -508,9 +508,14 @@ pub fn apply_region(request: &mut RaycastChatRequest, region: &crate::geo::Regio
 /// - Caller text without one → the block is prepended, mirroring the real
 ///   client where user-preferences is the FIRST block of the suffix.
 /// - No caller text → the block becomes the whole value.
-fn with_user_preferences(system: Option<&str>, locale: &str, timezone: &str) -> Option<String> {
+fn with_user_preferences(
+    system: Option<&str>,
+    locale: &str,
+    timezone: &str,
+) -> Option<String> {
     let block = format!(
-        "{USER_PREFERENCES_OPEN}\n  The user has the following system preferences:\n  - Locale: {locale}\n  - Timezone: {timezone}\n  - Use these preferences only to format dates, times, numbers, units, and currencies in your answers. They do not indicate which language to respond in.\n{USER_PREFERENCES_CLOSE}"
+        "{USER_PREFERENCES_OPEN}\n  The user has the following system preferences:\n  - Display language: {locale}\n  - Regional format: {locale}\n  - Timezone: {timezone}\n  - Current Date: {}\n  - Respond in the language of the user's message, or in the display language when the message does not settle it. Use the regional format only to format dates, times, numbers, units, and currencies in your answers.\n{USER_PREFERENCES_CLOSE}",
+        crate::util::current_date()
     );
     let Some(system) = system.filter(|s| !s.trim().is_empty()) else {
         return Some(block);
@@ -779,19 +784,26 @@ mod image_tests {
     /// 原位替换(其余保留);无块 → 前置。
     #[test]
     fn user_preferences_block_injected_and_replaced() {
-        const EXPECTED: &str = "<user-preferences>\n  The user has the following system preferences:\n  - Locale: en-US\n  - Timezone: America/New_York\n  - Use these preferences only to format dates, times, numbers, units, and currencies in your answers. They do not indicate which language to respond in.\n</user-preferences>";
+        // 2026-12-07 抓包对齐:四行字段(Display language/Regional format/
+        // Timezone/Current Date)+ 语言指令行。Current Date 用当日日期。
+        let expected = format!(
+            "<user-preferences>\n  The user has the following system preferences:\n  - Display language: en-US\n  - Regional format: en-US\n  - Timezone: America/New_York\n  - Current Date: {}\n  - Respond in the language of the user's message, or in the display language when the message does not settle it. Use the regional format only to format dates, times, numbers, units, and currencies in your answers.\n</user-preferences>",
+            crate::util::current_date()
+        );
         // 无 system:块即全部。
         assert_eq!(
             with_user_preferences(None, "en-US", "America/New_York").as_deref(),
-            Some(EXPECTED)
+            Some(expected.as_str())
         );
 
-        // 有旧块:替换,timezone 跟新配置,块前文本保留。
-        let existing = "<user-preferences>\n  The user has the following system preferences:\n  - Locale: zh-CN\n  - Timezone: Asia/Shanghai\n  - Use these preferences only to format dates, times, numbers, units, and currencies in your answers. They do not indicate which language to respond in.\n</user-preferences>\n\n<memory_system>keep</memory_system>";
+        // 有旧块(旧格式也能被识别替换):替换,timezone 跟新配置,块前文本保留。
+        let existing = "<user-preferences>\n  The user has the following system preferences:\n  - Locale: zh-CN\n  - Timezone: Asia/Shanghai\n</user-preferences>\n\n<memory_system>keep</memory_system>";
         let replaced = with_user_preferences(Some(existing), "en-US", "America/New_York").unwrap();
         assert!(replaced.starts_with("<user-preferences>"));
-        assert!(replaced.contains("- Locale: en-US"));
+        assert!(replaced.contains("- Display language: en-US"));
+        assert!(replaced.contains("- Regional format: en-US"));
         assert!(replaced.contains("- Timezone: America/New_York"));
+        assert!(replaced.contains("- Current Date: "));
         assert!(!replaced.contains("Asia/Shanghai"));
         assert!(replaced.ends_with("<memory_system>keep</memory_system>"));
 
@@ -804,11 +816,11 @@ mod image_tests {
         // 空 system 同 None。
         assert_eq!(
             with_user_preferences(Some("  "), "en-US", "America/New_York").as_deref(),
-            Some(EXPECTED)
+            Some(expected.as_str())
         );
 
         // 块前有文本(奇偶形状/残留分隔符):前文 verbatim 保留。
-        let with_prefix = "<memory>recall</memory>\n\n<user-preferences>\n  The user has the following system preferences:\n  - Locale: zh-CN\n  - Timezone: Asia/Shanghai\n  - Use these preferences only to format dates, times, numbers, units, and currencies in your answers. They do not indicate which language to respond in.\n</user-preferences>\nBe brief";
+        let with_prefix = "<memory>recall</memory>\n\n<user-preferences>\n  - Timezone: Asia/Shanghai\n</user-preferences>\nBe brief";
         let replaced =
             with_user_preferences(Some(with_prefix), "en-US", "America/New_York").unwrap();
         assert!(replaced.starts_with("<memory>recall</memory>"));
@@ -819,13 +831,15 @@ mod image_tests {
     /// apply_region 字节幂等:两次应用与一次应用逐字节一致(分隔符归一为
     /// 单个空行;衰减会让线上 wire 漂移出 builder 断言的形状)。
     /// with_user_preferences 是 apply_region 的全部内容,直接对它断言。
+    /// 注意:Current Date 行随日期轮转,跨午夜连续应用可能不同 —— 测试在
+    /// 同一毫秒窗口内完成,实际风险可忽略,但理论上存在。
     #[test]
     fn apply_region_is_byte_idempotent() {
         for system in [
             None,
             Some("Be brief"),
             Some(
-                "<user-preferences>\n  The user has the following system preferences:\n  - Locale: zh-CN\n  - Timezone: Asia/Shanghai\n  - Use these preferences only to format dates, times, numbers, units, and currencies in your answers. They do not indicate which language to respond in.\n</user-preferences>\n\nBe brief",
+                "<user-preferences>\n  The user has the following system preferences:\n  - Timezone: Asia/Shanghai\n</user-preferences>\n\nBe brief",
             ),
         ] {
             let once = with_user_preferences(system, "en-US", "America/New_York").unwrap();
@@ -848,8 +862,10 @@ mod image_tests {
         canonical.system = Some("Be brief".into());
         let request = build_chat_request(&canonical, "openai", "test", &test_region_en(), false);
         let additional = request.additional_system_instructions.unwrap();
-        assert!(additional.contains("- Locale: en-US"));
+        assert!(additional.contains("- Display language: en-US"));
+        assert!(additional.contains("- Regional format: en-US"));
         assert!(additional.contains("- Timezone: Europe/Berlin"));
+        assert!(additional.contains("- Current Date: "));
         assert!(additional.contains("Be brief"));
     }
 
