@@ -15,3 +15,12 @@ pub struct Usage {
     /// Portion of the input that hit the provider cache.
     pub cached_tokens: u32,
 }
+
+impl Usage {
+    /// True when every count is zero — a finish frame that arrived without
+    /// token accounting (usage may ride on a later frame; see the stream
+    /// layer's held-finish logic).
+    pub fn is_empty(&self) -> bool {
+        self.input_tokens == 0 && self.output_tokens == 0 && self.cached_tokens == 0
+    }
+}

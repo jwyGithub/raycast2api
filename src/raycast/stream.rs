@@ -15,11 +15,13 @@ use async_stream::stream;
 use futures_util::{Stream, StreamExt, future::BoxFuture};
 
 use crate::core::event::CanonicalEvent;
+use crate::core::response::FinishReason;
+use crate::core::usage::Usage;
 use crate::log::context as debug;
 use crate::log::format::{DeltaLogBuffer, truncate_for_log};
 use crate::log::store::RequestLogStore;
 
-use super::parser::parse_events;
+use super::parser::{extract_late_usage, parse_events};
 use super::sse::SseDecoder;
 
 use std::sync::Arc;
@@ -217,6 +219,9 @@ fn decode_events(
 
         // 读循环的退出原因:EOF / 读超时 / 传输错误,断流时写进日志和 attempt。
         let mut exit_reason = String::from("EOF (upstream closed the connection)");
+        // 已解析但暂缓下发的 Finish(reason, usage):finish 帧缺 usage 时挂起,
+        // 等迟到 usage 帧或流结束再补发,保证统计拿到完整 token 数。
+        let mut held_finish: Option<(FinishReason, Usage)> = None;
         loop {
             let chunk = match tokio::time::timeout(timeout, bytes.next()).await {
                 Ok(Some(chunk)) => chunk,
@@ -256,14 +261,78 @@ fn decode_events(
                     seen_notifications = notifications.len();
                 }
 
-                let events = parse_events(&payload, &mut notifications);
-                // Settle before yielding any delta from a payload that also carries Finish.
-                if let Some(attempt) = &attempt {
+                let mut events = parse_events(&payload, &mut notifications);
+                // A finish frame without usage is held back: some providers
+                // (gemini, captured 2026-12-07) ride the token accounting on a
+                // later frame — the `{"complete":true}` sentinel, a dedicated
+                // usage frame, or any other trailing payload. While a finish
+                // is held, no Finish event may reach the adapters (they stop
+                // at Finish and would end the stream before the late usage).
+                if held_finish.is_none() {
+                    let mut held_now = false;
                     for event in &events {
                         match event {
-                            CanonicalEvent::Finish { .. } => attempt.finish("completed", None),
-                            CanonicalEvent::Error { message, .. } => attempt.finish("failed", Some(message)),
+                            CanonicalEvent::Finish { reason, usage } if usage.is_empty() => {
+                                held_finish = Some((*reason, *usage));
+                                held_now = true;
+                            }
+                            CanonicalEvent::Finish { .. } => {
+                                if let Some(attempt) = &attempt {
+                                    attempt.finish("completed", None);
+                                }
+                            }
+                            CanonicalEvent::Error { message, .. } => {
+                                if let Some(attempt) = &attempt {
+                                    attempt.finish("failed", Some(message));
+                                }
+                            }
                             _ => {}
+                        }
+                    }
+                    if held_now {
+                        events.retain(|event| {
+                            !matches!(event, CanonicalEvent::Finish { usage, .. } if usage.is_empty())
+                        });
+                    }
+                } else {
+                    // A finish is already held. Terminal accounting moves out of
+                    // the branch split below only for the held frame, so any
+                    // stray events here must still be accounted: an Error after
+                    // the finish frame still fails the Attempt (it is what the
+                    // adapters see first), and an empty-usage Finish must be
+                    // dropped — letting it through would end the stream on the
+                    // wrong reason (e.g. Stop instead of the held ToolCalls)
+                    // and leave the Attempt to be recorded as cancelled.
+                    for event in &events {
+                        match event {
+                            CanonicalEvent::Error { message, .. } => {
+                                if let Some(attempt) = &attempt {
+                                    attempt.finish("failed", Some(message));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    events.retain(
+                        |event| !matches!(event, CanonicalEvent::Finish { usage, .. } if usage.is_empty()),
+                    );
+                    // Merge the late usage into the held finish: a usage frame,
+                    // or a finish-shaped frame that carries usage (e.g. the
+                    // `{"complete":true,"usage":{...}}` sentinel). The held
+                    // frame's reason (tool_calls/stop/...) is authoritative.
+                    let late = events.iter().find_map(|event| match event {
+                        CanonicalEvent::Finish { usage, .. } if !usage.is_empty() => Some(*usage),
+                        _ => None,
+                    })
+                    .or_else(|| extract_late_usage(&payload));
+                    if let Some(late) = late {
+                        let (reason, _) = held_finish.take().unwrap();
+                        events.retain(
+                            |event| !matches!(event, CanonicalEvent::Finish { .. }),
+                        );
+                        events.push(CanonicalEvent::Finish { reason, usage: late });
+                        if let Some(attempt) = &attempt {
+                            attempt.finish("completed", None);
                         }
                     }
                 }
@@ -336,6 +405,17 @@ fn decode_events(
         // 流结束:刷出残留的缓冲。
         text_log.flush(&id);
 
+        // 挂起的 Finish(缺 usage 的 finish 帧等到了流尾也没等来 usage 帧):
+        // 原样补发,token 数为零,语义与改动前的立即下发一致。
+        if let Some((reason, usage)) = held_finish {
+            if let Some(attempt) = &attempt {
+                attempt.finish("completed", None);
+            }
+            log.update_response(&id, &payloads.join("\n"));
+            yield Ok(CanonicalEvent::Finish { reason, usage });
+            return;
+        }
+
         // 断流检测:整个流里既没有 Finish 也没有 Error 事件,就是上游
         // 静默掐断(连接被代理/上游重置)。发一个合成 Error 事件,让
         // 下游适配器能如实把失败传给客户端(Responses 会发
@@ -404,6 +484,119 @@ mod tests {
 
     fn finish() -> serde_json::Value {
         json!({"finish_reason":"stop","usage":{"input_tokens":1,"output_tokens":2}})
+    }
+
+    /// gemini 收尾形状(2026-12-07 抓包):finish 帧不带 usage,token 数挂在
+    /// `{"complete":true}` 哨兵帧上。Finish 必须合并到迟到 usage 才下发。
+    #[tokio::test]
+    async fn finish_without_usage_waits_for_late_usage_on_sentinel() {
+        let events: Vec<_> = canonical_events_with_retry(
+            response(&[
+                json!({"text":"calling tool"}),
+                json!({"finish_reason":"tool_calls","text":"","tool_calls":[
+                    {"id":"call_1","name":"Bash","arguments":"{}"}
+                ]}),
+                json!({"complete":true,"usage":{"input_tokens":5041,"output_tokens":996}}),
+            ]),
+            log(),
+            std::time::Duration::from_secs(20),
+            || panic!("a held finish must not be misread as truncation"),
+        )
+        .collect()
+        .await;
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert_eq!(events[0], text("calling tool"));
+        assert!(matches!(&events[1], CanonicalEvent::ToolCall(c) if c.id == "call_1"));
+        assert!(
+            matches!(&events[2], CanonicalEvent::Finish { reason: FinishReason::ToolCalls, usage }
+                if usage.input_tokens == 5041 && usage.output_tokens == 996),
+            "{events:?}"
+        );
+    }
+
+    /// 迟到 usage 成独立帧(非哨兵):同样要合并。
+    #[tokio::test]
+    async fn finish_without_usage_waits_for_late_usage_on_dedicated_frame() {
+        let events: Vec<_> = canonical_events_with_retry(
+            response(&[
+                json!({"text":"hi"}),
+                json!({"finish_reason":"stop"}),
+                json!({"usage":{"input_tokens":100,"output_tokens":50,"cached_tokens":10}}),
+            ]),
+            log(),
+            std::time::Duration::from_secs(20),
+            || panic!("a held finish must not be misread as truncation"),
+        )
+        .collect()
+        .await;
+        assert!(
+            matches!(&events.last(), Some(CanonicalEvent::Finish { usage, .. })
+                if usage.input_tokens == 100 && usage.output_tokens == 50 && usage.cached_tokens == 10),
+            "{events:?}"
+        );
+    }
+
+    /// 流尾也没等来 usage 帧:挂起的 Finish 原样下发(零 usage),不断流。
+    #[tokio::test]
+    async fn held_finish_flushes_at_stream_end_without_usage() {
+        let events: Vec<_> = canonical_events_with_retry(
+            response(&[json!({"text":"done"}), json!({"finish_reason":"stop"})]),
+            log(),
+            std::time::Duration::from_secs(20),
+            || panic!("a held finish must not be misread as truncation"),
+        )
+        .collect()
+        .await;
+        assert!(
+            matches!(events.last(), Some(CanonicalEvent::Finish { reason: FinishReason::Stop, usage })
+                if usage.is_empty()),
+            "{events:?}"
+        );
+    }
+
+    /// 哨兵帧自带 usage(gemini 无 finish_reason 的生图收尾变体):Finish 带 usage 下发。
+    #[tokio::test]
+    async fn complete_sentinel_with_usage_yields_nonempty_finish() {
+        let events: Vec<_> = canonical_events_with_retry(
+            response(&[json!({"complete":true,"usage":{"input_tokens":9,"output_tokens":4}})]),
+            log(),
+            std::time::Duration::from_secs(20),
+            || panic!("a held finish must not be misread as truncation"),
+        )
+        .collect()
+        .await;
+        assert!(
+            matches!(events.last(), Some(CanonicalEvent::Finish { usage, .. })
+                if usage.input_tokens == 9 && usage.output_tokens == 4),
+            "{events:?}"
+        );
+    }
+
+    /// 挂起 Finish 后,后续无 usage 的哨兵帧(如 `{"complete":true}`)不得
+    /// 穿透:它若成为适配器看到的第一个 Finish,流会以错误的 reason(Stop)
+    /// 结束,且挂起帧携带的真实 reason(如 tool_calls)丢失。空 Finish
+    /// 必须被丢弃,由 EOF 处刷新挂起帧。
+    #[tokio::test]
+    async fn empty_usage_finish_after_held_finish_does_not_penetrate() {
+        let events: Vec<_> = canonical_events_with_retry(
+            response(&[
+                json!({"text":"calling tool"}),
+                json!({"finish_reason":"tool_calls","text":"","tool_calls":[
+                    {"id":"call_1","name":"Bash","arguments":"{}"}
+                ]}),
+                json!({"complete":true}),
+            ]),
+            log(),
+            std::time::Duration::from_secs(20),
+            || panic!("a held finish must not be misread as truncation"),
+        )
+        .collect()
+        .await;
+        assert!(
+            matches!(events.last(), Some(CanonicalEvent::Finish { reason: FinishReason::ToolCalls, usage })
+                if usage.is_empty()),
+            "held frame's reason must survive a trailing empty finish: {events:?}"
+        );
     }
 
     fn text(s: &str) -> CanonicalEvent {

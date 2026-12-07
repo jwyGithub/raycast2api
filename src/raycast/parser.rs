@@ -14,6 +14,8 @@ use crate::core::message::ToolCall;
 use crate::core::response::FinishReason;
 use crate::core::usage::Usage;
 
+use serde_json::Value;
+
 use super::wire::{RaycastSseData, RaycastUsage};
 
 /// The sentinel some SSE producers use to mark end-of-stream.
@@ -166,9 +168,12 @@ pub fn parse_events(payload: &str, notifications: &mut Vec<String>) -> Vec<Canon
         // usage arriving on the preceding payload). Without a synthetic
         // Finish here the stream layer would treat the clean end as a
         // truncation and fail the request after all output was delivered.
+        // Usage on the sentinel itself must survive: some providers (gemini,
+        // captured 2026-12-07) send the finish frame WITHOUT usage and ride
+        // the token accounting on the sentinel frame instead.
         events.push(CanonicalEvent::Finish {
             reason: FinishReason::Stop,
-            usage: Usage::default(),
+            usage: usage(data.usage),
         });
     }
 
@@ -193,6 +198,23 @@ fn usage(raw: Option<RaycastUsage>) -> Usage {
         output_tokens: raw.output_tokens,
         cached_tokens: raw.cached_tokens,
     }
+}
+
+/// Pull a bare usage object out of a raw SSE payload that arrived *after* the
+/// finish frame. Some providers (gemini, captured 2026-12-07) end the stream
+/// with a `finish_reason` frame that carries NO usage, then ride the token
+/// accounting on a later payload (the `{"complete":true}` sentinel or a
+/// standalone usage frame). Returns `None` when the payload has no usage.
+pub fn extract_late_usage(payload: &str) -> Option<Usage> {
+    let value: Value = serde_json::from_str(payload).ok()?;
+    let raw = value.get("usage")?;
+    if !raw.is_object() {
+        return None;
+    }
+    let raw: RaycastUsage = serde_json::from_value(raw.clone()).ok()?;
+    let parsed = usage(Some(raw));
+    (parsed.input_tokens != 0 || parsed.output_tokens != 0 || parsed.cached_tokens != 0)
+        .then_some(parsed)
 }
 
 #[cfg(test)]
