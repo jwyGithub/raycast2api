@@ -167,6 +167,16 @@ impl AccountDispatcher {
         Ok(())
     }
 
+    /// 摘号:标记不可用,并清掉该账号的全部上传附件缓存条目(附件 ACL 绑定
+    /// 账号,摘号后其 fileId 不再可用,留着只占空间且换新 token 后也不该
+    /// 复用)。无缓存时仅标记。
+    fn remove_account(&self, email: &str, reason: &str) {
+        self.accounts.mark_unavailable(email, reason);
+        if let Some(cache) = &self.file_cache {
+            cache.purge_account(email);
+        }
+    }
+
     /// POST a chat request. Returns the streaming response on success (status
     /// already validated); the caller consumes `bytes_stream()`.
     ///
@@ -336,7 +346,7 @@ impl AccountDispatcher {
                                 note,
                                 message
                             );
-                            self.accounts.mark_unavailable(&account.email, &reason);
+                            self.remove_account(&account.email, &reason);
                             last_error = Some(GatewayError::Upstream { status, message });
                         }
                         StreamReaction::PassThrough => {
@@ -352,8 +362,7 @@ impl AccountDispatcher {
                     }
                 }
                 Err(err @ GatewayError::TokenInvalid { .. }) => {
-                    self.accounts
-                        .mark_unavailable(&account.email, "token 失效，无法续期");
+                    self.remove_account(&account.email, "token 失效，无法续期");
                     last_error = Some(err);
                 }
                 Err(err) => {
@@ -366,8 +375,7 @@ impl AccountDispatcher {
                             account.email,
                             err
                         );
-                        self.accounts
-                            .mark_unavailable(&account.email, &format!("账号不可用 ({err})"));
+                        self.remove_account(&account.email, &format!("账号不可用 ({err})"));
                         last_error = Some(err);
                         continue;
                     }
@@ -472,12 +480,7 @@ impl AccountDispatcher {
                 if !request.image_formats.contains(&media_type) {
                     return Err(GatewayError::BadRequest("模型不支持该图片格式".into()));
                 }
-                let content_hash = crate::raycast::builder::attachment_identity(
-                    &crate::core::message::Attachment::Inline {
-                        media_type: media_type.clone(),
-                        data: data.clone(),
-                    },
-                );
+                let content_hash = crate::raycast::builder::inline_identity(&data);
                 // 缓存命中:同账号同会话的同一张图,零上传直接引用
                 // (真客户端每轮只回放 fileId 的行为)。
                 if let Some(cache) = &self.file_cache
@@ -530,9 +533,11 @@ impl AccountDispatcher {
                     }
                 }
                 Err(error) => {
+                    // 下载失败 / 格式不支持 / 内容无效 / 上传失败都走这里:
+                    // 降级逻辑一致,日志用中性措辞避免误指原因。
                     crate::trace_warn!(
                         "dispatcher",
-                        "{} -> attachment download or upload failed, dropping image: {}",
+                        "{} -> attachment processing failed, dropping image: {}",
                         account.email,
                         error
                     );
@@ -589,8 +594,7 @@ impl AccountDispatcher {
             match result {
                 Ok(models) => return Ok(models),
                 Err(err @ GatewayError::TokenInvalid { .. }) => {
-                    self.accounts
-                        .mark_unavailable(&account.email, "token 失效，无法续期");
+                    self.remove_account(&account.email, "token 失效，无法续期");
                     last_error = Some(err);
                 }
                 Err(err) if err.is_account_dead() => {
@@ -600,8 +604,7 @@ impl AccountDispatcher {
                         account.email,
                         err
                     );
-                    self.accounts
-                        .mark_unavailable(&account.email, &format!("账号不可用 ({err})"));
+                    self.remove_account(&account.email, &format!("账号不可用 ({err})"));
                     last_error = Some(err);
                 }
                 Err(err) => return Err(err),
@@ -644,6 +647,151 @@ mod tests {
 
     fn sse(value: serde_json::Value) -> RaycastSseError {
         serde_json::from_value(value).unwrap()
+    }
+
+    /// 缓存集成:同账号同会话同内容图片只上传一次(mock 注册计数),第二轮
+    /// 命中缓存零上传;换会话或换账号不命中。走真实 FileIdCache(:memory:)。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn upload_attachments_caches_file_ids_per_account_and_thread() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let registers = Arc::new(AtomicUsize::new(0));
+        let counter = registers.clone();
+        // mock 上游:POST /register 返回注册 id(presigned PUT 指回本 mock 的
+        // /put),PUT /put 返回 200 —— upload_file 两个请求都得成功才算上传
+        // 完成。
+        let server = tokio::spawn(async move {
+            let put_url = format!("http://{address}/put");
+            axum::serve(
+                listener,
+                axum::Router::new()
+                    .route(
+                        "/register",
+                        axum::routing::post(move || {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                            let put_url = put_url.clone();
+                            async move {
+                                (
+                                    axum::http::StatusCode::OK,
+                                    json!({
+                                        "id": "file-cached",
+                                        "direct_upload": {
+                                            "url": put_url,
+                                            "headers": {}
+                                        }
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                        }),
+                    )
+                    .route(
+                        "/put",
+                        axum::routing::any(|| async { axum::http::StatusCode::OK }),
+                    ),
+            )
+            .await
+            .unwrap();
+        });
+        let state = crate::server::state::compact_test_state();
+        state
+            .accounts
+            .upsert(
+                &serde_json::from_value(json!({
+                    "user":{"email":"a@example.com"},
+                    "device_id":TEST_DEVICE_ID,
+                    "access_token":"tok"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        state
+            .accounts
+            .set_use_status("a@example.com", "enable")
+            .unwrap();
+        let mut dispatcher = state.dispatcher.clone();
+        dispatcher.client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        dispatcher.client.files_url = Some(format!("http://{address}/register"));
+
+        let png = |seed: u8| crate::core::message::Attachment::Inline {
+            media_type: "image/png".into(),
+            data: vec![0x89, b'P', seed],
+        };
+        let build = || {
+            let mut canonical = crate::core::request::CanonicalRequest::new(
+                crate::core::protocol::Protocol::ChatCompletions,
+                "client",
+            );
+            // 带图 user 消息占 message_index 0,与 pending_uploads 对齐。
+            canonical.messages = vec![crate::core::message::Message::with_attachments(
+                crate::core::message::Role::User,
+                "look",
+                vec![png(1)],
+            )];
+            let mut request = crate::raycast::builder::build_chat_request(
+                &canonical,
+                "openai",
+                "m",
+                &crate::geo::Region {
+                    locale: "en-US".into(),
+                    timezone: "UTC".into(),
+                },
+                false,
+            );
+            request.image_formats = vec!["image/png".into()];
+            request
+        };
+        let account = state.accounts.get("a@example.com").unwrap().unwrap();
+        // upload 走 send_got → request_channels 要求已选号;用 for_account
+        // 生成 Direct 路由的客户端(与 send_chat 内部一致)。
+        let upload_client = dispatcher.client.for_account(&account).unwrap();
+        let upload_client = &upload_client;
+
+        // 第一轮:真实上传,写缓存。
+        let mut first = build();
+        dispatcher
+            .upload_attachments(upload_client, &mut first, &account, TEST_DEVICE_ID)
+            .await;
+        assert_eq!(registers.load(Ordering::Relaxed), 1, "first turn uploads");
+        assert_eq!(
+            first.messages[0].content.attachments.as_ref().unwrap()[0].id,
+            "file-cached"
+        );
+
+        // 第二轮:同内容 → 缓存命中,零注册调用。
+        let mut second = build();
+        dispatcher
+            .upload_attachments(
+                upload_client,
+                &mut second,
+                &account,
+                TEST_DEVICE_ID,
+            )
+            .await;
+        assert_eq!(
+            registers.load(Ordering::Relaxed),
+            1,
+            "cache hit must not re-register"
+        );
+        assert_eq!(
+            second.messages[0].content.attachments.as_ref().unwrap()[0].id,
+            "file-cached"
+        );
+
+        // 不同内容:缓存未命中,再次上传。
+        let mut third = build();
+        third.pending_uploads[0].attachment = png(2);
+        dispatcher
+            .upload_attachments(
+                upload_client,
+                &mut third,
+                &account,
+                TEST_DEVICE_ID,
+            )
+            .await;
+        assert_eq!(registers.load(Ordering::Relaxed), 2, "new content uploads");
+        server.abort();
     }
 
     #[test]

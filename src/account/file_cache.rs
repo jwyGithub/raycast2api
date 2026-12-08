@@ -15,7 +15,13 @@
 //!   见 `rjt` 的 `r.has(e.id)` 逻辑;网关没有 id,内容哈希是最接近的替身)。
 //!
 //! 落盘而非进程内:网关重启不应丢缓存(客户端历史持久,重启后第二轮同样
-//! 应命中)。上限防膨胀:按行数 LRU 裁剪。
+//! 应命中)。上限防膨胀:按行数 LRU 裁剪(节流:每 256 次 put 触发一次裁剪)。
+//!
+//! 已知风险(接受,暂不处理):上游侧删除文件 / 账号 ACL 变更会让缓存条目
+//! 指向失效 fileId,后续轮次会一直引用死 id 直到 LRU 淘汰。上游目前没有
+//! "附件不存在"类结构化错误可供精确驱逐;若线上观察到该形态,在此加
+//! "引用失败 → 删条目" 的失效路径。账号摘除时 [`Self::purge_account`]
+//! 兜底清理整账号。
 
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
@@ -25,13 +31,21 @@ use crate::storage::db::{Db, blocking};
 /// 缓存条目上限(行数)。每行约 150 字节,10 万行 ~15 MB,足够。
 const MAX_ENTRIES: usize = 100_000;
 
+/// 每 N 次 put 触发一次 LRU 裁剪(裁剪带全表扫描,不能每次都跑)。
+const TRIM_EVERY: usize = 256;
+
 /// (账号, 会话, 内容 sha256) → fileId 的持久 LRU。
 pub struct FileIdCache {
     db: Db,
+    /// put 计数,用于节流 LRU 裁剪。原子计数,无需持锁跨操作。
+    puts: std::sync::atomic::AtomicUsize,
 }
 
 impl FileIdCache {
-    pub fn new(db: Db) -> Self {
+    /// 建表(幂等)。表创建失败(磁盘损坏 / 权限)返回错误而非 panic,
+    /// 与 `AppState::new` 的 `Result` 签名一致 —— 缓存失效只意味着每轮
+    /// 重传,不该炸启动。
+    pub fn new(db: Db) -> Result<Self, String> {
         {
             let mut conn = db.lock();
             conn.batch_execute(
@@ -44,9 +58,12 @@ impl FileIdCache {
                     PRIMARY KEY (account_email, thread_id, content_hash)
                 );",
             )
-            .unwrap_or_else(|e| panic!("create file_id_cache: {e}"));
+            .map_err(|e| format!("create file_id_cache table: {e}"))?;
         }
-        Self { db }
+        Ok(Self {
+            db,
+            puts: std::sync::atomic::AtomicUsize::new(0),
+        })
     }
 
     /// 查缓存。命中时顺带刷新 LRU 时间戳(写失败不影响读取)。
@@ -80,8 +97,9 @@ impl FileIdCache {
         })
     }
 
-    /// 写缓存(覆盖同键旧值),并裁剪超出上限的最旧条目。写失败仅记日志,
-    /// 不影响主链路(下一轮重传一次而已)。
+    /// 写缓存(覆盖同键旧值)。写失败仅记日志,不影响主链路(下一轮重传
+    /// 一次而已)。LRU 裁剪按 [`TRIM_EVERY`] 节流 —— 裁剪带全表扫描,常态
+    /// 容量下每次 put 都跑是纯浪费。
     pub fn put(&self, account_email: &str, thread_id: &str, content_hash: &str, file_id: &str) {
         blocking(|| {
             let mut conn = self.db.lock();
@@ -102,15 +120,23 @@ impl FileIdCache {
                 crate::trace_warn!("file-cache", "insert failed: {error}");
                 return;
             }
-            // LRU 裁剪:超出上限时删掉最旧的。
-            let trim = format!(
-                "DELETE FROM file_id_cache WHERE rowid IN (
-                    SELECT rowid FROM file_id_cache ORDER BY used_at ASC
-                    LIMIT MAX(0, (SELECT COUNT(*) FROM file_id_cache) - {MAX_ENTRIES})
-                );"
-            );
-            if let Err(error) = diesel::sql_query(&trim).execute(&mut *conn) {
-                crate::trace_warn!("file-cache", "trim failed: {error}");
+            // LRU 裁剪(节流):超出上限时删掉最旧的。
+            #[allow(clippy::manual_is_multiple_of)]
+            if self
+                .puts
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                % TRIM_EVERY
+                == 0
+            {
+                let trim = format!(
+                    "DELETE FROM file_id_cache WHERE rowid IN (
+                        SELECT rowid FROM file_id_cache ORDER BY used_at ASC
+                        LIMIT MAX(0, (SELECT COUNT(*) FROM file_id_cache) - {MAX_ENTRIES})
+                    );"
+                );
+                if let Err(error) = diesel::sql_query(&trim).execute(&mut *conn) {
+                    crate::trace_warn!("file-cache", "trim failed: {error}");
+                }
             }
         })
     }
@@ -134,9 +160,13 @@ fn unix_now() -> i64 {
 mod tests {
     use super::*;
 
+    fn cache() -> FileIdCache {
+        FileIdCache::new(Db::open(":memory:").unwrap()).unwrap()
+    }
+
     #[test]
     fn put_get_round_trip_and_overwrite() {
-        let cache = FileIdCache::new(Db::open(":memory:").unwrap());
+        let cache = cache();
         assert_eq!(cache.get("a@x.com", "thread", "hash1"), None);
         cache.put("a@x.com", "thread", "hash1", "file-1");
         assert_eq!(cache.get("a@x.com", "thread", "hash1"), Some("file-1".into()));
@@ -150,7 +180,7 @@ mod tests {
 
     #[test]
     fn purge_account_removes_only_that_account() {
-        let cache = FileIdCache::new(Db::open(":memory:").unwrap());
+        let cache = cache();
         cache.put("a@x.com", "t", "h", "f1");
         cache.put("b@x.com", "t", "h", "f2");
         cache.purge_account("a@x.com");
@@ -158,11 +188,26 @@ mod tests {
         assert_eq!(cache.get("b@x.com", "t", "h"), Some("f2".into()));
     }
 
+    /// 裁剪逻辑本体:手工塞满后下一次触发(过 TRIM_EVERY 门槛的 put)删掉
+    /// 最老的溢出条目。不真灌 10 万行 —— 那只测了 SQLite,不测我们的 SQL。
     #[test]
-    fn lru_trims_oldest_beyond_capacity() {
-        let cache = FileIdCache::new(Db::open(":memory:").unwrap());
+    fn lru_trim_drops_oldest_rows() {
+        let cache = cache();
+        let mut conn = cache.db.lock();
+        // 直接灌 MAX_ENTRIES + 5 行,used_at 递增保证"最老"确定。
+        let mut batch = String::from("BEGIN;");
         for i in 0..super::MAX_ENTRIES + 5 {
-            cache.put("a@x.com", "t", &format!("h{i}"), &format!("f{i}"));
+            batch.push_str(&format!(
+                "INSERT INTO file_id_cache VALUES ('a@x.com', 't', 'h{i}', 'f{i}', {i});"
+            ));
+        }
+        batch.push_str("COMMIT;");
+        conn.batch_execute(&batch).unwrap();
+        drop(conn);
+
+        // 触发一次节流窗口内的 put(计数器到 TRIM_EVERY 门槛才裁剪)。
+        for _ in 0..super::TRIM_EVERY {
+            cache.put("a@x.com", "t", "trigger", "trigger-file");
         }
         let mut conn = cache.db.lock();
         #[derive(QueryableByName)]
@@ -175,5 +220,31 @@ mod tests {
             .unwrap()
             .count;
         assert_eq!(count, super::MAX_ENTRIES as i64);
+        // 裁掉 6 行:溢出的 5 条(h0..h4)+ 触发行自己(trigger,used_at 最新
+        // 但总量超出 1)。h0..h4 与更早的都不在了,现存最老是 h5。
+        #[derive(QueryableByName)]
+        struct Hash {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            content_hash: String,
+        }
+        let oldest: Vec<Hash> =
+            diesel::sql_query("SELECT content_hash FROM file_id_cache ORDER BY used_at ASC LIMIT 1")
+                .load(&mut *conn)
+                .unwrap();
+        assert_eq!(oldest[0].content_hash, "h6", "oldest rows must be trimmed");
+        // 触发行存留(它是最新的)。
+        let trigger: Vec<Hash> = diesel::sql_query(
+            "SELECT content_hash FROM file_id_cache WHERE content_hash = 'trigger'",
+        )
+        .load(&mut *conn)
+        .unwrap();
+        assert_eq!(trigger.len(), 1);
+    }
+
+    /// `new` 对坏库返回错误而非 panic(:memory: 正常建表;这里验证签名)。
+    #[test]
+    fn new_is_fallible() {
+        let result = FileIdCache::new(Db::open(":memory:").unwrap());
+        assert!(result.is_ok());
     }
 }

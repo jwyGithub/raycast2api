@@ -228,23 +228,49 @@ fn pending_uploads(messages: &[Message], plan: &ReplayPlan) -> Vec<PendingUpload
 
 // --- Replay selection (client 2.15.1 `rjt` alignment) ----------------------
 
-/// Stable identity of one attachment across turns. The real client dedupes by
-/// its server-assigned attachment `id` (`rjt`'s `r.has(e.id)`); a stateless
-/// gateway re-derives the identity from content: inline → sha256 of the bytes,
-/// remote → sha256 of the URL. The same image re-sent on a later turn maps to
-/// the same identity, so the dedupe and count semantics match the client.
-pub fn attachment_identity(attachment: &crate::core::message::Attachment) -> String {
+/// Stable identity of inline attachment **bytes** across turns. The real
+/// client dedupes by its server-assigned attachment `id` (`rjt`'s
+/// `r.has(e.id)`); a stateless gateway re-derives the identity from content —
+/// the same image re-sent on a later turn hashes to the same identity, so the
+/// dedupe and count semantics match the client. The media type is
+/// deliberately not part of the hash (it never varies for the same bytes in
+/// practice, and excluding it keeps the dispatcher's cache key computable
+/// before download sniffing).
+pub fn inline_identity(data: &[u8]) -> String {
     use base64::Engine;
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    if let crate::core::message::Attachment::Inline { data, .. } = attachment {
-        hasher.update(b"inline:");
-        hasher.update(data);
-    } else if let crate::core::message::Attachment::Remote { url } = attachment {
-        hasher.update(b"remote:");
-        hasher.update(url.as_bytes());
-    }
+    hasher.update(b"inline:");
+    hasher.update(data);
     base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
+}
+
+/// Stable identity of a remote image **URL**. Caveat (divergence from the
+/// inline scheme, documented here for the next reader): the dispatcher's
+/// fileId cache keys on the *downloaded bytes*, so the same image delivered as
+/// a URL on one turn and inline bytes on another is one cache entry but two
+/// replay identities — a rotating signed URL likewise counts each rotation
+/// against the replay budget. The real client never faces this (its
+/// attachments carry stable server ids); OpenAI-protocol clients send URLs
+/// only for remote-hosted images, so the gateway treats URL identity as the
+/// best available stand-in, matching the wire-shape fidelity the URL itself
+/// preserves.
+pub fn remote_identity(url: &str) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"remote:");
+    hasher.update(url.as_bytes());
+    base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
+}
+
+/// Identity of any attachment form; thin dispatcher-facing wrapper over
+/// [`inline_identity`] / [`remote_identity`].
+pub fn attachment_identity(attachment: &crate::core::message::Attachment) -> String {
+    match attachment {
+        crate::core::message::Attachment::Inline { data, .. } => inline_identity(data),
+        crate::core::message::Attachment::Remote { url } => remote_identity(url),
+    }
 }
 
 /// How many image attachments a request replays — the real client's default
@@ -252,7 +278,7 @@ pub fn attachment_identity(attachment: &crate::core::message::Attachment) -> Str
 /// oversized request with 413 (see the client's retry loop). The gateway keeps
 /// the default; the 413 path is not implemented (the upstream has not produced
 /// it for the gateway's shapes).
-pub const IMAGE_REPLAY_LIMIT: usize = 20;
+const IMAGE_REPLAY_LIMIT: usize = 20;
 
 /// Which attachments survive the replay limit. Mirrors the client's `rjt`:
 /// newest-first unique identities fill a budget of [`IMAGE_REPLAY_LIMIT`] **ids**
@@ -263,7 +289,9 @@ pub const IMAGE_REPLAY_LIMIT: usize = 20;
 pub struct ReplayPlan {
     /// (message_index, attachment_position) pairs that stay visible.
     pub kept: std::collections::BTreeSet<(usize, usize)>,
-    /// (message_index, attachment_position) pairs degraded to placeholders.
+    /// (message_index, attachment_position) pairs degraded to placeholders,
+    /// in wire order (oldest-first) — `build_messages` iterates it to place
+    /// one sentence per degraded attachment.
     pub dropped: Vec<(usize, usize)>,
 }
 
@@ -285,6 +313,14 @@ pub fn replay_plan(messages: &[Message], limit: usize) -> ReplayPlan {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut positions: Vec<(usize, usize, String)> = Vec::new();
     for (index, message) in messages.iter().enumerate() {
+        // The canonical contract (core/message.rs) keeps attachments on User
+        // messages only; an Assistant/Tool attachment would be silently
+        // dropped here — the debug_assert makes the invariant cheap to catch
+        // in tests instead of losing images without a trace.
+        debug_assert!(
+            message.attachments.is_empty() || message.role == Role::User,
+            "only User messages carry attachments (canonical contract)"
+        );
         if message.role != Role::User {
             continue;
         }
@@ -328,9 +364,7 @@ pub fn replay_plan(messages: &[Message], limit: usize) -> ReplayPlan {
 /// text (joined into the message with `\n\n` via `_6t`, or as the whole text
 /// when the message had none) — not the vision-unsupported
 /// `[image omitted: ...]` string, which is a different code path (`A6t`).
-pub fn image_omitted_replay_placeholder() -> String {
-    "[The earlier image was left out of this request to stay within image limits and is no longer visible. Do not describe it from memory; ask the user to attach it again if you need to see it.]".to_string()
-}
+const IMAGE_REPLAY_PLACEHOLDER: &str = "[The earlier image was left out of this request to stay within image limits and is no longer visible. Do not describe it from memory; ask the user to attach it again if you need to see it.]";
 
 /// The client's `_6t` placeholder join: nothing to add → text unchanged; empty
 /// text → the placeholders alone (one per line); otherwise text + blank line +
@@ -423,9 +457,9 @@ fn build_messages(messages: &[Message], replay: &ReplayPlan) -> Vec<RaycastMessa
     // is order-insensitive beyond line order, and oldest-last matches the
     // message order the model reads).
     let mut placeholders: Vec<Vec<String>> = vec![Vec::new(); messages.len()];
-    let replay_sentence = image_omitted_replay_placeholder();
+    
     for (index, _position) in &replay.dropped {
-        placeholders[*index].push(replay_sentence.clone());
+        placeholders[*index].push(IMAGE_REPLAY_PLACEHOLDER.to_string());
     }
 
     for (index, message) in messages.iter().enumerate() {
@@ -835,7 +869,7 @@ mod image_tests {
         assert_eq!(request.pending_uploads[0].message_index, 10);
         let json = serde_json::to_value(&request).unwrap();
         let wire = json["messages"].as_array().unwrap();
-        let sentence = image_omitted_replay_placeholder();
+        let sentence = IMAGE_REPLAY_PLACEHOLDER;
         // msg0..msg9 被降级:文本 = 原文本 + 空行 + 占位句(客户端 `_6t` 拼接)。
         for (index, wire_message) in wire.iter().enumerate().take(10) {
             let text = wire_message["content"]["text"].as_str().unwrap();
@@ -849,14 +883,14 @@ mod image_tests {
     /// → 原文不动。
     #[test]
     fn placeholder_join_matches_client() {
-        let sentence = image_omitted_replay_placeholder();
+        let sentence = IMAGE_REPLAY_PLACEHOLDER;
         // 空文本:占位句即全部(多条占位一句一行,对应客户端 `_6t` join)。
         let mut text = String::new();
-        append_placeholders(&mut text, &[sentence.clone(), sentence.clone()]);
+        append_placeholders(&mut text, &[sentence.to_string(), sentence.to_string()]);
         assert_eq!(text, format!("{sentence}\n{sentence}"));
         // 非空文本:`\n\n` 接续。
         let mut body = "look".to_string();
-        append_placeholders(&mut body, &[sentence.clone()]);
+        append_placeholders(&mut body, &[sentence.to_string()]);
         assert_eq!(body, format!("look\n\n{sentence}"));
         // 无降级:原文不动。
         let mut untouched = "plain".to_string();

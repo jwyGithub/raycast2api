@@ -42,7 +42,9 @@
 
 - 模型 catalog `abilities.vision.formats = [image/png, image/jpeg, image/webp, image/gif]`;
 - 客户端只回放最近 **20 个** 图片附件(`lOt(msgs, 20)`),更老的换成文本占位
-  `[image omitted: the selected model has no vision support]`;
+  `[image omitted: the selected model has no vision support]`
+  **(2.13.1 结论,已被 2.15.1 修正:函数名是 `rjt`,按 id 去重、分批降级,
+  占位句为 `ijt` 长句 —— 见文末 2.15.1 一节)**;
 - 模型无 vision → 全部附件剥除,文本塞同样的占位符
   (`R$t`,理由 `vision-unsupported`)。
 

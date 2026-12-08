@@ -60,6 +60,8 @@ pub struct RaycastClient {
     pub(crate) chat_url: Option<String>,
     #[cfg(test)]
     pub(crate) models_url: Option<String>,
+    #[cfg(test)]
+    pub(crate) files_url: Option<String>,
 }
 
 impl RaycastClient {
@@ -78,6 +80,8 @@ impl RaycastClient {
             chat_url: None,
             #[cfg(test)]
             models_url: None,
+            #[cfg(test)]
+            files_url: None,
         }
     }
 
@@ -488,9 +492,13 @@ impl RaycastClient {
         headers.insert("Content-Type", HeaderValue::from_static("application/json"));
         headers.insert("Accept", HeaderValue::from_static("application/json"));
 
-        let request = self
-            .http
-            .post(RAYCAST_FILES_URL)
+        // Test override (see the `files_url` field); production always hits
+        // the real endpoint.
+        #[cfg(test)]
+        let files_url = self.files_url.as_deref().unwrap_or(RAYCAST_FILES_URL);
+        #[cfg(not(test))]
+        let files_url = RAYCAST_FILES_URL;
+        let request = self.http.post(files_url)
             .headers(headers)
             .body(body)
             .build()?;
