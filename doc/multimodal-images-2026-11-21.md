@@ -263,3 +263,28 @@ builder 流程变为 async(需要上传):
 4. **`mid_conversation` 字段**:客户端带图请求还会带
    `mid_conversation:{system_messages:true, tool_changes:...}`(能力探测
    结果)。网关不加该字段——它不在现有指纹内,先不加,观察上游是否接受。
+
+---
+
+## 2.15.1 逆向更新(2026-12-08,本机 bundle `backend/index.mjs`)
+
+多轮对话的图片回放语义与 2.13.1 结论有出入,已按新版对齐实现:
+
+- **上传时机**:客户端在用户附加图片时立即上传(`jti`),fileId 存进本地聊天
+  历史;上传与请求轮次完全解耦。此后每轮请求只回放 `{id, type:"image"}` 引用,
+  **从不重传字节**(`h6t` 消息序列化)。
+- **回放选择 `rjt(e, limit=20)`**:按附件 id **去重计数**(同一张图引用多次只算
+  一次);溢出时最老身份按批降级,batch = `max(1, ceil(limit/2))`(默认 10),
+  降级数 = `ceil(overflow/batch) * batch` 截断到唯一总数。
+- **降级占位句 `ijt`(新)**:`[The earlier image was left out of this request to
+  stay within image limits and is no longer visible. Do not describe it from
+  memory; ask the user to attach it again if you need to see it.]`
+  拼接走 `_6t`:空文本 → 占位句即全部(多句按 `\n` 连);非空 → `\n\n` 接续。
+  `[image omitted: the selected model has no vision support]`(常量 `A6t`)只
+  用于**模型无 vision** 的场景,两码事。
+- **413 自适应**:未产生流式进度就收到 413 且模型有 vision → 新 replayLimit
+  = `floor(limit/4)`,重建请求重发。网关暂未实现该路径。
+- **fileId 复用**:同会话同图恒同 id(`rjt` 的 `r.has(e.id)` 去重即证据)。
+  网关侧由 `account/file_cache.rs` 落地:(账号 email, thread_id, 内容 sha256)
+  → fileId 的持久 SQLite LRU,上传一次、后续轮次直接引用;缓存键与客户端的
+  chat_id 作用域 + 账号 ACL 对齐。

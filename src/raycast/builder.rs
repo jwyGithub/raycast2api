@@ -147,10 +147,11 @@ pub fn build_chat_request(
             "name": IMAGE_GENERATION_TOOL,
         }));
     }
+    let replay = replay_plan(&canonical.messages, IMAGE_REPLAY_LIMIT);
     RaycastChatRequest {
         model: model.to_string(),
         provider: provider.to_string(),
-        messages: build_messages(&canonical.messages),
+        messages: build_messages(&canonical.messages, &replay),
         // Raycast's base prompt is always `system_instructions`; the caller's
         // system prompt (if any) rides along as `additional_system_instructions`.
         system_instructions: DEFAULT_SYSTEM_INSTRUCTIONS.to_string(),
@@ -189,7 +190,7 @@ pub fn build_chat_request(
         // Full ISO-8601 UTC timestamp, as the real client sends it since at
         // least 2.12.0 (`2026-11-13T01:45:10.062Z`), not a bare date.
         current_date: Some(current_timestamp()),
-        pending_uploads: pending_uploads(&canonical.messages),
+        pending_uploads: pending_uploads(&canonical.messages, &replay),
         image_formats: crate::core::attachment::VISION_FORMATS
             .iter()
             .map(|format| (*format).to_owned())
@@ -203,31 +204,148 @@ pub fn build_chat_request(
 /// `PendingUpload`; the dispatcher appends the file id to the message's
 /// `attachments` array as uploads complete.
 ///
-/// Shares [`IMAGE_REPLAY_LIMIT`] with `build_messages`: the newest 20
-/// attachments queue for upload, older ones were already degraded to text
-/// placeholders there and are not uploaded. Walks the same newest-first
-/// direction as `build_messages` so both agree on which attachments survive.
-fn pending_uploads(messages: &[Message]) -> Vec<PendingUpload> {
+/// Aligns with the real client 2.15.1 (`rjt` + `h6t`): the replay selection is
+/// shared with [`build_messages`] through [`ReplayPlan`] so both agree exactly
+/// on which attachments survive and which degrade.
+fn pending_uploads(messages: &[Message], plan: &ReplayPlan) -> Vec<PendingUpload> {
     let mut uploads = Vec::new();
-    let mut replay_budget = IMAGE_REPLAY_LIMIT;
-    for (index, message) in messages.iter().enumerate().rev() {
+    for (index, message) in messages.iter().enumerate() {
         if message.role != Role::User {
             continue;
         }
-        for attachment in &message.attachments {
-            if replay_budget == 0 {
-                continue;
+        for (position, attachment) in message.attachments.iter().enumerate() {
+            if plan.kept.contains(&(index, position)) {
+                uploads.push(PendingUpload {
+                    message_index: index,
+                    attachment: attachment.clone(),
+                });
             }
-            replay_budget -= 1;
-            uploads.push(PendingUpload {
-                message_index: index,
-                attachment: attachment.clone(),
-            });
         }
     }
-    // Uploads execute oldest-first (stable file ids per message position).
-    uploads.reverse();
+    // Oldest-first (wire order); stable per message position.
     uploads
+}
+
+// --- Replay selection (client 2.15.1 `rjt` alignment) ----------------------
+
+/// Stable identity of one attachment across turns. The real client dedupes by
+/// its server-assigned attachment `id` (`rjt`'s `r.has(e.id)`); a stateless
+/// gateway re-derives the identity from content: inline → sha256 of the bytes,
+/// remote → sha256 of the URL. The same image re-sent on a later turn maps to
+/// the same identity, so the dedupe and count semantics match the client.
+pub fn attachment_identity(attachment: &crate::core::message::Attachment) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    if let crate::core::message::Attachment::Inline { data, .. } = attachment {
+        hasher.update(b"inline:");
+        hasher.update(data);
+    } else if let crate::core::message::Attachment::Remote { url } = attachment {
+        hasher.update(b"remote:");
+        hasher.update(url.as_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
+}
+
+/// How many image attachments a request replays — the real client's default
+/// (`rjt(e, 20)`), shrunk to `floor(limit/4)` when the upstream rejects an
+/// oversized request with 413 (see the client's retry loop). The gateway keeps
+/// the default; the 413 path is not implemented (the upstream has not produced
+/// it for the gateway's shapes).
+pub const IMAGE_REPLAY_LIMIT: usize = 20;
+
+/// Which attachments survive the replay limit. Mirrors the client's `rjt`:
+/// newest-first unique identities fill a budget of [`IMAGE_REPLAY_LIMIT`] **ids**
+/// (not messages); when overflow exists, the oldest overflowed ids degrade in
+/// whole batches of `max(1, ceil(limit / 2))`, so a 25-image history drops the
+/// oldest 10 (not 5) — exactly the client's batch shape.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplayPlan {
+    /// (message_index, attachment_position) pairs that stay visible.
+    pub kept: std::collections::BTreeSet<(usize, usize)>,
+    /// (message_index, attachment_position) pairs degraded to placeholders.
+    pub dropped: Vec<(usize, usize)>,
+}
+
+/// Compute the replay plan for a message list (client `rjt` + `h6t` behavior).
+///
+/// Client algorithm, verbatim in spirit:
+/// 1. walk messages newest-first, attachments within a message newest-first,
+///    collecting **unique** attachment identities (the budget counts distinct
+///    ids — the same image attached to several turns replays everywhere but
+///    counts once);
+/// 2. if the unique count fits the limit, everything replays;
+/// 3. otherwise the oldest `ceil(overflow / batch)`-batches worth of
+///    identities degrade, where `batch = max(1, ceil(limit / 2))`.
+pub fn replay_plan(messages: &[Message], limit: usize) -> ReplayPlan {
+    // 1. Unique identities, oldest-last order (the client pushes newest first,
+    //    so its array is newest→oldest; ours is oldest→newest of first
+    //    appearance — position within it matches by reversal).
+    let mut order: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut positions: Vec<(usize, usize, String)> = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        if message.role != Role::User {
+            continue;
+        }
+        for (position, attachment) in message.attachments.iter().enumerate() {
+            let identity = attachment_identity(attachment);
+            positions.push((index, position, identity.clone()));
+            if seen.insert(identity.clone()) {
+                order.push(identity);
+            }
+        }
+    }
+    let unique = order.len();
+    let mut plan = ReplayPlan::default();
+    if unique <= limit {
+        plan.kept = positions
+            .into_iter()
+            .map(|(index, position, _)| (index, position))
+            .collect();
+        return plan;
+    }
+    // 2. Batch degradation of the oldest overflow identities (client:
+    //    batch = max(1, ceil(limit/2)), dropped = ceil(overflow/batch) * batch
+    //    capped at the unique count — `o = min(n, ceil((n - i) / a) * a)`).
+    let batch = limit.div_ceil(2).max(1);
+    let overflow = unique - limit;
+    let dropped_ids = (overflow.div_ceil(batch) * batch).min(unique);
+    let degrade: std::collections::HashSet<&String> =
+        order[..dropped_ids].iter().collect();
+    for (index, position, identity) in positions {
+        if degrade.contains(&identity) {
+            plan.dropped.push((index, position));
+        } else {
+            plan.kept.insert((index, position));
+        }
+    }
+    plan
+}
+
+/// The client's per-attachment degradation sentence (`ijt`, 2.15.1). When an
+/// attachment leaves the replay window the client replaces it with this exact
+/// text (joined into the message with `\n\n` via `_6t`, or as the whole text
+/// when the message had none) — not the vision-unsupported
+/// `[image omitted: ...]` string, which is a different code path (`A6t`).
+pub fn image_omitted_replay_placeholder() -> String {
+    "[The earlier image was left out of this request to stay within image limits and is no longer visible. Do not describe it from memory; ask the user to attach it again if you need to see it.]".to_string()
+}
+
+/// The client's `_6t` placeholder join: nothing to add → text unchanged; empty
+/// text → the placeholders alone (one per line); otherwise text + blank line +
+/// placeholders joined by newlines.
+fn append_placeholders(text: &mut String, placeholders: &[String]) {
+    if placeholders.is_empty() {
+        return;
+    }
+    let joined = placeholders.join("\n");
+    if text.trim().is_empty() {
+        *text = joined;
+    } else {
+        text.push_str("\n\n");
+        text.push_str(&joined);
+    }
 }
 
 /// Derive a **stable** `thread_id` so every turn of the same conversation maps
@@ -282,11 +400,12 @@ fn derive_message_id(messages: &[Message]) -> String {
 /// user message" gate failed because client-adjacent user texts like
 /// "Tool loaded." (emitted alongside tool results) masquerade as a new turn.
 ///
-/// Image attachments: the newest [`IMAGE_REPLAY_LIMIT`] attachments ride as
-/// `pending_uploads` (inline bytes or remote references, see [`pending_uploads`]);
-/// the dispatcher downloads and uploads after account selection, then fills the ids. Older ones are stripped
-/// here and their text gains the same omission placeholder the client uses.
-fn build_messages(messages: &[Message]) -> Vec<RaycastMessage> {
+/// Image attachments: the newest [`IMAGE_REPLAY_LIMIT`] attachment identities
+/// ride as `pending_uploads` (inline bytes or remote references, see
+/// [`pending_uploads`]); the dispatcher uploads (or cache-hits) them and fills
+/// the ids. Older ones degrade to the client's replay-limit sentence
+/// ([`image_omitted_replay_placeholder`]), joined the way the client joins it.
+fn build_messages(messages: &[Message], replay: &ReplayPlan) -> Vec<RaycastMessage> {
     let mut out = Vec::with_capacity(messages.len());
 
     // The final assistant message of the last turn — the one with tool_calls,
@@ -299,26 +418,17 @@ fn build_messages(messages: &[Message]) -> Vec<RaycastMessage> {
         .rposition(|m| m.role == Role::Assistant)
         .unwrap_or(usize::MAX);
 
-    // Replay limit: only the newest IMAGE_REPLAY_LIMIT attachments survive.
-    // Walk newest-first, counting; older image-bearing messages degrade.
-    let mut replay_budget = IMAGE_REPLAY_LIMIT;
-    let degrade = |text: &mut String, count: usize| {
-        for _ in 0..count {
-            text.push(' ');
-            text.push_str(crate::core::message::IMAGE_OMITTED_PLACEHOLDER);
-        }
-    };
+    // Replay degradation: placeholders ride per degraded attachment, in wire
+    // order (the client collects them newest-first then joins; the join text
+    // is order-insensitive beyond line order, and oldest-last matches the
+    // message order the model reads).
+    let mut placeholders: Vec<Vec<String>> = vec![Vec::new(); messages.len()];
+    let replay_sentence = image_omitted_replay_placeholder();
+    for (index, _position) in &replay.dropped {
+        placeholders[*index].push(replay_sentence.clone());
+    }
 
-    for (index, message) in messages.iter().enumerate().rev() {
-        let image_count = message.attachments.len();
-        let degrade_count = if message.role == Role::User && image_count > 0 {
-            let kept = image_count.min(replay_budget);
-            replay_budget -= kept;
-            image_count - kept
-        } else {
-            0
-        };
-
+    for (index, message) in messages.iter().enumerate() {
         // Assistant thinking is carried as a separate assistant message whose
         // body is the thought wrapped in <think>...</think>. The provider's
         // thought signature is NOT attached here: upstream validates the
@@ -347,11 +457,9 @@ fn build_messages(messages: &[Message]) -> Vec<RaycastMessage> {
             wire.content.text = format!("{}{}", Message::error_marker(true), wire.content.text);
         }
 
-        // Dropped (over-limit) attachments become omission placeholders;
-        // kept ones ride via pending_uploads — no wire field yet.
-        if degrade_count > 0 {
-            degrade(&mut wire.content.text, degrade_count);
-        }
+        // Dropped (over-limit) attachments become the client's replay-limit
+        // sentence; kept ones ride via pending_uploads — no wire field yet.
+        append_placeholders(&mut wire.content.text, &placeholders[index]);
 
         if !message.tool_calls.is_empty() {
             wire.tool_calls = message
@@ -379,14 +487,8 @@ fn build_messages(messages: &[Message]) -> Vec<RaycastMessage> {
         out.push(wire);
     }
 
-    // The loop walked newest-first; restore wire order.
-    out.reverse();
     out
 }
-
-/// How many image attachments a request replays (the real client's
-/// `lOt(messages, 20)`); older ones are replaced with omission placeholders.
-const IMAGE_REPLAY_LIMIT: usize = 20;
 
 /// The upstream remote tool that executes image generation server-side.
 /// The real client resolves the name from the `ai/remote_tools` catalog
@@ -562,14 +664,17 @@ mod image_tests {
     }
 
     fn sample_png() -> Attachment {
-        // 1x1 PNG bytes.
-        let data = base64::engine::general_purpose::STANDARD
-            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
-            .unwrap();
         Attachment::Inline {
             media_type: "image/png".into(),
-            data,
+            data: sample_png_data(),
         }
+    }
+
+    fn sample_png_data() -> Vec<u8> {
+        // 1x1 PNG bytes.
+        base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            .unwrap()
     }
 
     fn request_with(messages: Vec<Message>) -> RaycastChatRequest {
@@ -665,33 +770,98 @@ mod image_tests {
         assert_eq!(messages[1]["content"]["text"], "look");
     }
 
-    /// 回放限制:超过 20 张图的更早附件剥除,文本加占位符;最近的保留。
+    /// 回放选择对齐真客户端 `rjt`(2.15.1):
+    /// - 唯一身份计数 ≤ 20 → 全部保留;
+    /// - 溢出时最老身份按批降级,batch = ceil(20/2) = 10;
+    /// - 同一身份(同内容)跨多条消息只计一次(`r.has(e.id)`)。
     #[test]
-    fn older_images_over_replay_limit_get_omission_placeholder() {
+    fn replay_plan_mirrors_client_rjt() {
+        // 25 张不同的图:溢出 5 → 降级 ceil(5/10)*10 = 10 张(最老的)。
         let mut messages = Vec::new();
         for i in 0..25 {
+            let mut data = sample_png_data();
+            data.push(i as u8);
             messages.push(Message::with_attachments(
                 Role::User,
                 format!("msg{i}"),
-                vec![sample_png()],
+                vec![Attachment::Inline {
+                    media_type: "image/png".into(),
+                    data,
+                }],
+            ));
+        }
+        let plan = replay_plan(&messages, IMAGE_REPLAY_LIMIT);
+        assert_eq!(plan.kept.len(), 15, "25 unique, drop 10 (batch)");
+        assert_eq!(plan.dropped.len(), 10);
+        // 最老的 10 个 (msg0..msg9) 被降级。
+        for i in 0..10 {
+            assert!(plan.dropped.contains(&(i, 0)), "msg{i} must degrade");
+        }
+        for i in 10..25 {
+            assert!(plan.kept.contains(&(i, 0)), "msg{i} must stay");
+        }
+
+        // 同一张图贴 25 轮:唯一身份只有 1,全部保留(客户端按 id 去重)。
+        let same: Vec<_> = std::iter::repeat_with(|| {
+            Message::with_attachments(Role::User, "same", vec![sample_png()])
+        })
+        .take(25)
+        .collect();
+        let plan = replay_plan(&same, IMAGE_REPLAY_LIMIT);
+        assert_eq!(plan.kept.len(), 25);
+        assert!(plan.dropped.is_empty());
+    }
+
+    /// 回放限制:超过 20 张唯一图的更早附件按批降级,文本带客户端 2.15.1
+    /// 的回放占位句(`ijt`),不是 vision-unsupported 的 `[image omitted:...]`。
+    #[test]
+    fn older_images_over_replay_limit_get_replay_placeholder() {
+        let mut messages = Vec::new();
+        for i in 0..25 {
+            let mut data = sample_png_data();
+            data.push(i as u8);
+            messages.push(Message::with_attachments(
+                Role::User,
+                format!("msg{i}"),
+                vec![Attachment::Inline {
+                    media_type: "image/png".into(),
+                    data,
+                }],
             ));
         }
         let request = request_with(messages);
-        // 20 个进 pending_uploads(最新的)。
-        assert_eq!(request.pending_uploads.len(), 20);
-        assert_eq!(request.pending_uploads[0].message_index, 5);
+        // 15 个进 pending_uploads(10 个按批降级)。
+        assert_eq!(request.pending_uploads.len(), 15);
+        assert_eq!(request.pending_uploads[0].message_index, 10);
         let json = serde_json::to_value(&request).unwrap();
         let wire = json["messages"].as_array().unwrap();
-        // msg0..msg4 被降级:文本带占位符。
-        for (index, wire_message) in wire.iter().enumerate().take(5) {
+        let sentence = image_omitted_replay_placeholder();
+        // msg0..msg9 被降级:文本 = 原文本 + 空行 + 占位句(客户端 `_6t` 拼接)。
+        for (index, wire_message) in wire.iter().enumerate().take(10) {
             let text = wire_message["content"]["text"].as_str().unwrap();
-            assert!(
-                text.contains(crate::core::message::IMAGE_OMITTED_PLACEHOLDER),
-                "msg{index}: {text}"
-            );
+            assert_eq!(text, format!("msg{index}\n\n{sentence}"), "msg{index}");
         }
-        // msg5 之后文本原样。
-        assert_eq!(wire[5]["content"]["text"], "msg5");
+        // msg10 之后文本原样。
+        assert_eq!(wire[10]["content"]["text"], "msg10");
+    }
+
+    /// `_6t` 拼接语义:空文本 → 占位句即全部;非空 → `\n\n` 接续;无降级
+    /// → 原文不动。
+    #[test]
+    fn placeholder_join_matches_client() {
+        let sentence = image_omitted_replay_placeholder();
+        // 空文本:占位句即全部(多条占位一句一行,对应客户端 `_6t` join)。
+        let mut text = String::new();
+        append_placeholders(&mut text, &[sentence.clone(), sentence.clone()]);
+        assert_eq!(text, format!("{sentence}\n{sentence}"));
+        // 非空文本:`\n\n` 接续。
+        let mut body = "look".to_string();
+        append_placeholders(&mut body, &[sentence.clone()]);
+        assert_eq!(body, format!("look\n\n{sentence}"));
+        // 无降级:原文不动。
+        let mut untouched = "plain".to_string();
+        append_placeholders(&mut untouched, &[]);
+        assert_eq!(untouched, "plain");
     }
 
     /// thread_id 派生不受附件影响(附件不进 seed)——同一会话发图前后

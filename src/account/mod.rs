@@ -2,6 +2,7 @@
 //! 建在 [`crate::storage::db`] 之上;依赖方向 `server -> account -> raycast`。
 
 pub mod dispatcher;
+pub mod file_cache;
 pub mod quota_refresh;
 pub mod store;
 pub mod token_renewal;

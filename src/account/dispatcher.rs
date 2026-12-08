@@ -22,6 +22,8 @@ use crate::raycast::wire::{
 use crate::statistics::{Attempt, CallContext};
 use crate::util::{new_device_id, unix_secs};
 
+use super::file_cache::FileIdCache;
+
 /// 邮箱未确认的冷却时长:用户确认邮箱后,下次手动/定时刷新会恢复可用。
 const UNCONFIRMED_COOLDOWN_SECS: u64 = 24 * 60 * 60;
 
@@ -118,6 +120,10 @@ pub struct AccountDispatcher {
     /// 出口地区解析器:选号后按账号出口(direct / 账号代理)解析
     /// locale + timezone,写回请求体。`None` 时保持请求体原样(测试)。
     regions: Option<Arc<crate::geo::EgressResolver>>,
+    /// 上传附件的 (账号, 会话, 内容哈希) → fileId 持久缓存:同一会话的同一张
+    /// 图只上传一次,后续轮次直接引用缓存 id(真客户端 2.15.1 行为)。`None`
+    /// 时退化为每轮重传(测试)。
+    file_cache: Option<Arc<FileIdCache>>,
 }
 
 impl AccountDispatcher {
@@ -126,7 +132,14 @@ impl AccountDispatcher {
             accounts,
             client,
             regions: None,
+            file_cache: None,
         }
+    }
+
+    /// Attach the persistent uploaded-file cache (called at startup).
+    pub fn with_file_cache(mut self, cache: Arc<FileIdCache>) -> Self {
+        self.file_cache = Some(cache);
+        self
     }
 
     /// Attach the request-log store (called at startup, after construction).
@@ -439,6 +452,9 @@ impl AccountDispatcher {
     ) {
         let pending = std::mem::take(&mut request.pending_uploads);
         for upload in pending {
+            // 内容身份:缓存键与真客户端 fileId 去重语义对齐(同会话同图只
+            // 上传一次)。Remote 先下载再算哈希 —— 下载在缓存查询之前,因为
+            // 哈希即身份,URL 变化不影响命中。
             let result = async {
                 let attachment = match upload.attachment {
                     crate::core::message::Attachment::Remote { url } => {
@@ -456,6 +472,26 @@ impl AccountDispatcher {
                 if !request.image_formats.contains(&media_type) {
                     return Err(GatewayError::BadRequest("模型不支持该图片格式".into()));
                 }
+                let content_hash = crate::raycast::builder::attachment_identity(
+                    &crate::core::message::Attachment::Inline {
+                        media_type: media_type.clone(),
+                        data: data.clone(),
+                    },
+                );
+                // 缓存命中:同账号同会话的同一张图,零上传直接引用
+                // (真客户端每轮只回放 fileId 的行为)。
+                if let Some(cache) = &self.file_cache
+                    && let Some(id) = cache.get(&account.email, &request.thread_id, &content_hash)
+                {
+                    crate::trace_info!(
+                        "dispatcher",
+                        "{} -> attachment cache hit file={} bytes={}",
+                        account.email,
+                        id,
+                        data.len()
+                    );
+                    return Ok((id, media_type, data.len(), content_hash, false));
+                }
                 let id = client
                     .upload_file(
                         &account.access_token,
@@ -466,19 +502,25 @@ impl AccountDispatcher {
                         &data,
                     )
                     .await?;
-                Ok((id, media_type, data.len()))
+                Ok((id, media_type, data.len(), content_hash, true))
             }
             .await;
             match result {
-                Ok((id, media_type, bytes)) => {
-                    crate::trace_info!(
-                        "dispatcher",
-                        "{} -> attachment uploaded file={} type={} bytes={}",
-                        account.email,
-                        id,
-                        media_type,
-                        bytes
-                    );
+                Ok((id, media_type, bytes, content_hash, fresh)) => {
+                    if fresh {
+                        crate::trace_info!(
+                            "dispatcher",
+                            "{} -> attachment uploaded file={} type={} bytes={}",
+                            account.email,
+                            id,
+                            media_type,
+                            bytes
+                        );
+                        // 上传成功后写入缓存;失败仅是下一轮多传一次。
+                        if let Some(cache) = &self.file_cache {
+                            cache.put(&account.email, &request.thread_id, &content_hash, &id);
+                        }
+                    }
                     if let Some(message) = request.messages.get_mut(upload.message_index) {
                         message
                             .content

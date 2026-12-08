@@ -100,7 +100,10 @@ impl AppState {
             redis: None,
             dispatcher: AccountDispatcher::new(accounts.clone(), client)
                 .with_log(log.clone())
-                .with_regions(regions),
+                .with_regions(regions)
+                .with_file_cache(std::sync::Arc::new(
+                    crate::account::file_cache::FileIdCache::new(db.clone()),
+                )),
             health: BackendHealth::default(),
             inference_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(64)),
             accounts,
