@@ -30,6 +30,9 @@ pub struct AccountRow {
     pub tag: Option<String>,
     /// 账号专属 device_id(注册时生成并落库);`None` 仅见于迁移前的旧行,
     /// 调度时会被摘除并提示重新导入,不再回落全局配置。
+    ///
+    /// 实验 2026-12-08:上游请求改用每次动态生成的 device_id,该落库值在
+    /// 请求路径上暂时无读者,仅保留作导入校验与实验回滚时的原值。
     pub device_id: Option<String>,
     pub access_token: String,
     pub refresh_token: Option<String>,

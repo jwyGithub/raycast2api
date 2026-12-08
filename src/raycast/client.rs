@@ -169,7 +169,8 @@ impl RaycastClient {
 
     /// Common headers shared by every request, aligned to the real client's
     /// transport for this endpoint kind. The chat path (`ChatFetch`) selects
-    /// the "x-Windows Version" UA variant, attaches the per-account DeviceId,
+    /// the "x-Windows Version" UA variant, attaches the dispatcher-supplied
+    /// DeviceId,
     /// the timestamp/signature pair and the `autoModels` experimental flag,
     /// plus undici fetch's automatic headers. All other endpoints (`Got`) use
     /// the `x-Windows-amd64` UA variant and got's automatic headers; GETs in
@@ -217,9 +218,9 @@ impl RaycastClient {
             let device_id = device_id.expect("signed requests always carry a device id");
             headers.insert(
                 "X-Raycast-DeviceId",
-                // Per-account device id (registration generates one and uses
-                // it for activation; chat must reuse it or the server sees a
-                // "device change").
+                // Dispatcher-supplied device id (experiment 2026-12-08: a
+                // per-request dynamic id, not the account's stored one); the
+                // signature and this header always share the same value.
                 HeaderValue::from_str(device_id).expect("valid device id"),
             );
             headers.insert(
@@ -242,10 +243,9 @@ impl RaycastClient {
     /// label statistics). Status is validated; account rotation, token renewal
     /// and in-stream error handling live in [`crate::account::dispatcher`].
     ///
-    /// `device_id` is the account's own device id (registration generated it
-    /// and used it for pro-trial activation); the signature and
-    /// `X-Raycast-DeviceId` must reuse it. There is no global fallback: the
-    /// dispatcher takes accounts without a stored id out of rotation.
+    /// `device_id` is whatever the dispatcher supplies (experiment 2026-12-08:
+    /// a freshly generated 64-hex id per request, not the account's stored
+    /// one); the signature and `X-Raycast-DeviceId` must use the same value.
     pub(crate) async fn chat(
         &self,
         email: &str,
@@ -447,7 +447,8 @@ impl RaycastClient {
     /// headers on the PUT, exactly as the client does it.
     ///
     /// `chat_id` is the conversation's `thread_id` (the client scopes uploads
-    /// to the chat). The signed POST uses the same account's device id as chat.
+    /// to the chat). The signed POST uses the same dispatcher-supplied device
+    /// id as chat.
     pub(crate) async fn upload_file(
         &self,
         token: &str,

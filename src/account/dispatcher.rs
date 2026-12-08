@@ -20,7 +20,7 @@ use crate::raycast::wire::{
     RaycastAttachment, RaycastChatRequest, RaycastRawModel, RaycastSseError,
 };
 use crate::statistics::{Attempt, CallContext};
-use crate::util::unix_secs;
+use crate::util::{new_device_id, unix_secs};
 
 /// 邮箱未确认的冷却时长:用户确认邮箱后,下次手动/定时刷新会恢复可用。
 const UNCONFIRMED_COOLDOWN_SECS: u64 = 24 * 60 * 60;
@@ -180,30 +180,18 @@ impl AccountDispatcher {
                     );
                 }
             };
+            // 实验:每次请求动态生成 device_id(64 位小写 hex,与真客户端机器
+            // 哈希同形态),替换账号落库值。签名与 X-Raycast-DeviceId 同步使用
+            // 同一动态值,保持两者一致。注意:真客户端注册时曾用固定 id 做过
+            // pro 试用激活,上游可能把每次换设备视为异常信号 — 本改动仅为测试。
+            let device_id = new_device_id();
             crate::trace_info!(
                 "dispatcher",
                 "using account={} tag={} device={}",
                 account.email,
                 account.tag.as_deref().unwrap_or("-"),
-                account
-                    .device_id
-                    .as_deref()
-                    .map(|d| &d[..8.min(d.len())])
-                    .unwrap_or("-"),
+                &device_id[..8],
             );
-            // device_id 是账号必填字段(导入时校验),这里直接取;None 只
-            // 可能来自配置文件遗留的旧行,标记摘除而不是静默回落。
-            let Some(device_id) = account.device_id.clone() else {
-                self.accounts.mark_unavailable(
-                    &account.email,
-                    "missing device_id (pre-migration row) — re-import the account",
-                );
-                last_error = Some(GatewayError::BadRequest(format!(
-                    "account {} has no device_id; re-import it with one",
-                    account.email
-                )));
-                continue;
-            };
             // 图片附件上传:必须在账号选定之后(附件 ACL 绑定账号),且 body
             // 序列化之前(fileId 要进 wire)。上传失败按官方客户端行为降级:
             // 剥附件、文本加占位,请求照发,不让一张图废掉整个推理。

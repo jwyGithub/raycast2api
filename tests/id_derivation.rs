@@ -5,7 +5,7 @@
 //! client's `thread_id` / `message_id` behaviour (see `tests/request_building.rs`
 //! for the semantics built on top). Pure logic — no network involved.
 
-use raycast2api::util::{derive_ulid, derive_uuid, new_ulid};
+use raycast2api::util::{derive_ulid, derive_uuid, new_device_id, new_ulid};
 
 /// Crockford base32 alphabet (excludes I, L, O, U). Mirrors the private constant
 /// in `util`; duplicated here so the assertions stay a black-box check.
@@ -62,6 +62,23 @@ fn derive_ulid_is_26_crockford_chars() {
 fn derive_uuid_is_deterministic() {
     // message_id stability within a user turn relies on this.
     assert_eq!(derive_uuid(b"turn prefix"), derive_uuid(b"turn prefix"));
+}
+
+#[test]
+fn device_id_is_64_lowercase_hex() {
+    // The shape `AccountRecord::validate_device_id` enforces (and the real
+    // client's machine-hash form): exactly 64 lowercase hex chars, no dashes.
+    let id = new_device_id();
+    assert_eq!(id.len(), 64, "length must be 64 in {id}");
+    assert!(
+        id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "must be lowercase hex in {id}"
+    );
+}
+
+#[test]
+fn device_ids_are_unique() {
+    assert_ne!(new_device_id(), new_device_id());
 }
 
 #[test]

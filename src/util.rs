@@ -26,6 +26,27 @@ pub fn new_uuid() -> String {
     format_uuid(b)
 }
 
+/// Generate a random 64-char lowercase-hex device id, matching the shape the
+/// real client derives from its machine hash (and `validate_device_id`
+/// enforces). Falls back to a time-derived value if the OS RNG is unavailable,
+/// mirroring [`new_uuid`].
+pub fn new_device_id() -> String {
+    let mut b = [0u8; 32];
+    if fill_random(&mut b).is_err() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        // Spread the 16 timestamp bytes across all 32: two views (native and
+        // byte-swapped) so consecutive calls with clock quantization still
+        // diverge instead of sharing a prefix.
+        let (lo, hi) = (nanos.to_le_bytes(), nanos.swap_bytes().to_le_bytes());
+        b[..16].copy_from_slice(&lo);
+        b[16..].copy_from_slice(&hi);
+    }
+    hex::encode(b)
+}
+
 /// Render 16 bytes in the canonical 8-4-4-4-12 lowercase-hex UUID layout.
 fn format_uuid(b: [u8; 16]) -> String {
     let h = hex::encode(b);

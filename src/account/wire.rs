@@ -35,6 +35,8 @@ impl AccountRecord {
 
     /// 校验 device_id:必填、64 位小写 hex(与真客户端机器哈希同形态)。
     /// 每个账号必须有自己的 device_id —— 没有就没有可用的签名身份。
+    /// (实验 2026-12-08 后签名身份改由 dispatcher 动态生成,此校验仅保留
+    /// 导入门槛与回滚原值,不再是请求路径的签名来源。)
     pub fn validate_device_id(&self) -> Result<(), GatewayError> {
         let id = self.device_id.as_deref().unwrap_or("");
         let ok = id.len() == 64
