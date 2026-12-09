@@ -382,6 +382,79 @@ fn append_placeholders(text: &mut String, placeholders: &[String]) {
     }
 }
 
+// --- Generated-image replay stripping (client 2.15.1 alignment) ------------
+
+/// The markdown shape `decode_events` injects for a generated image (the
+/// `![generated image](...)` delta, with either an inline data URL or the
+/// angle-bracket raw-URL fallback). Stripping keys on this exact prefix so
+/// ordinary markdown images the caller wrote themselves are untouched.
+const GENERATED_IMAGE_MARKDOWN_PREFIX: &str = "![generated image](";
+
+/// Remove generated-image markdown segments from replayed assistant text.
+///
+/// Reverse-engineered (2.15.1 bundle, 2026-12-09): the real client stores a
+/// generated image as a standalone `image-generation` history item and the
+/// seed codec (`Eli`) drops it on the next turn — `case "image_generation"`:
+/// count and break, no message. The wire serializer (`h6t`) has no assistant
+/// image slot at all, and the dropped-event set (`Uhn`) lists
+/// `image-generation` explicitly. The second-turn model never sees the old
+/// image URL; "optimize the picture" works via upstream-side state plus the
+/// new instruction.
+///
+/// The gateway has no such item type: the stream layer folds the image into
+/// the assistant text as markdown, which inbound adapters replay verbatim.
+/// Stripping that exact markdown here restores the client's behavior: the
+/// upstream never sees a stale generated-image URL on the next turn. Text
+/// before/after the segment survives (the client keeps surrounding text).
+fn strip_generated_image_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(start) = rest.find(GENERATED_IMAGE_MARKDOWN_PREFIX) {
+        out.push_str(&rest[..start]);
+        // The segment ends at the first `)` after the prefix. The data-URL
+        // form closes normally; the angle-bracket fallback closes with `>)`.
+        let after = &rest[start + GENERATED_IMAGE_MARKDOWN_PREFIX.len()..];
+        let Some(end_rel) = after.find(')') else {
+            // Unbalanced — treat as ordinary text (not ours) and stop.
+            out.push_str(GENERATED_IMAGE_MARKDOWN_PREFIX);
+            rest = after;
+            break;
+        };
+        rest = &after[end_rel + 1..];
+        changed = true;
+    }
+    out.push_str(rest);
+    if changed {
+        // The segment was surrounded by blank lines (`\n\n…\n\n` from the
+        // stream layer); removing it would leave doubled blanks. Collapse the
+        // joins so the seam reads as one paragraph break.
+        let trimmed = out.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let mut collapsed = String::with_capacity(trimmed.len());
+        let mut pending_blank = false;
+        for line in trimmed.split('\n') {
+            let is_blank = line.trim().is_empty();
+            if is_blank {
+                pending_blank |= !collapsed.is_empty();
+            } else {
+                if pending_blank {
+                    collapsed.push_str("\n\n");
+                    pending_blank = false;
+                } else if !collapsed.is_empty() {
+                    collapsed.push('\n');
+                }
+                collapsed.push_str(line);
+            }
+        }
+        collapsed
+    } else {
+        out
+    }
+}
+
 /// Derive a **stable** `thread_id` so every turn of the same conversation maps
 /// to the same value (session affinity: lets the backend group a thread's turns
 /// and preserves prompt-cache locality). We anchor on the first user message,
@@ -482,7 +555,16 @@ fn build_messages(messages: &[Message], replay: &ReplayPlan) -> Vec<RaycastMessa
         };
 
         let role = role_wire(message.role);
-        let mut wire = RaycastMessage::text(role, message.text.clone());
+        // Generated-image markdown is stripped from assistant text: the real
+        // client drops image-generation artifacts on replay (see
+        // [`strip_generated_image_markdown`]). Tool results keep their text —
+        // the client's tool-result path never carries generated markdown.
+        let text = if message.role == Role::Assistant {
+            strip_generated_image_markdown(&message.text)
+        } else {
+            message.text.clone()
+        };
+        let mut wire = RaycastMessage::text(role, text);
 
         // A failed tool result is marked in-band: the upstream wire carries no
         // error flag on `role:"tool"` messages, so the failure rides in the
@@ -896,6 +978,49 @@ mod image_tests {
         let mut untouched = "plain".to_string();
         append_placeholders(&mut untouched, &[]);
         assert_eq!(untouched, "plain");
+    }
+
+    /// 生图 markdown 剥除(2.15.1 对齐):真客户端下一轮不回放生成图工件
+    /// (seed codec `Eli` 的 image_generation case 只计数、不产生消息)。
+    /// 网关的 assistant 文本里生图以 `![generated image](...)` 存在,builder
+    /// 序列化 assistant 时剥掉。
+    #[test]
+    fn generated_image_markdown_is_stripped_from_replayed_assistant_text() {
+        // 数据 URL 形式(stream 层下载成功):剥除,前后文本保留。
+        let with_data = "Here is your icon:\n\n![generated image](data:image/png;base64,iVBOR)\n\nAnything else?";
+        assert_eq!(
+            strip_generated_image_markdown(with_data),
+            "Here is your icon:\n\nAnything else?"
+        );
+        // 角括号 URL 形式(下载失败回退):同样剥除。
+        let with_url = "\n\n![generated image](<https://cdn.example.com/a b.png>)\n\n";
+        assert_eq!(strip_generated_image_markdown(with_url), "");
+        // 多段生图一次剥净。
+        let multiple = "![generated image](data:image/png;base64,A) and ![generated image](<https://x/y.png>)";
+        assert_eq!(strip_generated_image_markdown(multiple), "and");
+        // 普通 markdown 图片(调用方自己写的)不动。
+        let ordinary = "![logo](https://example.com/logo.png) ![x](data:image/gif;base64,R0)";
+        assert_eq!(strip_generated_image_markdown(ordinary), ordinary);
+        // 未闭合的生图前缀:按普通文本保留(不是我们注入的形状)。
+        let unbalanced = "text ![generated image](no close";
+        assert_eq!(strip_generated_image_markdown(unbalanced), unbalanced);
+        // wire 级回归:assistant 历史里的生图 markdown 不进上游请求,
+        // user 消息里同样的文本不动(真客户端只丢 assistant 侧工件)。
+        let mut canonical = crate::core::request::CanonicalRequest::new(
+            crate::core::protocol::Protocol::ChatCompletions,
+            "m",
+        );
+        canonical.messages = vec![
+            Message::text(Role::User, "draw an icon"),
+            Message::text(
+                Role::Assistant,
+                "done\n\n![generated image](data:image/png;base64,iVBOR)",
+            ),
+            Message::text(Role::User, "optimize it ![generated image](data:image/png;base64,iVBOR)"),
+        ];
+        let request = build_chat_request(&canonical, "openai", "test", &test_region(), false);
+        assert_eq!(request.messages[1].content.text, "done");
+        assert!(request.messages[2].content.text.contains("![generated image]("));
     }
 
     /// thread_id 派生不受附件影响(附件不进 seed)——同一会话发图前后

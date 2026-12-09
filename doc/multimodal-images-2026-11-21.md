@@ -290,3 +290,22 @@ builder 流程变为 async(需要上传):
   网关侧由 `account/file_cache.rs` 落地:(账号 email, thread_id, 内容 sha256)
   → fileId 的持久 SQLite LRU,上传一次、后续轮次直接引用;缓存键与客户端的
   chat_id 作用域 + 账号 ACL 对齐。
+
+### 生图工件的多轮回放(2026-12-09 补充,2.15.1)
+
+与识图**完全不同**:生成图不回放。
+
+- 存储侧:SSE `image` URL 落成独立的 `image-generation` 会话条目
+  (`{kind:"image-generation", images:{imageUrl}}`),不是图片附件,无 fileId;
+- 回放侧:seed codec(`Eli`,历史 → 下一轮消息)对 `image_generation` 只
+  计数(`n.imageGeneration++`)不产生消息;丢弃事件集 `Uhn` 显式列出
+  `image-generation`;wire 序列化 `h6t` 的 assistant 分支只有
+  text/reasoning/tool_calls 三个字段,无 image 槽位;
+- 语义:下一轮模型**看不见**旧图 URL,"优化图片"靠上游侧会话状态 + 新指令
+  重新生成;系统指令原文佐证("Raycast owns presentation of rich artifacts …
+  without embedding, linking, attaching, or repeating the artifact")。
+
+网关对齐:builder 序列化 assistant 历史时剥掉 stream 层注入的
+`![generated image](...)` markdown 段(`strip_generated_image_markdown`,
+只匹配该固定前缀,调用方自写的普通 markdown 图片不受影响);user 消息
+文本不剥。
