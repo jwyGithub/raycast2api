@@ -300,7 +300,7 @@ class StatisticsPanel extends LitElement {
                                 @date-change=${e => (this.draft = { ...this.draft, [key]: e.detail.value })}
                             ></ui-date-picker>`
                     )}
-                    <div class="col-span-3 flex flex-wrap items-center justify-end gap-2 max-[1100px]:col-span-1">
+                    <div class="col-span-2 flex flex-wrap items-center justify-end gap-2 max-[500px]:col-span-1">
                         <button
                             class="h-9 rounded-lg bg-brand px-4 text-[13px] text-white disabled:opacity-40"
                             ?disabled=${this.loading}
