@@ -29,7 +29,7 @@ use crate::server::state::SharedState;
 use crate::signature::calculate_signature_v2;
 use crate::util::{new_device_id, unix_secs};
 
-/// `POST /v1/imagegen/endpoints` — 可选端点 + 有生图能力的模型 + 代理列表。
+/// `POST /v1/imagegen/endpoints` — 可选端点 + 有生图能力的模型 + 可用账号。
 pub async fn endpoints(
     State(state): State<SharedState>,
 ) -> Result<Json<ImageEndpoints>, GatewayError> {
@@ -40,25 +40,35 @@ pub async fn endpoints(
         .filter(|model| pipeline::model_supports_image_generation_public(model))
         .map(|model| model.id)
         .collect();
-    let proxies = state
-        .proxies
-        .list()?
+    let accounts = state
+        .accounts
+        .usable_accounts()
         .into_iter()
-        .map(|item| item.proxy.id)
+        .map(|row| AccountOption {
+            email: row.email,
+            proxy: row.proxy,
+        })
         .collect();
     Ok(Json(ImageEndpoints {
         endpoints: IMAGE_ENDPOINTS,
         models,
-        proxies,
+        accounts,
     }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct AccountOption {
+    pub email: String,
+    /// 账号绑定的代理("direct" = 直连);通道选择由它决定,与 chat 一致。
+    pub proxy: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ImageEndpoints {
     pub endpoints: &'static [&'static str],
     pub models: Vec<String>,
-    /// 可选代理 ID(空列表 = 未配置代理)。
-    pub proxies: Vec<String>,
+    /// 可用账号;选谁就按谁的代理通道走,与 chat 一致。
+    pub accounts: Vec<AccountOption>,
 }
 
 /// `POST /v1/imagegen/run` 请求体。
@@ -71,8 +81,9 @@ pub struct RunParams {
     pub prompt: String,
     /// 目标模型 ID(必须带生图能力)。缺省用列表里第一个。
     pub model: Option<String>,
-    /// 代理 ID:账号与图片下载都走该代理;不传 = 直连。
-    pub proxy: Option<String>,
+    /// 发起账号 email。缺省用可用账号列表的第一个;账号配置了代理则
+    /// chat 与图片下载都走该代理,没配置则直连 —— 与 chat 路由一致。
+    pub account: Option<String>,
 }
 
 /// `POST /v1/imagegen/run` — 发起一次生图,返回图片 data URL 与花费。
@@ -109,13 +120,11 @@ pub async fn run(
             IMAGE_ENDPOINTS.join("/")
         )));
     }
-    if let Some(proxy) = &params.proxy {
-        state.proxies.get(proxy)?;
-    }
 
     // 组请求体:单消息合成请求,builder 纯函数 + 端点裁剪。region 用本机
-    // 身份占位,发送前按账号出口幂等改写(与 dispatcher 同逻辑,但这里
-    // 单账号直发,不探测,直接用代理解析结果或本机身份)。
+    // 身份占位;真实出口按账号代理在 build 时通过 apply_region 对齐 ——
+    // 但 apply_region 需要 Region,代理账号的出口在选号后由 geo 解析,与
+    // dispatcher 相同;这里简化用本机身份,locale 与真客户端一样来自机器。
     let mut request = CanonicalRequest::new(Protocol::ChatCompletions, &model.id);
     request.messages = vec![Message::text(Role::User, &prompt)];
     request.stream = false;
@@ -125,32 +134,42 @@ pub async fn run(
     pin_image_tool(&mut raycast_request.tools, &params.endpoint);
     let body = serde_json::to_string(&raycast_request)?;
 
-    // 选号:绑定所选代理的可用账号快照(直连模式取全部可用),逐个尝试。
-    let accounts = state.accounts.usable_accounts(params.proxy.as_deref());
+    // 选号:可用账号快照里挑用户指定的(或第一个);账号的 proxy 字段决定
+    // 通道 —— 配了代理走代理,没配直连,与 chat 完全一致(for_account)。
+    let mut accounts = state.accounts.usable_accounts();
+    if let Some(email) = &params.account {
+        if let Some(index) = accounts.iter().position(|a| &a.email == email) {
+            let chosen = accounts.remove(index);
+            accounts.insert(0, chosen);
+        } else {
+            return Err(GatewayError::BadRequest(format!(
+                "账号 {email} 不可用或不存在"
+            )));
+        }
+    }
     if accounts.is_empty() {
-        return Err(GatewayError::NoAccount(match &params.proxy {
-            Some(proxy) => format!("代理 {proxy} 下没有可用账号").into(),
-            None => "no available Raycast account".into(),
-        }));
+        return Err(GatewayError::NoAccount("no available Raycast account".into()));
     }
 
-    // 图片下载通道:代理模式的 chat 客户端(与账号通道一致);直连模式直连。
-    let (chat_client, fetch_client) = match &params.proxy {
-        Some(proxy) => {
-            let (_, chat) = state
-                .proxies
-                .clients(proxy, state.settings.upstream_timeout())?;
-            (chat.clone(), chat.clone())
-        }
-        None => {
-            let direct = crate::proxies::direct_client(state.settings.upstream_timeout());
-            (direct.clone(), direct)
-        }
-    };
-
-    // 逐账号尝试:签名直发,任何账号级失败(401/403/流内错误)换下一个。
+    // 逐账号尝试:for_account 路由(chat + 图片下载同通道),签名直发,
+    // 账号级失败(401/403/流内错误)换下一个。
     let mut last_error: Option<GatewayError> = None;
     for account in &accounts {
+        let client = match state.dispatcher.client.for_account(account) {
+            Ok(client) => client,
+            Err(error) => {
+                last_error = Some(error);
+                continue;
+            }
+        };
+        let chat_client = &client.chat_http;
+        let fetch_clients = match client.fetch_clients(crate::proxies::Transport::ChatFetch) {
+            Ok(clients) => clients,
+            Err(error) => {
+                last_error = Some(error);
+                continue;
+            }
+        };
         let device_id = new_device_id();
         let timestamp = unix_secs().to_string();
         let signature = calculate_signature_v2(
@@ -243,7 +262,9 @@ pub async fn run(
         };
 
         // 图片下载:走与账号一致的通道。
-        let (media_type, bytes) = download_image(&fetch_client, &url).await?;
+        // 图片下载:与账号一致的通道(fetch_clients 多通道轮询,与 stream
+        // 层同构;代理账号只走其代理,勾选回退才可直连)。
+        let (media_type, bytes) = download_image(&fetch_clients, &url).await?;
 
         // 精确金额:usage 帧原始 JSON 带上游 total_cost(美元)。直接从
         // 原始 SSE 文本里找 usage 对象(与 statistics observe_payload 同源,
@@ -273,7 +294,8 @@ pub async fn run(
                     "endpoint": params.endpoint,
                     "prompt": prompt,
                     "via": "dashboard",
-                    "proxy": params.proxy,
+                    "account": account.email,
+                    "account_proxy": account.proxy,
                     "total_cost_usd": total_cost,
                     "usage": raw_usage,
                 }))?),
@@ -302,33 +324,44 @@ pub async fn run(
     }))
 }
 
-/// 下载生图结果:与 stream 层 `fetch_image_data_url` 同构的通道内下载。
+/// 下载生图结果:与 stream 层 `fetch_image_data_url` 同构的多通道轮询。
 async fn download_image(
-    client: &reqwest::Client,
+    clients: &[reqwest::Client],
     url: &str,
 ) -> Result<(String, Vec<u8>), GatewayError> {
     const IMAGE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-    let response = client
-        .get(url)
-        .timeout(IMAGE_FETCH_TIMEOUT)
-        .send()
-        .await
-        .map_err(GatewayError::from)?
-        .error_for_status()?;
-    let media_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("image/png")
-        .split(';')
-        .next()
-        .unwrap_or("image/png")
-        .trim()
-        .to_owned();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(GatewayError::from)?
-        .to_vec();
-    Ok((media_type, bytes))
+    let mut last_error = GatewayError::Internal("no fetch channel configured".into());
+    for client in clients {
+        let response = match client.get(url).timeout(IMAGE_FETCH_TIMEOUT).send().await {
+            Ok(response) => response,
+            Err(error) => {
+                last_error = GatewayError::from(error);
+                continue;
+            }
+        };
+        let Ok(response) = response.error_for_status() else {
+            last_error = GatewayError::Upstream {
+                status: 502,
+                message: "image fetch failed".into(),
+            };
+            continue;
+        };
+        let media_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("image/png")
+            .split(';')
+            .next()
+            .unwrap_or("image/png")
+            .trim()
+            .to_owned();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(GatewayError::from)?
+            .to_vec();
+        return Ok((media_type, bytes));
+    }
+    Err(last_error)
 }

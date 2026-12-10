@@ -337,13 +337,13 @@ impl AccountStore {
         })
     }
 
-    /// 可用账号快照(未摘除、不在冷却),按轮询顺序,可选代理过滤。
-    /// 生图管理自组请求时用它选号 —— 只读快照,不推进轮询游标、不与
-    /// dispatcher 的选择互相干扰。
-    pub fn usable_accounts(&self, proxy: Option<&str>) -> Vec<AccountRow> {
+    /// 可用账号快照(未摘除、不在冷却),按轮询顺序。生图工作台用它列出
+    /// 候选账号(账号各自的 proxy 字段决定其通道,与 chat 一致)—— 只读
+    /// 快照,不推进轮询游标、不与 dispatcher 的选择互相干扰。
+    pub fn usable_accounts(&self) -> Vec<AccountRow> {
         crate::storage::db::blocking(|| {
             let now = unix_secs() as i64;
-            let mut query = accounts::table
+            accounts::table
                 .filter(
                     accounts::use_status
                         .eq("enable")
@@ -355,11 +355,6 @@ impl AccountStore {
                         ),
                 )
                 .order(accounts::id.asc())
-                .into_boxed();
-            if let Some(proxy) = proxy {
-                query = query.filter(accounts::proxy.eq(proxy));
-            }
-            query
                 .select(StoredAccount::as_select())
                 .load::<StoredAccount>(&mut *self.db.lock())
                 .map_err(sql_err)
