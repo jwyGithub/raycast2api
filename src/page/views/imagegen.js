@@ -22,9 +22,7 @@ class ImageGenPanel extends LitElement {
         account: { state: true },
         prompt: { state: true },
         generating: { state: true },
-        result: { state: true },
-        error: { state: true },
-        history: { state: true }
+        result: { state: true }
     };
     constructor() {
         super();
@@ -38,9 +36,7 @@ class ImageGenPanel extends LitElement {
             account: '',
             prompt: '',
             generating: false,
-            result: null,
-            error: '',
-            history: []
+            result: null
         });
     }
     createRenderRoot() {
@@ -89,7 +85,6 @@ class ImageGenPanel extends LitElement {
             return;
         }
         this.generating = true;
-        this.error = '';
         try {
             const result = await this.request('run', {
                 endpoint: this.endpoint,
@@ -99,22 +94,9 @@ class ImageGenPanel extends LitElement {
                 ...(this.account ? { account: this.account } : {})
             });
             this.result = result;
-            // 本地历史(仅当前页面会话;持久记录在 Vision 管理)。
-            this.history = [
-                {
-                    request_id: result.request_id,
-                    endpoint: result.endpoint,
-                    model: result.model,
-                    account: result.account,
-                    cost: result.total_cost_usd,
-                    image_data_url: result.image_data_url
-                },
-                ...this.history
-            ].slice(0, 12);
             message('生成成功', 'success');
         } catch (error) {
-            this.error = error.message || '生成失败';
-            message(this.error);
+            message(error.message || '生成失败');
         } finally {
             this.generating = false;
         }
@@ -125,22 +107,22 @@ class ImageGenPanel extends LitElement {
     }
     render() {
         const busy = this.generating;
-        return html`<div class="mx-auto flex h-full min-h-0 w-full flex-col gap-4 overflow-auto px-4 pt-4 max-[700px]:px-5">
-            <section class="shrink-0 rounded-lg border bg-white p-4">
-                <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,.8fr)_minmax(0,1fr)] gap-3 max-[900px]:grid-cols-2 max-[700px]:grid-cols-1">
-                    <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
-                        <span class="whitespace-nowrap text-xs text-muted">生图端点</span>
+        return html`<div class="h-full min-h-0 overflow-auto p-4">
+            <div class="grid h-full grid-cols-[22rem_minmax(0,1fr)] gap-4 max-[700px]:h-auto max-[700px]:grid-cols-1">
+                <section aria-label="生图条件" class="flex min-w-0 flex-col gap-4 rounded-lg border border-line bg-white p-4">
+                    <div class="grid gap-1.5">
+                        <span class="text-xs text-muted">账号</span>
                         <ui-select
                             class="block w-full min-w-0 [&_button]:min-w-0"
-                            label="生图端点"
-                            .options=${this.endpoints.map(e => [e, endpointLabels[e] || e])}
-                            .value=${this.endpoint}
+                            label="账号"
+                            .options=${this.accounts.map(({ email }) => [email, email])}
+                            .value=${this.account}
                             .disabled=${busy}
-                            @select-change=${e => (this.endpoint = e.detail.value)}
+                            @select-change=${e => (this.account = e.detail.value)}
                         ></ui-select>
                     </div>
-                    <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
-                        <span class="whitespace-nowrap text-xs text-muted">模型</span>
+                    <div class="grid gap-1.5">
+                        <span class="text-xs text-muted">模型</span>
                         <ui-select
                             class="block w-full min-w-0 [&_button]:min-w-0"
                             label="模型"
@@ -150,8 +132,8 @@ class ImageGenPanel extends LitElement {
                             @select-change=${e => this.changeModel(e.detail.value)}
                         ></ui-select>
                     </div>
-                    <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
-                        <span class="whitespace-nowrap text-xs text-muted">推理强度</span>
+                    <div class="grid gap-1.5">
+                        <span class="text-xs text-muted">推理强度</span>
                         <ui-select
                             class="block w-full min-w-0 [&_button]:min-w-0"
                             label=${this.currentEfforts().length ? '推理强度' : '不支持推理'}
@@ -161,78 +143,64 @@ class ImageGenPanel extends LitElement {
                             @select-change=${e => (this.effort = e.detail.value)}
                         ></ui-select>
                     </div>
-                    <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
-                        <span class="whitespace-nowrap text-xs text-muted">账号</span>
+                    <div class="grid gap-1.5">
+                        <span class="text-xs text-muted">生图端点</span>
                         <ui-select
                             class="block w-full min-w-0 [&_button]:min-w-0"
-                            label="账号"
-                            .options=${this.accounts.map(a => [a.email, this.accountLabel(a.email)])}
-                            .value=${this.account}
+                            label="生图端点"
+                            .options=${this.endpoints.map(e => [e, endpointLabels[e] || e])}
+                            .value=${this.endpoint}
                             .disabled=${busy}
-                            @select-change=${e => (this.account = e.detail.value)}
+                            @select-change=${e => (this.endpoint = e.detail.value)}
                         ></ui-select>
                     </div>
-                </div>
-                <label for="imagegen-prompt" class="mt-3 block text-xs text-muted">生图提示词</label>
-                <textarea
-                    id="imagegen-prompt"
-                    class="mt-1.5 min-h-28 w-full rounded-lg border border-line bg-white px-3 py-2 text-[13px] leading-5"
-                    placeholder="描述要生成的图片…"
-                    .value=${this.prompt}
-                    ?disabled=${busy}
-                    @input=${e => (this.prompt = e.target.value)}
-                ></textarea>
-                <div class="mt-3 flex items-center gap-3">
+                    <div class="flex flex-1 flex-col gap-1.5">
+                        <label for="imagegen-prompt" class="text-xs text-muted">生图提示词</label>
+                        <textarea
+                            id="imagegen-prompt"
+                            class="min-h-28 w-full flex-1 resize-none rounded-lg border border-line bg-white px-3 py-2 text-[13px] leading-5"
+                            placeholder="描述要生成的图片…"
+                            .value=${this.prompt}
+                            ?disabled=${busy}
+                            @input=${e => (this.prompt = e.target.value)}
+                        ></textarea>
+                    </div>
                     <button
-                        class="h-9 rounded-lg bg-brand px-5 text-[13px] text-white disabled:opacity-40"
+                        type="button"
+                        class="h-9 shrink-0 rounded-lg bg-brand px-5 text-[13px] text-white disabled:opacity-40"
                         ?disabled=${busy}
                         @click=${this.generate}
                     >
                         ${busy ? '生成中…' : '生成图片'}
                     </button>
-                    <span class="text-xs text-muted">请求与图片下载都走所选账号的路由（代理/直连）；消耗账号 credits,结果同时记录到 Vision 管理</span>
-                </div>
-                ${this.error ? html`<p class="mt-2 text-xs text-red-600" role="alert">${this.error}</p>` : ''}
-            </section>
+                </section>
 
-            ${this.result ? this.renderResult() : ''}
-            ${this.history.length ? this.renderHistory() : ''}
+                ${this.renderPreview()}
+            </div>
         </div>`;
     }
-    renderResult() {
-        const r = this.result;
-        return html`<section class="shrink-0 rounded-lg border bg-white p-4">
-            <h2 class="text-xs font-semibold">本次结果</h2>
-            <div class="mt-3 grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-4 max-[700px]:grid-cols-1">
-                <div class="grid min-h-64 place-items-center rounded-lg border bg-slate-50 p-3">
-                    <img src=${r.image_data_url} alt="generated" class="max-h-96 max-w-full rounded object-contain" />
-                </div>
-                <dl class="grid content-start gap-x-4 gap-y-1 text-xs leading-5">
+    renderPreview() {
+        const result = this.result;
+        return html`<section aria-labelledby="imagegen-preview" class="flex min-w-0 flex-col rounded-lg border border-line bg-white p-4">
+            <h2 id="imagegen-preview" class="text-xs font-semibold">图片预览</h2>
+            ${result ? html`
+                <dl aria-label="生成信息" tabindex="0" class="mt-3 flex shrink-0 gap-4 overflow-x-auto text-xs leading-5 whitespace-nowrap">
                     ${[
-                        ['端点', endpointLabels[r.endpoint] || r.endpoint],
-                        ['模型', r.model],
-                        ['账号', this.accountLabel(r.account || '')],
-                        ['请求 ID', r.request_id],
-                        ['本地花费', this.usd(r.total_cost_usd)]
-                    ].map(([label, value]) => html`<div class="flex min-w-0 items-baseline gap-1.5">
-                        <dt class="shrink-0 text-muted">${label}</dt>
-                        <dd class="min-w-0 flex-1 truncate font-mono" title=${value}>${value}</dd>
+                        ['端点', endpointLabels[result.endpoint] || result.endpoint],
+                        ['模型', result.model],
+                        ['账号', this.accountLabel(result.account || '')],
+                        ['请求 ID', result.request_id],
+                        ['本地花费', this.usd(result.total_cost_usd)]
+                    ].map(([label, value]) => html`<div class="flex shrink-0 items-baseline gap-1.5">
+                        <dt class="text-muted">${label}</dt>
+                        <dd class="font-mono">${value}</dd>
                     </div>`)}
                 </dl>
-            </div>
-        </section>`;
-    }
-    renderHistory() {
-        return html`<section class="shrink-0 rounded-lg border bg-white p-4">
-            <h2 class="text-xs font-semibold">本次会话历史（持久记录见 Vision 管理）</h2>
-            <div class="mt-3 flex flex-wrap gap-3">
-                ${this.history.map(h => html`<div class="w-40 overflow-hidden rounded-lg border">
-                    <img src=${h.image_data_url} alt="generated" class="h-32 w-full object-cover" />
-                    <div class="px-2 py-1.5 text-[11px] leading-4 text-muted">
-                        <div class="truncate font-mono" title=${h.endpoint}>${h.endpoint}</div>
-                        <div class="tabular-nums">${this.usd(h.cost)}</div>
-                    </div>
-                </div>`)}
+            ` : ''}
+            <div class="relative mt-3 grid min-h-64 flex-1 place-items-center rounded-lg border border-line bg-slate-50">
+                ${result
+                    ? html`<img src=${result.image_data_url} alt="生成的图片" class="absolute inset-0 h-full w-full object-contain p-3" />`
+                    : html`<p class="text-xs text-muted" role="status">${this.generating ? '正在生成图片…' : '生成的图片会显示在这里'}</p>`}
             </div>
         </section>`;
     }

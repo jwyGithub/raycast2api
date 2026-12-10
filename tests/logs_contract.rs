@@ -171,6 +171,41 @@ async fn list_and_detail_round_trip() {
 }
 
 #[tokio::test]
+async fn imagegen_logs_inbound_effort_before_and_after_upstream() {
+    let (app, log) = app();
+    // 空提示词让 handler 在访问上游之前返回，仍经过请求日志中间件。
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        "/v1/imagegen/run",
+        Some(json!({"endpoint": "gpt_image", "prompt": "", "effort": "medium"})),
+        Some("test-key"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let page = log.list((1, 10), None, None).unwrap();
+    assert_eq!(page.items.len(), 1);
+    let entry = &page.items[0];
+    assert_eq!(entry.effort.as_deref(), Some("medium"));
+
+    log.update_upstream(&entry.request_id, &json!({"reasoning_effort": "high"}));
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/v1/logs/list",
+        Some(json!({"request_id": entry.request_id})),
+        Some("test-key"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["items"][0]["effort"], "medium(high)");
+    assert_eq!(
+        log.detail(&entry.request_id).unwrap().effort.as_deref(),
+        Some("medium(high)")
+    );
+}
+
+#[tokio::test]
 async fn detail_unknown_id_is_404() {
     let (app, _log) = app();
     let (status, _) = request(

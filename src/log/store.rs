@@ -23,8 +23,11 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS request_logs (
     response_headers TEXT, response_text TEXT
 ); CREATE INDEX IF NOT EXISTS idx_request_logs_created ON request_logs(created_at);";
 
-/// 客户端请求体里的 effort:chat `reasoning_effort` / messages `output_config.effort` / responses `reasoning.effort`。
-fn request_effort(body: &serde_json::Value) -> Option<&str> {
+/// 生图请求使用顶层 `effort`，其余推理接口使用各自的请求字段。
+fn request_effort<'a>(path: &str, body: &'a serde_json::Value) -> Option<&'a str> {
+    if path == "/v1/imagegen/run" {
+        return body.get("effort").and_then(|e| e.as_str());
+    }
     body.get("reasoning_effort")
         .or_else(|| body.pointer("/output_config/effort"))
         .or_else(|| body.pointer("/reasoning/effort"))
@@ -159,7 +162,7 @@ impl RequestLogStore {
                     model: body
                         .and_then(|body| body.get("model"))
                         .and_then(|m| m.as_str()),
-                    effort: body.and_then(request_effort),
+                    effort: body.and_then(|body| request_effort(path, body)),
                     inbound_headers: headers.as_deref(),
                     inbound_json: json.as_deref(),
                 })
