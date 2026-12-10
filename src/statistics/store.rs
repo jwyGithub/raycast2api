@@ -213,22 +213,6 @@ impl StatisticsStore {
         })
     }
 
-    /// 按 request_id 取最近一条已完成记录的 usage_json(含上游 cost 字段)。
-    /// 生图管理用它回读本次请求的精确金额;请求日志 id 与统计 id 不同源,
-    /// 中间靠 request_id 关联。
-    pub fn usage_json_by_request(&self, request_id: &str) -> Result<Option<String>, String> {
-        crate::storage::db::blocking(|| {
-            s::table
-                .filter(s::request_id.eq(request_id))
-                .order(s::requested_at.desc())
-                .select(s::usage_json)
-                .first::<Option<String>>(&mut *self.db.lock())
-                .optional()
-                .map(|value| value.flatten())
-                .map_err(|e| e.to_string())
-        })
-    }
-
     pub fn list(&self, params: &ListParams) -> Result<Page<Statistic>, String> {
         let (page, size) = params.pagination()?;
         crate::storage::db::blocking(|| {

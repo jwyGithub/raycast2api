@@ -72,7 +72,7 @@ pub(crate) async fn run<O: OutboundAdapter>(
             );
         }
     }
-    let events = events(state, &request, model, "inference", accounting, None, None, None).await?;
+    let events = events(state, &request, model, "inference", accounting, None, None).await?;
     let client_model = request.model.clone();
 
     if request.stream {
@@ -185,9 +185,7 @@ pub(crate) fn reserve_attempt(
 
 /// Open the shared upstream path without choosing a client response renderer.
 /// `force_image_endpoint` pins the image-generation tool set to one endpoint
-/// (dashboard 生图管理); `None` keeps the default full set. `proxy` filters
-/// account rotation to accounts bound to that proxy (生图管理), covering
-/// the retry path too.
+/// (dashboard 生图管理); `None` keeps the default full set.
 pub(crate) async fn events(
     state: &SharedState,
     request: &CanonicalRequest,
@@ -196,7 +194,6 @@ pub(crate) async fn events(
     accounting: Option<Accounting>,
     reserved: Option<Attempt>,
     force_image_endpoint: Option<&str>,
-    proxy: Option<String>,
 ) -> Result<impl Stream<Item = CanonicalEvent> + Send + 'static, GatewayError> {
     let (provider, model) = (&target.provider, &target.model);
     crate::trace_info!(
@@ -239,7 +236,7 @@ pub(crate) async fn events(
     );
     let response = match state
         .dispatcher
-        .send_chat_on_proxy(&raycast_request, &call, reserved, proxy.as_deref())
+        .send_chat(&raycast_request, &call, reserved)
         .await
     {
         Ok(response) => response,
@@ -256,7 +253,7 @@ pub(crate) async fn events(
         usage_key,
         state
             .dispatcher
-            .events(response, raycast_request, state.log.clone(), call, proxy),
+            .events(response, raycast_request, state.log.clone(), call),
     ))
 }
 

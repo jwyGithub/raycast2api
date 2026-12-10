@@ -599,21 +599,13 @@ impl AccountStore {
     /// 轮询取下一个可用账号(未摘除且不在限额冷却期);全不可用报
     /// [`GatewayError::NoAccount`]。
     pub fn next_available(&self) -> Result<AccountRow, GatewayError> {
-        self.next_available_filtered(None)
-    }
-
-    /// [`Self::next_available`] 的代理过滤变体:`Some(proxy)` 只在绑定该
-    /// 代理的账号里轮询(生图管理指定代理时使用);`None` 行为与原函数
-    /// 完全一致。轮询游标是全局共享的 —— 过滤轮询跳过的账号对其他调用
-    /// 方可见,与轮询本身的既有语义(游标推进)一致。
-    pub fn next_available_filtered(&self, proxy: Option<&str>) -> Result<AccountRow, GatewayError> {
         crate::storage::db::blocking(|| {
             let now = unix_secs() as i64;
             let mut conn = self.db.lock();
             let last = self.last_id.load(Ordering::Relaxed);
             let mut selected = None;
             for after in [last, 0] {
-                let mut query = accounts::table
+                selected = accounts::table
                     .filter(
                         accounts::use_status
                             .eq("enable")
@@ -626,11 +618,6 @@ impl AccountStore {
                     )
                     .filter(accounts::id.gt(after))
                     .order(accounts::id.asc())
-                    .into_boxed();
-                if let Some(proxy) = proxy {
-                    query = query.filter(accounts::proxy.eq(proxy));
-                }
-                selected = query
                     .select(StoredAccount::as_select())
                     .first::<StoredAccount>(&mut *conn)
                     .optional()
@@ -674,20 +661,6 @@ impl AccountStore {
                 .flatten()
                 .map(AccountRow::from)
         })
-    }
-
-    /// 带代理过滤的粘性选号:在 [`Self::preferred_available`] 的基础上额外
-    /// 要求账号绑定指定代理(生图管理指定代理时使用)。`None` 过滤 = 不限。
-    pub fn preferred_available_on_proxy(
-        &self,
-        email: &str,
-        proxy: Option<&str>,
-    ) -> Option<AccountRow> {
-        let row = self.preferred_available(email)?;
-        match proxy {
-            Some(proxy) if row.proxy != proxy => None,
-            _ => Some(row),
-        }
     }
 
     /// 摘除(401 / 额度耗尽)。
