@@ -661,10 +661,7 @@ pub fn is_image_tool(tool: &serde_json::Value) -> bool {
         && tool
             .get("name")
             .and_then(|n| n.as_str())
-            .is_some_and(|name| {
-                name == IMAGE_GENERATION_TOOL
-                    || IMAGE_REMOTE_TOOLS.contains(&name)
-            })
+            .is_some_and(|name| name == IMAGE_GENERATION_TOOL || IMAGE_REMOTE_TOOLS.contains(&name))
 }
 
 /// Pin the request to a single image-generation tool (dashboard 生图管理):

@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::RAYCAST_API_URL;
 use crate::core::message::{Message, Role};
-use crate::core::request::CanonicalRequest;
 use crate::core::protocol::Protocol;
+use crate::core::request::CanonicalRequest;
 use crate::error::GatewayError;
 use crate::raycast::builder::{IMAGE_ENDPOINTS, build_chat_request, pin_image_tool};
 use crate::raycast::parser::parse_events;
@@ -31,8 +31,12 @@ use crate::util::{new_device_id, unix_secs};
 
 /// 模型目录里的推理强度声明:`abilities.reasoning_effort`(default + options)。
 /// 上游原样给出;不支持推理的模型两值皆 None。
-fn reasoning_effort_declaration(extra: &serde_json::Map<String, serde_json::Value>) -> (Option<String>, Vec<String>) {
-    let declaration = extra.get("abilities").and_then(|a| a.get("reasoning_effort"));
+fn reasoning_effort_declaration(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> (Option<String>, Vec<String>) {
+    let declaration = extra
+        .get("abilities")
+        .and_then(|a| a.get("reasoning_effort"));
     let options = declaration
         .and_then(|e| e.get("options"))
         .and_then(|o| o.as_array())
@@ -59,7 +63,7 @@ pub async fn endpoints(
         .models()
         .await?
         .into_iter()
-        .filter(|model| pipeline::model_supports_image_generation_public(model))
+        .filter(pipeline::model_supports_image_generation_public)
         .map(|model| {
             let (default, efforts) = reasoning_effort_declaration(&model.extra);
             ImageModel {
@@ -209,7 +213,9 @@ pub async fn run(
         }
     }
     if accounts.is_empty() {
-        return Err(GatewayError::NoAccount("no available Raycast account".into()));
+        return Err(GatewayError::NoAccount(
+            "no available Raycast account".into(),
+        ));
     }
 
     // 逐账号尝试:for_account 路由(chat + 图片下载同通道),签名直发,
@@ -259,20 +265,55 @@ pub async fn run(
                 .unwrap_or_else(|error| panic!("invalid upstream log header {name}: {error}"))
         };
         let mut upstream_headers = reqwest::header::HeaderMap::new();
-        upstream_headers.insert("Authorization", header("Authorization", &format!("Bearer {}", account.access_token)));
-        upstream_headers.insert("User-Agent", reqwest::header::HeaderValue::from_static(crate::config::USER_AGENT_POST));
-        upstream_headers.insert("X-Raycast-DeviceId", header("X-Raycast-DeviceId", &device_id));
-        upstream_headers.insert("X-Raycast-Timestamp", header("X-Raycast-Timestamp", &timestamp));
-        upstream_headers.insert("X-Raycast-Signature-v2", header("X-Raycast-Signature-v2", &signature));
-        upstream_headers.insert("X-Raycast-Experimental", reqwest::header::HeaderValue::from_static("autoModels"));
-        upstream_headers.insert("Content-Type", reqwest::header::HeaderValue::from_static("application/json"));
-        upstream_headers.insert("Accept", reqwest::header::HeaderValue::from_static("application/json"));
+        upstream_headers.insert(
+            "Authorization",
+            header("Authorization", &format!("Bearer {}", account.access_token)),
+        );
+        upstream_headers.insert(
+            "User-Agent",
+            reqwest::header::HeaderValue::from_static(crate::config::USER_AGENT_POST),
+        );
+        upstream_headers.insert(
+            "X-Raycast-DeviceId",
+            header("X-Raycast-DeviceId", &device_id),
+        );
+        upstream_headers.insert(
+            "X-Raycast-Timestamp",
+            header("X-Raycast-Timestamp", &timestamp),
+        );
+        upstream_headers.insert(
+            "X-Raycast-Signature-v2",
+            header("X-Raycast-Signature-v2", &signature),
+        );
+        upstream_headers.insert(
+            "X-Raycast-Experimental",
+            reqwest::header::HeaderValue::from_static("autoModels"),
+        );
+        upstream_headers.insert(
+            "Content-Type",
+            reqwest::header::HeaderValue::from_static("application/json"),
+        );
+        upstream_headers.insert(
+            "Accept",
+            reqwest::header::HeaderValue::from_static("application/json"),
+        );
         // 真客户端 undici fetch 自动附加的三个头:chat 路径在 base_headers
         // 里显式复刻(imagegen 走同一 chat_http 客户端,reqwest 不会自动补),
         // 生图也必须带上 —— 不然与正常对话的指纹不一致。
-        upstream_headers.insert("Accept-Encoding", reqwest::header::HeaderValue::from_static(crate::proxies::Transport::ChatFetch.accept_encoding()));
-        upstream_headers.insert("Accept-Language", reqwest::header::HeaderValue::from_static("*"));
-        upstream_headers.insert("Sec-Fetch-Mode", reqwest::header::HeaderValue::from_static("cors"));
+        upstream_headers.insert(
+            "Accept-Encoding",
+            reqwest::header::HeaderValue::from_static(
+                crate::proxies::Transport::ChatFetch.accept_encoding(),
+            ),
+        );
+        upstream_headers.insert(
+            "Accept-Language",
+            reqwest::header::HeaderValue::from_static("*"),
+        );
+        upstream_headers.insert(
+            "Sec-Fetch-Mode",
+            reqwest::header::HeaderValue::from_static("cors"),
+        );
         log.update_upstream_with_headers(
             &request_id,
             &serde_json::to_value(&raycast_request).unwrap_or_default(),
@@ -494,20 +535,18 @@ pub async fn run(
                 arguments["upstream_arguments"] = serde_json::Value::String(upstream.clone());
             }
         }
-        state.vision.record(
-            crate::vision::NewVisionLog {
-                request_id: &request_id,
-                account_email: &account.email,
-                requested_model: Some(&model.id),
-                upstream_model: Some(&model.model),
-                kind: "generation",
-                arguments: Some(&serde_json::to_string(&arguments)?),
-                media_type: &media_type,
-                data: &bytes,
-                cache_hit: false,
-                upstream_url: Some(&url),
-            },
-        );
+        state.vision.record(crate::vision::NewVisionLog {
+            request_id: &request_id,
+            account_email: &account.email,
+            requested_model: Some(&model.id),
+            upstream_model: Some(&model.model),
+            kind: "generation",
+            arguments: Some(&serde_json::to_string(&arguments)?),
+            media_type: &media_type,
+            data: &bytes,
+            cache_hit: false,
+            upstream_url: Some(&url),
+        });
 
         use base64::Engine;
         return Ok(Json(serde_json::json!({
@@ -560,11 +599,7 @@ async fn download_image(
             .unwrap_or("image/png")
             .trim()
             .to_owned();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(GatewayError::from)?
-            .to_vec();
+        let bytes = response.bytes().await.map_err(GatewayError::from)?.to_vec();
         return Ok((media_type, bytes));
     }
     Err(last_error)
