@@ -644,6 +644,45 @@ const IMAGE_REMOTE_TOOLS: [&str; 5] = [
     "nano_banana_lite",
 ];
 
+/// All image-generation endpoints (primary + variants), for the dashboard's
+/// 生图管理 picker. Matches [`crate::raycast::parser::IMAGE_TOOLS`].
+pub const IMAGE_ENDPOINTS: &[&str] = &[
+    "gpt_image",
+    "dalle",
+    "stable_diffusion",
+    "nano_banana",
+    "flux",
+    "nano_banana_lite",
+];
+
+/// Whether a wire tool object is one of the image-generation remote tools.
+pub fn is_image_tool(tool: &serde_json::Value) -> bool {
+    tool.get("type").and_then(|t| t.as_str()) == Some("remote_tool")
+        && tool
+            .get("name")
+            .and_then(|n| n.as_str())
+            .is_some_and(|name| {
+                name == IMAGE_GENERATION_TOOL
+                    || IMAGE_REMOTE_TOOLS.contains(&name)
+            })
+}
+
+/// Pin the request to a single image-generation tool (dashboard 生图管理):
+/// strip every other image remote tool so the upstream can only use the
+/// selected endpoint. Capture-verified: the model picks per declared set —
+/// `gpt_image`-only requests always produce the
+/// `/gpt-image-2.6-sunburst/...` URL form. Invalid endpoint names keep all
+/// tools (fail-open: a typo must not silently disable generation).
+pub fn pin_image_tool(tools: &mut Vec<serde_json::Value>, endpoint: &str) {
+    let valid = endpoint == IMAGE_GENERATION_TOOL || IMAGE_REMOTE_TOOLS.contains(&endpoint);
+    if !valid {
+        return;
+    }
+    tools.retain(|tool| {
+        !is_image_tool(tool) || tool.get("name").and_then(|n| n.as_str()) == Some(endpoint)
+    });
+}
+
 /// Remote tools from the built-in `web` extension (`remote_package_web`).
 /// The real client has this extension active by default and — on
 /// subscription-routed models — always lists them as

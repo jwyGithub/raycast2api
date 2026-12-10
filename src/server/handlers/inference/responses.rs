@@ -87,6 +87,7 @@ fn stream_response(
                     "inference",
                     accounting,
                     reserved,
+                    None,
                 )
                 .await?
                 .boxed())
@@ -232,7 +233,7 @@ async fn summarize(
     request: crate::core::request::CanonicalRequest,
     model: &RaycastRawModel,
 ) -> Result<String, GatewayError> {
-    let events = pipeline::events(state, &request, model, "compact", None, None).await?;
+    let events = pipeline::events(state, &request, model, "compact", None, None, None).await?;
     let mut events = std::pin::pin!(events);
     let mut text = String::new();
     while let Some(event) = events.next().await {

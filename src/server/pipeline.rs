@@ -72,7 +72,7 @@ pub(crate) async fn run<O: OutboundAdapter>(
             );
         }
     }
-    let events = events(state, &request, model, "inference", accounting, None).await?;
+    let events = events(state, &request, model, "inference", accounting, None, None).await?;
     let client_model = request.model.clone();
 
     if request.stream {
@@ -184,6 +184,8 @@ pub(crate) fn reserve_attempt(
 }
 
 /// Open the shared upstream path without choosing a client response renderer.
+/// `force_image_endpoint` pins the image-generation tool set to one endpoint
+/// (dashboard 生图管理); `None` keeps the default full set.
 pub(crate) async fn events(
     state: &SharedState,
     request: &CanonicalRequest,
@@ -191,6 +193,7 @@ pub(crate) async fn events(
     call_type: &'static str,
     accounting: Option<Accounting>,
     reserved: Option<Attempt>,
+    force_image_endpoint: Option<&str>,
 ) -> Result<impl Stream<Item = CanonicalEvent> + Send + 'static, GatewayError> {
     let (provider, model) = (&target.provider, &target.model);
     crate::trace_info!(
@@ -218,6 +221,9 @@ pub(crate) async fn events(
         .into_iter()
         .map(str::to_owned)
         .collect();
+    if let Some(endpoint) = force_image_endpoint {
+        crate::raycast::builder::pin_image_tool(&mut raycast_request.tools, endpoint);
+    }
     let mut call = CallContext::new(request, provider, model, call_type);
     call.accounting = accounting;
     let usage_key = UsageKey::new(request);
@@ -249,6 +255,13 @@ pub(crate) async fn events(
             .dispatcher
             .events(response, raycast_request, state.log.clone(), call),
     ))
+}
+
+/// Public wrapper for the dashboard's 生图管理 (model + endpoint pickers):
+/// same ability check as [`model_supports_image_generation`], exposed for
+/// the management handler.
+pub fn model_supports_image_generation_public(model: &RaycastRawModel) -> bool {
+    model_supports_image_generation(model)
 }
 
 fn track_usage(

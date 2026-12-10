@@ -6,6 +6,7 @@ import './views/logs.js';
 import './views/models.js';
 import './views/statistics.js';
 import './views/vision.js';
+import './views/imagegen.js';
 import { message } from './components/message.js';
 import './components/dialog.js';
 
@@ -175,6 +176,7 @@ class AccountConsole extends LitElement {
         if (panel === 'models') this.querySelector('models-panel').load();
         if (panel === 'statistics') this.querySelector('statistics-panel').load();
         if (panel === 'vision') this.querySelector('vision-panel')?.load();
+        if (panel === 'imagegen') this.querySelector('imagegen-panel')?.load();
     }
     render() {
         if (!this.authenticated && this.restoringSession)
@@ -237,7 +239,8 @@ class AccountConsole extends LitElement {
                             ['api-keys', 'API Key'],
                             ['statistics', '统计面板'],
                             ['logs', '日志面板'],
-                            ['vision', 'Vision管理']
+                            ['vision', 'Vision管理'],
+                            ['imagegen', '生图管理']
                         ].map(
                             ([value, label]) =>
                                 html`<button
@@ -288,6 +291,10 @@ class AccountConsole extends LitElement {
                 ?inert=${this.panel !== 'vision'}
                 .request=${(path, body) => this.request(path, body, 'vision')}
             ></vision-panel>
+            <imagegen-panel
+                class="block min-h-0 flex-1 overflow-hidden"
+                .request=${(path, body) => this.request(path, body, 'imagegen')}
+            ></imagegen-panel>
         </main>`;
     }
 }
