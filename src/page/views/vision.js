@@ -214,10 +214,18 @@ class VisionPanel extends LitElement {
             ['请求模型', detail.requested_model || '—'],
             ['上游模型', detail.upstream_model || '—']
         ];
+        // 生图:上游原始图片地址(下载前),溯源用;点击复制。
+        if (detail.upstream_url) {
+            fields.push(['上游图片地址', detail.upstream_url, true]);
+        }
         return html`<dl class="grid shrink-0 grid-cols-[minmax(9rem,1.2fr)_minmax(9rem,1.2fr)_minmax(9rem,1fr)_minmax(9rem,1.2fr)_minmax(8rem,1fr)_minmax(8rem,1fr)] gap-x-4 overflow-x-auto text-left text-xs leading-5">
-            ${fields.map(([label, value]) => html`<div class="flex min-w-0 items-baseline gap-1.5">
+            ${fields.map(([label, value, copyable]) => html`<div class="flex min-w-0 items-baseline gap-1.5">
                 <dt class="shrink-0 whitespace-nowrap text-muted">${label}</dt>
-                <dd class="min-w-0 flex-1 truncate font-mono" title=${value ?? ''}>${value ?? '—'}</dd>
+                <dd
+                    class="min-w-0 flex-1 truncate font-mono ${copyable ? 'cursor-pointer hover:underline' : ''}"
+                    title=${value ?? ''}
+                    @click=${copyable ? () => navigator.clipboard?.writeText(value).then(() => message('已复制图片地址', 'success')).catch(() => {}) : undefined}
+                >${value ?? '—'}</dd>
             </div>`)}
         </dl>`;
     }

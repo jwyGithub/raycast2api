@@ -410,6 +410,7 @@ fn decode_events(
                                             media_type: &media_type,
                                             data: &raw,
                                             cache_hit: false,
+                                            upstream_url: Some(url),
                                         });
                                     }
                                     yield Ok(CanonicalEvent::TextDelta(format!(

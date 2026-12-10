@@ -27,6 +27,8 @@ pub struct VisionEntry {
     /// 识图:该请求响应 text 的截断(500 字)。agentic 工具调用轮多为
     /// 过渡语;单轮识图即完整回答。仅诊断参考。
     pub answer_preview: Option<String>,
+    /// 生图:上游返回的原始图片 URL(下载前)。文件删除后地址仍可溯源。
+    pub upstream_url: Option<String>,
 }
 
 /// 详情:列表行 + 图片 data URL(直接可放进 `<img src>`)。

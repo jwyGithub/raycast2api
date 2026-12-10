@@ -410,6 +410,7 @@ pub async fn run(
                 media_type: &media_type,
                 data: &bytes,
                 cache_hit: false,
+                upstream_url: Some(&url),
             },
         );
 

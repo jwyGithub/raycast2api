@@ -101,6 +101,7 @@ diesel::table! {
         content_hash -> Text,
         cache_hit -> Bool,
         answer_preview -> Nullable<Text>,
+        upstream_url -> Nullable<Text>,
     }
 }
 

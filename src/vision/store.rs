@@ -32,6 +32,8 @@ pub struct NewVisionLog<'a> {
     pub data: &'a [u8],
     /// 识图:本轮是否命中 fileId 缓存(未重新上传)。生图恒为 false。
     pub cache_hit: bool,
+    /// 生图:上游返回的原始图片 URL(下载前),来源可溯;识图为 None。
+    pub upstream_url: Option<&'a str>,
 }
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS vision_logs (
@@ -48,7 +50,8 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS vision_logs (
     image_size INTEGER NOT NULL,
     content_hash TEXT NOT NULL,
     cache_hit BOOLEAN NOT NULL DEFAULT 0,
-    answer_preview TEXT
+    answer_preview TEXT,
+    upstream_url TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_vision_logs_created ON vision_logs(created_at, id);
 CREATE INDEX IF NOT EXISTS idx_vision_logs_request ON vision_logs(request_id);
@@ -87,7 +90,8 @@ impl VisionStore {
                 c.batch_execute(SCHEMA)
                     .map_err(|e| format!("create vision_logs table: {e}"))?;
                 // 旧库补列:cache_hit 带 DEFAULT(历史行视为非缓存命中),
-                // answer_preview 可空。
+                // answer_preview 可空;upstream_url 是生图上游原始图片地址
+                // (识图恒为 NULL)。
                 for (column, ddl) in [
                     (
                         "cache_hit",
@@ -97,19 +101,40 @@ impl VisionStore {
                         "answer_preview",
                         "ALTER TABLE vision_logs ADD COLUMN answer_preview TEXT",
                     ),
+                    (
+                        "upstream_url",
+                        "ALTER TABLE vision_logs ADD COLUMN upstream_url TEXT",
+                    ),
                 ] {
-                    let exists = diesel::select(
+                    let check = diesel::select(
                         diesel::dsl::sql::<diesel::sql_types::Bool>(
                             "EXISTS (SELECT 1 FROM pragma_table_info('vision_logs') WHERE name = ",
                         )
                         .bind::<diesel::sql_types::Text, _>(column)
                         .sql(")"),
                     )
-                    .get_result::<bool>(&mut *c)
-                    .unwrap_or(true);
+                    .get_result::<bool>(&mut *c);
+                    // pragma 查询失败(或列缺失)都尝试加列;"duplicate column"
+                    // 视为成功 —— 比"检查失败就跳过"安全:跳过会让该列永久
+                    // 缺失,查询/写入全部撞 "no such column" 且只有 trace_warn。
+                    let exists = match check {
+                        Ok(exists) => exists,
+                        Err(check_error) => {
+                            crate::trace_warn!(
+                                "vision",
+                                "column check for vision_logs.{column} failed, attempting ALTER anyway: {}",
+                                check_error
+                            );
+                            false
+                        }
+                    };
                     if !exists {
-                        c.batch_execute(ddl)
-                            .map_err(|e| format!("add vision_logs.{column}: {e}"))?;
+                        match c.batch_execute(ddl) {
+                            Ok(()) => {}
+                            // 并发启动或检查误报:列已在,目标状态达成。
+                            Err(e) if e.to_string().contains("duplicate column name") => {}
+                            Err(e) => return Err(format!("add vision_logs.{column}: {e}")),
+                        }
                     }
                 }
             }
@@ -132,6 +157,7 @@ impl VisionStore {
             media_type,
             data,
             cache_hit,
+            upstream_url,
         } = log;
         let hash = content_identity(data);
         let file_name = format!("{hash}.{}", extension_for(media_type));
@@ -145,6 +171,7 @@ impl VisionStore {
         let upstream_model = upstream_model.map(str::to_owned);
         let kind = kind.to_string();
         let arguments = arguments.map(str::to_owned);
+        let upstream_url = upstream_url.map(str::to_owned);
         let media_type = media_type.to_string();
         let data = data.to_vec();
         let result = crate::storage::db::blocking(|| {
@@ -173,6 +200,7 @@ impl VisionStore {
                     vision_logs::image_size.eq(image_size),
                     vision_logs::content_hash.eq(hash),
                     vision_logs::cache_hit.eq(cache_hit),
+                    vision_logs::upstream_url.eq(upstream_url),
                 ))
                 .execute(&mut *c)
         });
@@ -351,6 +379,7 @@ mod tests {
             media_type: "image/png",
             data: png,
             cache_hit: true,
+            upstream_url: None,
         });
         s.record(NewVisionLog {
             request_id: "req-2",
@@ -362,6 +391,7 @@ mod tests {
             media_type: "image/png",
             data: png,
             cache_hit: false,
+            upstream_url: Some("https://ai-images.raycast.com/gpt-image-2.6-sunburst/x.png"),
         });
 
         let page = s.list((1, 10), None, None, None).unwrap();
@@ -372,6 +402,12 @@ mod tests {
             Some(r#"{"prompt":"cat"}"#)
         );
         assert!(!page.items[0].cache_hit && page.items[1].cache_hit);
+        // upstream_url 往返:生图行带 URL,识图行为 NULL。
+        assert_eq!(
+            page.items[0].upstream_url.as_deref(),
+            Some("https://ai-images.raycast.com/gpt-image-2.6-sunburst/x.png")
+        );
+        assert_eq!(page.items[1].upstream_url, None);
         // 同一图片只落一个文件。
         let hash = &page.items[0].content_hash;
         assert_eq!(&page.items[1].content_hash, hash);
@@ -395,6 +431,7 @@ mod tests {
             media_type: "image/png",
             data: b"hello",
             cache_hit: false,
+            upstream_url: None,
         });
         let page = s.list((1, 10), None, None, None).unwrap();
         let hash = page.items[0].content_hash.clone();
@@ -425,6 +462,7 @@ mod tests {
                 media_type: "image/png",
                 data: b"same",
                 cache_hit: false,
+                upstream_url: None,
             });
         }
         let page = s.list((1, 10), None, None, None).unwrap();
