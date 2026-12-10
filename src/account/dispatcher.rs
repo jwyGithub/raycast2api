@@ -201,16 +201,28 @@ impl AccountDispatcher {
         let attempts = self.accounts.count_available().max(1);
         let mut last_error: Option<GatewayError> = None;
 
-        for _ in 0..attempts {
-            let mut account = match self.accounts.next_available() {
-                Ok(account) => account,
-                Err(error) => {
-                    // 池空且从未拿到上游错误:用冷却 ETA 充实 503,让客户端
-                    // 知道这是限流而非永久故障,以及什么时候能恢复。
-                    return Err(
-                        last_error.unwrap_or_else(|| enrich_no_account(error, &self.accounts))
-                    );
-                }
+        // 识图会话粘性选号:请求带图片附件时,优先粘回该会话上次上传图片的
+        // 账号 —— fileId 缓存按 (账号, thread, 内容) 隔离,换号必然 miss 重传
+        // (fileId 每轮变化,与真客户端"同会话同图恒同 id"可区分)。粘性账号
+        // 不可用(摘除/冷却/换号)则照常轮询,丢缓存换可用性,预期行为。
+        let sticky_account = (!request.pending_uploads.is_empty())
+            .then(|| self.file_cache.as_ref().and_then(|cache| cache.last_upload_account(&request.thread_id)))
+            .flatten()
+            .and_then(|email| self.accounts.preferred_available(&email));
+
+        for round in 0..attempts {
+            let mut account = match (round, &sticky_account) {
+                (0, Some(sticky)) => sticky.clone(),
+                _ => match self.accounts.next_available() {
+                    Ok(account) => account,
+                    Err(error) => {
+                        // 池空且从未拿到上游错误:用冷却 ETA 充实 503,让客户端
+                        // 知道这是限流而非永久故障,以及什么时候能恢复。
+                        return Err(
+                            last_error.unwrap_or_else(|| enrich_no_account(error, &self.accounts))
+                        );
+                    }
+                },
             };
             // 实验:每次请求动态生成 device_id(64 位小写 hex,与真客户端机器
             // 哈希同形态),替换账号落库值。签名与 X-Raycast-DeviceId 同步使用

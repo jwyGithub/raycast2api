@@ -145,6 +145,33 @@ impl FileIdCache {
                 .execute(&mut *conn);
         })
     }
+
+    /// 会话粘性查询:该会话最近一次上传图片用的账号。
+    ///
+    /// 识图请求的附件 ACL 绑定上传账号,换号后同图必然 miss 重传(fileId
+    /// 每轮变化,与真客户端"同会话同图恒同 id"可区分,是指纹)。选号前
+    /// 用本查询把识图会话粘回上次上传的账号;账号不可用时由选号层回退
+    /// 轮询 —— 丢缓存换可用性,预期行为。
+    pub fn last_upload_account(&self, thread_id: &str) -> Option<String> {
+        blocking(|| {
+            let mut conn = self.db.lock();
+            #[derive(QueryableByName)]
+            struct Row {
+                #[diesel(sql_type = diesel::sql_types::Text)]
+                account_email: String,
+            }
+            diesel::sql_query(
+                "SELECT account_email FROM file_id_cache
+                 WHERE thread_id = ?
+                 ORDER BY used_at DESC
+                 LIMIT 1",
+            )
+            .bind::<diesel::sql_types::Text, _>(thread_id)
+            .get_result::<Row>(&mut *conn)
+            .ok()
+            .map(|row| row.account_email)
+        })
+    }
 }
 
 fn unix_now() -> i64 {
@@ -187,6 +214,28 @@ mod tests {
         cache.purge_account("a@x.com");
         assert_eq!(cache.get("a@x.com", "t", "h"), None);
         assert_eq!(cache.get("b@x.com", "t", "h"), Some("f2".into()));
+    }
+
+    /// 会话粘性查询:返回该会话最近上传图片的账号(按 used_at 最新)。
+    #[test]
+    fn last_upload_account_returns_most_recent_for_thread() {
+        let cache = cache();
+        assert_eq!(cache.last_upload_account("t"), None, "empty cache");
+        cache.put("a@x.com", "t", "h1", "f1");
+        assert_eq!(cache.last_upload_account("t"), Some("a@x.com".into()));
+        // 同会话另一账号后上传:粘到最新的。同秒 put 分不出先后,直接用
+        // 递增 used_at 写,模拟真实的时间推进。
+        {
+            let mut conn = cache.db.lock();
+            diesel::sql_query(
+                "INSERT INTO file_id_cache VALUES ('b@x.com', 't', 'h2', 'f2', 9999999999)",
+            )
+            .execute(&mut *conn)
+            .unwrap();
+        }
+        assert_eq!(cache.last_upload_account("t"), Some("b@x.com".into()));
+        // 其他会话不受影响。
+        assert_eq!(cache.last_upload_account("other"), None);
     }
 
     /// 裁剪逻辑本体:手工塞满后下一次触发(过 TRIM_EVERY 门槛的 put)删掉

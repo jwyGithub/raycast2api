@@ -633,6 +633,36 @@ impl AccountStore {
         })
     }
 
+    /// 粘性选号:指定账号当前可用(未摘除、不在冷却)时原样返回,供识图
+    /// 会话粘回上次上传图片的账号(fileId 缓存按账号隔离,换号必重传)。
+    /// 不可用返回 `None`,调用方回退 [`Self::next_available`] 轮询。
+    /// 不推进轮询游标 —— 粘住的是本请求,不是池的全局顺序。
+    pub fn preferred_available(&self, email: &str) -> Option<AccountRow> {
+        crate::storage::db::blocking(|| {
+            let now = unix_secs() as i64;
+            let mut conn = self.db.lock();
+            accounts::table
+                .filter(
+                    accounts::email
+                        .eq(email)
+                        .and(accounts::use_status.eq("enable"))
+                        .and(accounts::available.eq(1))
+                        .and(
+                            accounts::cooldown_until
+                                .is_null()
+                                .or(accounts::cooldown_until.le(now)),
+                        ),
+                )
+                .select(StoredAccount::as_select())
+                .first::<StoredAccount>(&mut *conn)
+                .optional()
+                .map_err(sql_err)
+                .ok()
+                .flatten()
+                .map(AccountRow::from)
+        })
+    }
+
     /// 摘除(401 / 额度耗尽)。
     pub fn mark_unavailable(&self, email: &str, reason: &str) {
         crate::storage::db::blocking(|| {
@@ -783,6 +813,37 @@ mod tests {
 
     fn all(store: &AccountStore) -> Vec<AccountRow> {
         store.list_all().unwrap()
+    }
+
+    /// 粘性选号:可用时返回指定账号(不推进轮询游标),不可用返回 None。
+    #[test]
+    fn preferred_available_returns_usable_account_or_none() {
+        let store = store();
+        for email in ["a@test", "b@test"] {
+            upsert_enabled(&store, &rec(email, "rca_test")).unwrap();
+        }
+        // 先耗一次轮询,游标落在 a。之后紧跟一次 next_available 会返回 b;
+        // 若中间插入的粘性查询也推进了游标,轮询就会跳过 b。
+        let first = store.next_available().unwrap().email;
+
+        // 可用:原样返回,且轮询游标不动。
+        let sticky = store.preferred_available("b@test").unwrap();
+        assert_eq!(sticky.email, "b@test");
+        let next = store.next_available().unwrap().email;
+        assert_ne!(
+            first, next,
+            "轮询必须继续正常推进;粘性查询不改变池顺序"
+        );
+
+        // 摘除后:None,回退轮询。
+        store.mark_unavailable("b@test", "test removal");
+        assert!(store.preferred_available("b@test").is_none());
+        // 冷却中:None。
+        upsert_enabled(&store, &rec("b@test", "rca_test")).unwrap();
+        store.mark_cooldown("b@test", crate::util::unix_secs() as i64 + 3600, "cooldown");
+        assert!(store.preferred_available("b@test").is_none());
+        // 不存在的账号:None。
+        assert!(store.preferred_available("ghost@test").is_none());
     }
 
     #[test]
