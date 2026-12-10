@@ -93,7 +93,10 @@ impl VisionStore {
                         "cache_hit",
                         "ALTER TABLE vision_logs ADD COLUMN cache_hit BOOLEAN NOT NULL DEFAULT 0",
                     ),
-                    ("answer_preview", "ALTER TABLE vision_logs ADD COLUMN answer_preview TEXT"),
+                    (
+                        "answer_preview",
+                        "ALTER TABLE vision_logs ADD COLUMN answer_preview TEXT",
+                    ),
                 ] {
                     let exists = diesel::select(
                         diesel::dsl::sql::<diesel::sql_types::Bool>(
@@ -368,7 +371,7 @@ mod tests {
             page.items[0].arguments.as_deref(),
             Some(r#"{"prompt":"cat"}"#)
         );
-        assert!(page.items[0].cache_hit == false && page.items[1].cache_hit == true);
+        assert!(!page.items[0].cache_hit && page.items[1].cache_hit);
         // 同一图片只落一个文件。
         let hash = &page.items[0].content_hash;
         assert_eq!(&page.items[1].content_hash, hash);
