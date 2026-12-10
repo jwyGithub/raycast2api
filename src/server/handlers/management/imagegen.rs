@@ -29,6 +29,28 @@ use crate::server::state::SharedState;
 use crate::signature::calculate_signature_v2;
 use crate::util::{new_device_id, unix_secs};
 
+/// 模型目录里的推理强度声明:`abilities.reasoning_effort`(default + options)。
+/// 上游原样给出;不支持推理的模型两值皆 None。
+fn reasoning_effort_declaration(extra: &serde_json::Map<String, serde_json::Value>) -> (Option<String>, Vec<String>) {
+    let declaration = extra.get("abilities").and_then(|a| a.get("reasoning_effort"));
+    let options = declaration
+        .and_then(|e| e.get("options"))
+        .and_then(|o| o.as_array())
+        .map(|options| {
+            options
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let default = declaration
+        .and_then(|e| e.get("default"))
+        .and_then(|d| d.as_str())
+        .filter(|d| options.iter().any(|option| option == d))
+        .map(str::to_owned);
+    (default, options)
+}
+
 /// `POST /v1/imagegen/endpoints` — 可选端点 + 有生图能力的模型 + 可用账号。
 pub async fn endpoints(
     State(state): State<SharedState>,
@@ -38,7 +60,14 @@ pub async fn endpoints(
         .await?
         .into_iter()
         .filter(|model| pipeline::model_supports_image_generation_public(model))
-        .map(|model| model.id)
+        .map(|model| {
+            let (default, efforts) = reasoning_effort_declaration(&model.extra);
+            ImageModel {
+                id: model.id,
+                default: default.unwrap_or_else(|| efforts.first().cloned().unwrap_or_default()),
+                efforts,
+            }
+        })
         .collect();
     let accounts = state
         .accounts
@@ -57,6 +86,15 @@ pub async fn endpoints(
 }
 
 #[derive(Debug, Serialize)]
+pub struct ImageModel {
+    pub id: String,
+    /// 目录声明的默认强度(缺省回落 options[0];不支持推理时为空串)。
+    pub default: String,
+    /// 该模型的推理强度选项(abilities.reasoning_effort.options);空 = 不支持。
+    pub efforts: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct AccountOption {
     pub email: String,
     /// 账号绑定的代理("direct" = 直连);通道选择由它决定,与 chat 一致。
@@ -66,7 +104,7 @@ pub struct AccountOption {
 #[derive(Debug, Serialize)]
 pub struct ImageEndpoints {
     pub endpoints: &'static [&'static str],
-    pub models: Vec<String>,
+    pub models: Vec<ImageModel>,
     /// 可用账号;选谁就按谁的代理通道走,与 chat 一致。
     pub accounts: Vec<AccountOption>,
 }
@@ -84,6 +122,9 @@ pub struct RunParams {
     /// 发起账号 email。缺省用可用账号列表的第一个;账号配置了代理则
     /// chat 与图片下载都走该代理,没配置则直连 —— 与 chat 路由一致。
     pub account: Option<String>,
+    /// 推理强度。必须在该模型 abilities.reasoning_effort.options 里;
+    /// None = 不发送(上游按模型默认)。
+    pub effort: Option<String>,
 }
 
 /// `POST /v1/imagegen/run` — 发起一次生图,返回图片 data URL 与花费。
@@ -120,6 +161,21 @@ pub async fn run(
             IMAGE_ENDPOINTS.join("/")
         )));
     }
+    // 推理强度:必须在该模型目录声明的 options 里(与抓包一致,如
+    // reasoning_effort: "high");不在则拒绝,避免对上游发未声明值。
+    if let Some(effort) = &params.effort {
+        let (_, options) = reasoning_effort_declaration(&model.extra);
+        if !options.iter().any(|option| option == effort) {
+            let options_text = if options.is_empty() {
+                "(不支持推理)".to_owned()
+            } else {
+                options.join("/")
+            };
+            return Err(GatewayError::BadRequest(format!(
+                "模型 {model_id} 不支持推理强度 '{effort}':可选 {options_text}"
+            )));
+        }
+    }
 
     // 组请求体:单消息合成请求,builder 纯函数 + 端点裁剪。region 用本机
     // 身份占位;真实出口按账号代理在 build 时通过 apply_region 对齐 ——
@@ -131,6 +187,11 @@ pub async fn run(
     let region = state.machine_identity();
     let mut raycast_request =
         build_chat_request(&request, &model.provider, &model.model, &region, true);
+    // 推理强度注入:canonical 侧未设置(builder 输出 null),工作台显式
+    // 指定时写进请求体 —— 与真客户端的 reasoning_effort 字段同位同形。
+    if let Some(effort) = &params.effort {
+        raycast_request.reasoning_effort = Some(effort.clone());
+    }
     pin_image_tool(&mut raycast_request.tools, &params.endpoint);
     let body = serde_json::to_string(&raycast_request)?;
 
@@ -416,6 +477,7 @@ pub async fn run(
                 arguments: Some(&serde_json::to_string(&serde_json::json!({
                     "endpoint": params.endpoint,
                     "prompt": prompt,
+                    "effort": params.effort,
                     "via": "dashboard",
                     "account": account.email,
                     "account_proxy": account.proxy,

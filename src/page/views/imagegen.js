@@ -18,6 +18,7 @@ class ImageGenPanel extends LitElement {
         accounts: { state: true },
         endpoint: { state: true },
         model: { state: true },
+        effort: { state: true },
         account: { state: true },
         prompt: { state: true },
         generating: { state: true },
@@ -33,6 +34,7 @@ class ImageGenPanel extends LitElement {
             accounts: [],
             endpoint: 'gpt_image',
             model: '',
+            effort: '',
             account: '',
             prompt: '',
             generating: false,
@@ -52,11 +54,28 @@ class ImageGenPanel extends LitElement {
             this.accounts = data.accounts || [];
             if (!this.endpoint && this.endpoints.length) this.endpoint = this.endpoints[0];
             // 恢复上次选择的模型/账号仍有效则保留,否则落到第一个。
-            if (!this.models.includes(this.model)) this.model = this.models[0] || '';
+            if (!this.models.some(m => m.id === this.model)) this.model = this.models[0]?.id || '';
             if (this.account && !this.accounts.some(a => a.email === this.account)) this.account = '';
+            // 推理强度随模型走:恢复的选择仍有效则保留,否则落目录默认。
+            const efforts = this.currentEfforts();
+            if (!efforts.includes(this.effort)) this.effort = this.currentDefault() || '';
         } catch (error) {
             message(error.message || '加载生图端点失败');
         }
+    }
+    /** 当前所选模型的推理强度选项;不支持推理的模型为空表。 */
+    currentEfforts() {
+        return this.models.find(m => m.id === this.model)?.efforts || [];
+    }
+    /** 当前所选模型的目录默认强度(不支持推理时为空串)。 */
+    currentDefault() {
+        return this.models.find(m => m.id === this.model)?.default || '';
+    }
+    /** 切换模型:推理强度选项实时更新,选中的值失效则落目录默认。 */
+    changeModel(model) {
+        this.model = model;
+        const efforts = this.currentEfforts();
+        if (!efforts.includes(this.effort)) this.effort = this.currentDefault() || '';
     }
     accountLabel(email) {
         const found = this.accounts.find(a => a.email === email);
@@ -76,6 +95,7 @@ class ImageGenPanel extends LitElement {
                 endpoint: this.endpoint,
                 prompt: this.prompt.trim(),
                 ...(this.model ? { model: this.model } : {}),
+                ...(this.effort ? { effort: this.effort } : {}),
                 ...(this.account ? { account: this.account } : {})
             });
             this.result = result;
@@ -107,7 +127,7 @@ class ImageGenPanel extends LitElement {
         const busy = this.generating;
         return html`<div class="mx-auto flex h-full min-h-0 w-full flex-col gap-4 overflow-auto px-4 pt-4 max-[700px]:px-5">
             <section class="shrink-0 rounded-lg border bg-white p-4">
-                <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)] gap-3 max-[700px]:grid-cols-1">
+                <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,.8fr)_minmax(0,1fr)] gap-3 max-[900px]:grid-cols-2 max-[700px]:grid-cols-1">
                     <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
                         <span class="whitespace-nowrap text-xs text-muted">生图端点</span>
                         <ui-select
@@ -124,10 +144,21 @@ class ImageGenPanel extends LitElement {
                         <ui-select
                             class="block w-full min-w-0 [&_button]:min-w-0"
                             label="模型"
-                            .options=${this.models.map(m => [m, m])}
+                            .options=${this.models.map(m => [m.id, m.id])}
                             .value=${this.model}
                             .disabled=${busy}
-                            @select-change=${e => (this.model = e.detail.value)}
+                            @select-change=${e => this.changeModel(e.detail.value)}
+                        ></ui-select>
+                    </div>
+                    <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
+                        <span class="whitespace-nowrap text-xs text-muted">推理强度</span>
+                        <ui-select
+                            class="block w-full min-w-0 [&_button]:min-w-0"
+                            label=${this.currentEfforts().length ? '推理强度' : '不支持推理'}
+                            .options=${this.currentEfforts().map(e => [e, e])}
+                            .value=${this.effort}
+                            .disabled=${busy || !this.currentEfforts().length}
+                            @select-change=${e => (this.effort = e.detail.value)}
                         ></ui-select>
                     </div>
                     <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
