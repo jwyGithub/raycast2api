@@ -168,7 +168,7 @@ impl CompactCache {
             .await;
     }
 
-    pub(super) async fn estimate_input_tokens(&self, request: &CanonicalRequest) -> Option<u64> {
+    pub(crate) async fn estimate_input_tokens(&self, request: &CanonicalRequest) -> Option<u64> {
         let hashes = prompt_prefix_hashes(request);
         let local = self.usage.lookup(&hashes).await;
         let start = local.map_or(1, |(covered, _)| covered + 1);

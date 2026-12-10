@@ -26,7 +26,16 @@ pub async fn request_logging(
     // Only inference requests are logged (see the request-log spec): probe
     // endpoints must not write rows, and read routes (models/accounts/logs)
     // would pollute the log and shift pagination under the reader.
+    //
+    // count_tokens is answered locally and never touches upstream; the harness
+    // calls it before every turn with the same conversation body the following
+    // `/v1/messages` row already records, so capturing it would double the
+    // stored rows, the buffered bodies, and the concurrency permits. It still
+    // gets a completion console log (probe-style) and keeps auth.
     let path = request.uri().path();
+    if path == "/v1/messages/count_tokens" {
+        return log_completion(util::new_ulid(), request, next).await;
+    }
     let is_inference = matches!(
         path,
         "/v1/chat/completions" | "/v1/messages" | "/v1/responses"
@@ -74,6 +83,7 @@ fn request_context(request: &Request) -> RequestContext {
         managed_key_id: request.extensions().get::<crate::key::KeyId>().cloned(),
         api_key_masked: key.as_deref().map(util::mask_api_key),
         request_ip: peer.map(|ip| ip.to_string()),
+        ..Default::default()
     }
 }
 

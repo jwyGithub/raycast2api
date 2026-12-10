@@ -25,6 +25,10 @@ pub(crate) fn routes() -> Router<SharedState> {
             post(messages::messages).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route(
+            "/messages/count_tokens",
+            post(messages::count_tokens).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route(
             "/responses",
             post(responses::responses).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )

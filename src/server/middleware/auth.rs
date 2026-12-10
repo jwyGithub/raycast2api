@@ -55,6 +55,7 @@ pub async fn auth(
         (
             &Method::POST,
             "/v1/chat/completions" | "/v1/responses" | "/v1/messages"
+                | "/v1/messages/count_tokens"
         ) | (&Method::GET, "/v1/models")
     ) {
         let id = state

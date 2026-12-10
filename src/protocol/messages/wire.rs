@@ -231,6 +231,17 @@ impl ThinkingConfig {
     }
 }
 
+// --- Count tokens ---------------------------------------------------------
+
+/// Response of `POST /v1/messages/count_tokens` (Claude Code harness calls this
+/// before every turn). The gateway answers locally with an estimate and never
+/// forwards upstream, so the count is approximate — the Anthropic contract only
+/// requires the shape.
+#[derive(Debug, Serialize)]
+pub struct CountTokensResponse {
+    pub input_tokens: u64,
+}
+
 // --- Non-streaming response ---------------------------------------------
 
 /// A completed `Message` object (the non-streaming response).

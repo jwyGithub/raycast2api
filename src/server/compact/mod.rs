@@ -33,7 +33,7 @@ mod plan;
 
 pub use cache::CompactCache;
 pub(crate) use cache::UsageKey;
-pub(crate) use plan::{Compaction, apply, plan, summarize_messages};
+pub(crate) use plan::{Compaction, apply, estimate_request_tokens, plan, summarize_messages};
 pub use plan::{SUMMARIZATION_PROMPT, SUMMARY_PREFIX};
 
 #[cfg(test)]

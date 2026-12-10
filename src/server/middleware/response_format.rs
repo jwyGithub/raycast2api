@@ -154,6 +154,7 @@ fn is_rest_api_path(path: &str) -> bool {
         path,
         "/v1/chat/completions"
             | "/v1/messages"
+            | "/v1/messages/count_tokens"
             | "/v1/responses"
             | "/v1/models"
             | "/health"
@@ -171,6 +172,7 @@ mod tests {
         for path in [
             "/v1/chat/completions",
             "/v1/messages",
+            "/v1/messages/count_tokens",
             "/v1/responses",
             "/v1/models",
             "/health",

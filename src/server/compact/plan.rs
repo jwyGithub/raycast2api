@@ -255,7 +255,7 @@ pub(super) fn rebuild(messages: &[Message], summary_text: &str) -> Vec<Message> 
 
 /// Estimate the token footprint of a canonical request: every message text,
 /// tool-call arguments, the system prompt and the tool schemas.
-pub(super) fn estimate_request_tokens(request: &CanonicalRequest) -> usize {
+pub(crate) fn estimate_request_tokens(request: &CanonicalRequest) -> usize {
     let mut bytes = message_bytes(&request.messages);
     if let Some(system) = &request.system {
         bytes += system.len();
