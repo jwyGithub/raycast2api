@@ -168,12 +168,22 @@ class VisionPanel extends LitElement {
             { label: '上游模型', ...mono('upstream_model', 'max-w-48') },
             {
                 label: '类型',
-                render: item => html`<span
-                    class="rounded px-1.5 py-0.5 text-xs ${item.kind === 'generation'
-                        ? 'bg-amber-100 text-amber-700'
-                        : 'bg-slate-100 text-slate-700'}"
-                >
-                    ${kindLabels[item.kind] || item.kind}
+                render: item => html`<span class="inline-flex items-center gap-1">
+                    <span
+                        class="rounded px-1.5 py-0.5 text-xs ${item.kind === 'generation'
+                            ? 'bg-amber-100 text-amber-700'
+                            : 'bg-slate-100 text-slate-700'}"
+                    >
+                        ${kindLabels[item.kind] || item.kind}
+                    </span>
+                    ${item.kind === 'vision' ? html`<span
+                        class="rounded px-1.5 py-0.5 text-xs ${item.cache_hit
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-slate-100 text-slate-400'}"
+                        title=${item.cache_hit ? '命中 fileId 缓存,本轮未重新上传' : '本轮重新上传了图片'}
+                    >
+                        ${item.cache_hit ? '缓存命中' : '新上传'}
+                    </span>` : ''}
                 </span>`
             },
             { label: '图片大小', class: 'tabular-nums text-muted', render: item => this.bytes(item.image_size) },
@@ -227,18 +237,18 @@ class VisionPanel extends LitElement {
                     : html`<p class="text-xs text-muted">图片文件已丢失或尚未加载</p>`}
             </section>
             <section data-kind="body" class="log-region relative flex min-h-0 min-w-0 flex-col rounded-lg border">
-                <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">生图参数（gpt_image arguments）</h3>
+                <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">${detail?.kind === 'vision' ? '回答摘要（本请求响应文本 · 仅诊断参考）' : '生图参数（gpt_image arguments）'}</h3>
                 <button type="button"
                     class="log-region-copy absolute right-2 top-1.5 grid size-7 place-items-center rounded-md"
-                    aria-label="复制参数" title="复制参数"
-                    @click=${() => navigator.clipboard?.writeText(this.formatArguments(detail?.arguments)).then(() => message('已复制到剪贴板', 'success')).catch(() => {})}>
+                    aria-label="复制内容" title="复制内容"
+                    @click=${() => navigator.clipboard?.writeText(this.formatArguments(detail?.kind === 'vision' ? detail.answer_preview : detail.arguments)).then(() => message('已复制到剪贴板', 'success')).catch(() => {})}>
                     <svg viewBox="0 0 16 16" class="size-4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect>
                         <path d="M3 10.5H2.5V4A1.5 1.5 0 0 1 4 2.5h6.5V3"></path>
                     </svg>
                 </button>
                 <pre class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain rounded-lg whitespace-pre-wrap pb-2.5 pl-3 pr-11 pt-3 font-mono text-xs leading-5 [overflow-wrap:anywhere]"
-                    tabindex="0" aria-label="生图参数">${this.formatArguments(detail?.arguments)}</pre>
+                    tabindex="0" aria-label="详情内容">${this.formatArguments(detail?.kind === 'vision' ? detail.answer_preview : detail.arguments)}</pre>
             </section>
         </div>`;
     }

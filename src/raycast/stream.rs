@@ -221,6 +221,9 @@ fn decode_events(
         let mut decoder = SseDecoder::new();
         let mut text_log = DeltaLogBuffer::default();
         let mut notifications = Vec::new();
+        // Vision 摘要:全部 TextDelta 的拼接,流终结时回填该请求的识图行。
+        // 带图轮(agentic)多为过渡语,单轮识图即完整回答;仅诊断用。
+        let mut vision_answer = String::new();
         // 流是否以 Finish/Error 事件正常终结;断流时用来发合成错误。
         let mut stream_terminated = false;
         // 已打印过的通知数:每次增量打印新通知,避免重复刷屏。
@@ -353,10 +356,18 @@ fn decode_events(
                     ) {
                         stream_terminated = true;
                         log.update_response(&id, &payloads.join("\n"));
+                        // Vision 摘要回填:与请求日志同步,在终结帧处执行
+                        // (adapters 在 Finish 停止轮询,流尾代码不会跑)。
+                        if let Some(capture) = &vision {
+                            capture.store.fill_answer_preview(&id, &vision_answer);
+                        }
                     }
                     // 打印解析后的规范事件:碎片 delta 攒行,其余逐条。
                     match &event {
-                        CanonicalEvent::TextDelta(text) => text_log.push("text", text, &id),
+                        CanonicalEvent::TextDelta(text) => {
+                            text_log.push("text", text, &id);
+                            vision_answer.push_str(text);
+                        }
                         CanonicalEvent::ReasoningDelta(text) => {
                             text_log.push("reasoning", text, &id)
                         }
@@ -398,6 +409,7 @@ fn decode_events(
                                             arguments: arguments.as_deref(),
                                             media_type: &media_type,
                                             data: &raw,
+                                            cache_hit: false,
                                         });
                                     }
                                     yield Ok(CanonicalEvent::TextDelta(format!(
@@ -439,6 +451,9 @@ fn decode_events(
                 attempt.finish("completed", None);
             }
             log.update_response(&id, &payloads.join("\n"));
+            if let Some(capture) = &vision {
+                capture.store.fill_answer_preview(&id, &vision_answer);
+            }
             yield Ok(CanonicalEvent::Finish { reason, usage });
             return;
         }

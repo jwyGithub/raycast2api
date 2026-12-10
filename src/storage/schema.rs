@@ -98,6 +98,8 @@ diesel::table! {
         image_path -> Text,
         image_size -> BigInt,
         content_hash -> Text,
+        cache_hit -> Bool,
+        answer_preview -> Nullable<Text>,
     }
 }
 

@@ -563,6 +563,7 @@ impl AccountDispatcher {
                             arguments: None,
                             media_type: &media_type,
                             data: &data,
+                            cache_hit: !fresh,
                         });
                     }
                     if let Some(message) = request.messages.get_mut(upload.message_index) {

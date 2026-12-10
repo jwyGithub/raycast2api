@@ -22,6 +22,11 @@ pub struct VisionEntry {
     pub image_size: i64,
     /// 图片文件的 sha256 前 16 字节 hex;查看接口用它寻址。
     pub content_hash: String,
+    /// 识图:本轮是否命中 fileId 缓存(未重新上传)。生图恒为 false。
+    pub cache_hit: bool,
+    /// 识图:该请求响应 text 的截断(500 字)。agentic 工具调用轮多为
+    /// 过渡语;单轮识图即完整回答。仅诊断参考。
+    pub answer_preview: Option<String>,
 }
 
 /// 详情:列表行 + 图片 data URL(直接可放进 `<img src>`)。

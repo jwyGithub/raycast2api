@@ -30,6 +30,8 @@ pub struct NewVisionLog<'a> {
     pub arguments: Option<&'a str>,
     pub media_type: &'a str,
     pub data: &'a [u8],
+    /// 识图:本轮是否命中 fileId 缓存(未重新上传)。生图恒为 false。
+    pub cache_hit: bool,
 }
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS vision_logs (
@@ -44,7 +46,9 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS vision_logs (
     media_type TEXT NOT NULL,
     image_path TEXT NOT NULL,
     image_size INTEGER NOT NULL,
-    content_hash TEXT NOT NULL
+    content_hash TEXT NOT NULL,
+    cache_hit BOOLEAN NOT NULL DEFAULT 0,
+    answer_preview TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_vision_logs_created ON vision_logs(created_at, id);
 CREATE INDEX IF NOT EXISTS idx_vision_logs_request ON vision_logs(request_id);
@@ -78,9 +82,35 @@ impl VisionStore {
             .map_err(|e| format!("failed to create vision dir '{}': {e}", dir.display()))?;
         crate::storage::db::blocking(|| {
             use diesel::connection::SimpleConnection;
-            db.lock()
-                .batch_execute(SCHEMA)
-                .map_err(|e| format!("create vision_logs table: {e}"))
+            {
+                let mut c = db.lock();
+                c.batch_execute(SCHEMA)
+                    .map_err(|e| format!("create vision_logs table: {e}"))?;
+                // 旧库补列:cache_hit 带 DEFAULT(历史行视为非缓存命中),
+                // answer_preview 可空。
+                for (column, ddl) in [
+                    (
+                        "cache_hit",
+                        "ALTER TABLE vision_logs ADD COLUMN cache_hit BOOLEAN NOT NULL DEFAULT 0",
+                    ),
+                    ("answer_preview", "ALTER TABLE vision_logs ADD COLUMN answer_preview TEXT"),
+                ] {
+                    let exists = diesel::select(
+                        diesel::dsl::sql::<diesel::sql_types::Bool>(
+                            "EXISTS (SELECT 1 FROM pragma_table_info('vision_logs') WHERE name = ",
+                        )
+                        .bind::<diesel::sql_types::Text, _>(column)
+                        .sql(")"),
+                    )
+                    .get_result::<bool>(&mut *c)
+                    .unwrap_or(true);
+                    if !exists {
+                        c.batch_execute(ddl)
+                            .map_err(|e| format!("add vision_logs.{column}: {e}"))?;
+                    }
+                }
+            }
+            Ok::<_, String>(())
         })?;
         Ok(Self { db, dir })
     }
@@ -98,6 +128,7 @@ impl VisionStore {
             arguments,
             media_type,
             data,
+            cache_hit,
         } = log;
         let hash = content_identity(data);
         let file_name = format!("{hash}.{}", extension_for(media_type));
@@ -138,11 +169,35 @@ impl VisionStore {
                     vision_logs::image_path.eq(image_path),
                     vision_logs::image_size.eq(image_size),
                     vision_logs::content_hash.eq(hash),
+                    vision_logs::cache_hit.eq(cache_hit),
                 ))
                 .execute(&mut *c)
         });
         if let Err(e) = result {
             crate::trace_warn!("vision", "vision log insert: {}", e);
+        }
+    }
+
+    /// 按请求 ID 回填识图回答摘要。带图请求的响应里 text delta 通常是过渡语
+    /// (agentic 工具调用轮)或完整回答(单轮识图);统一截断存储,仅诊断用。
+    pub fn fill_answer_preview(&self, request_id: &str, answer: &str) {
+        const PREVIEW_MAX_CHARS: usize = 500;
+        let preview: String = answer.chars().take(PREVIEW_MAX_CHARS).collect();
+        if preview.trim().is_empty() {
+            return;
+        }
+        let result = crate::storage::db::blocking(|| {
+            let mut c = self.db.lock();
+            diesel::update(
+                vision_logs::table
+                    .filter(vision_logs::request_id.eq(request_id))
+                    .filter(vision_logs::kind.eq("vision")),
+            )
+            .set(vision_logs::answer_preview.eq(Some(preview)))
+            .execute(&mut *c)
+        });
+        if let Err(e) = result {
+            crate::trace_warn!("vision", "vision answer preview ({request_id}): {}", e);
         }
     }
 
@@ -292,6 +347,7 @@ mod tests {
             arguments: None,
             media_type: "image/png",
             data: png,
+            cache_hit: true,
         });
         s.record(NewVisionLog {
             request_id: "req-2",
@@ -302,6 +358,7 @@ mod tests {
             arguments: Some(r#"{"prompt":"cat"}"#),
             media_type: "image/png",
             data: png,
+            cache_hit: false,
         });
 
         let page = s.list((1, 10), None, None, None).unwrap();
@@ -311,6 +368,7 @@ mod tests {
             page.items[0].arguments.as_deref(),
             Some(r#"{"prompt":"cat"}"#)
         );
+        assert!(page.items[0].cache_hit == false && page.items[1].cache_hit == true);
         // 同一图片只落一个文件。
         let hash = &page.items[0].content_hash;
         assert_eq!(&page.items[1].content_hash, hash);
@@ -333,6 +391,7 @@ mod tests {
             arguments: None,
             media_type: "image/png",
             data: b"hello",
+            cache_hit: false,
         });
         let page = s.list((1, 10), None, None, None).unwrap();
         let hash = page.items[0].content_hash.clone();
@@ -362,6 +421,7 @@ mod tests {
                 arguments: None,
                 media_type: "image/png",
                 data: b"same",
+                cache_hit: false,
             });
         }
         let page = s.list((1, 10), None, None, None).unwrap();
