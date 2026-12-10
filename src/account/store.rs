@@ -337,6 +337,39 @@ impl AccountStore {
         })
     }
 
+    /// 可用账号快照(未摘除、不在冷却),按轮询顺序,可选代理过滤。
+    /// 生图管理自组请求时用它选号 —— 只读快照,不推进轮询游标、不与
+    /// dispatcher 的选择互相干扰。
+    pub fn usable_accounts(&self, proxy: Option<&str>) -> Vec<AccountRow> {
+        crate::storage::db::blocking(|| {
+            let now = unix_secs() as i64;
+            let mut query = accounts::table
+                .filter(
+                    accounts::use_status
+                        .eq("enable")
+                        .and(accounts::available.eq(1))
+                        .and(
+                            accounts::cooldown_until
+                                .is_null()
+                                .or(accounts::cooldown_until.le(now)),
+                        ),
+                )
+                .order(accounts::id.asc())
+                .into_boxed();
+            if let Some(proxy) = proxy {
+                query = query.filter(accounts::proxy.eq(proxy));
+            }
+            query
+                .select(StoredAccount::as_select())
+                .load::<StoredAccount>(&mut *self.db.lock())
+                .map_err(sql_err)
+                .unwrap_or_default()
+                .into_iter()
+                .map(AccountRow::from)
+                .collect()
+        })
+    }
+
     /// 分页查询,可按 `available` / `cooldown` / `unavailable` 过滤(`all` 或空串不过滤)。
     pub fn list_page(
         &self,
