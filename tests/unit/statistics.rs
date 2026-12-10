@@ -701,5 +701,110 @@ async fn authenticated_endpoints_paginate_filter_validate_and_return_details() {
     assert_eq!(state.log.count().unwrap(), 0);
 }
 
+#[test]
+fn client_session_extraction_priorities_and_guards() {
+    use crate::statistics::client_session_from_headers;
+    let headers = |pairs: &[(&str, &str)]| {
+        let mut headers = axum::http::HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                axum::http::HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    };
+    let claude = [("x-claude-code-session-id", "claude-session-uuid")];
+    let codex = [(
+        "x-codex-turn-metadata",
+        r#"{"session_id":"codex-session-uuid","turn_id":"per-turn"}"#,
+    )];
+
+    assert_eq!(
+        client_session_from_headers(&headers(&claude)).as_deref(),
+        Some("claude-session-uuid")
+    );
+    assert_eq!(
+        client_session_from_headers(&headers(&codex)).as_deref(),
+        Some("codex-session-uuid")
+    );
+    // Claude header wins when both clients' headers are present.
+    let mut both = headers(&claude);
+    for (name, value) in codex {
+        both.insert(
+            axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            axum::http::HeaderValue::from_str(value).unwrap(),
+        );
+    }
+    assert_eq!(
+        client_session_from_headers(&both).as_deref(),
+        Some("claude-session-uuid")
+    );
+    // Malformed Codex metadata degrades to None instead of panicking.
+    for bad in [
+        r#"{"turn_id":"no-session"}"#,
+        r#"{"session_id":12345}"#,
+        r#"{"session_id":null}"#,
+        "not-json",
+    ] {
+        assert_eq!(
+            client_session_from_headers(&headers(&[("x-codex-turn-metadata", bad)])),
+            None,
+            "{bad}"
+        );
+    }
+    // Claude Code UUIDs are 36 bytes; anything over the cap is dropped rather
+    // than truncated (truncation would break exact-match filtering).
+    let oversized = "s".repeat(129);
+    assert_eq!(
+        client_session_from_headers(&headers(&[("x-claude-code-session-id", &oversized)])),
+        None
+    );
+    // Whitespace is trimmed away; whitespace-only is dropped.
+    assert_eq!(
+        client_session_from_headers(&headers(&[("x-claude-code-session-id", "  sid  ")]))
+            .as_deref(),
+        Some("sid")
+    );
+    assert_eq!(
+        client_session_from_headers(&headers(&[("x-claude-code-session-id", "   ")])),
+        None
+    );
+    assert_eq!(client_session_from_headers(&headers(&[])), None);
+}
+
+#[tokio::test]
+async fn session_filter_and_column_round_trip_through_the_api() {
+    let state = compact_test_state();
+    let mut context = call("request", "inference");
+    context.request.client_session = Some("sess-abc".into());
+    state
+        .statistics
+        .start("first", &context, Some("a@example.com"))
+        .unwrap();
+    state
+        .statistics
+        .finish(
+            "first",
+            &Terminal {
+                status: "completed".into(),
+                http_status: Some(200),
+                error: None,
+                usage: Some(usage()),
+                amounts: None,
+            },
+            None,
+        )
+        .unwrap();
+    let app = build_router(state.clone());
+    let (_, page) = query(&app, "/v1/statistics/list", json!({"client_session":"sess-abc"}), true).await;
+    assert_eq!(page["data"]["total"], 1);
+    assert_eq!(page["data"]["items"][0]["client_session"], "sess-abc");
+    let (_, page) = query(&app, "/v1/statistics/list", json!({"client_session":"other"}), true).await;
+    assert_eq!(page["data"]["total"], 0);
+    let (_, detail) = query(&app, "/v1/statistics/detail", json!({"id":"first"}), true).await;
+    assert_eq!(detail["data"]["client_session"], "sess-abc");
+}
+
 #[path = "api_keys.rs"]
 mod api_keys;

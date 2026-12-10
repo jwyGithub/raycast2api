@@ -10,6 +10,7 @@ const statisticStatuses = [
 ];
 const statisticFields = [
     ['request_id', '请求 ID'],
+    ['client_session', '会话 ID'],
     ['account_email', '账号邮箱'],
     ['requested_model', '请求模型'],
     ['upstream_model', '上游模型'],
@@ -132,6 +133,13 @@ class StatisticsPanel extends LitElement {
         this.page = page;
         this.load();
     }
+    filterBySession(session) {
+        if (!session || this.loading) return;
+        this.draft = { ...this.draft, client_session: session };
+        this.filters = { ...this.filters, client_session: session };
+        this.page = 1;
+        this.load();
+    }
     async openDetail(id) {
         const version = ++this.detailVersion;
         this.detailId = id;
@@ -183,6 +191,19 @@ class StatisticsPanel extends LitElement {
                 </button>`
             },
             { label: '账号', ...text('account_email', 'max-w-48') },
+            {
+                label: '会话 ID',
+                render: item =>
+                    item.client_session
+                        ? html`<button
+                              class="max-w-40 truncate text-left font-mono hover:underline"
+                              title=${item.client_session}
+                              @click=${() => this.filterBySession(item.client_session)}
+                          >
+                              ${item.client_session}
+                          </button>`
+                        : html`<span class="text-muted">—</span>`
+            },
             {
                 label: '请求模型 / 上游模型',
                 class: 'max-w-64 font-mono',
@@ -358,6 +379,7 @@ class StatisticsPanel extends LitElement {
                                           [
                                               ['上游调用 ID', detail.id],
                                               ['请求 ID', detail.request_id],
+                                              ['客户端会话 ID', detail.client_session],
                                               ['来源 IP', detail.request_ip],
                                               ['API Key（脱敏）', detail.api_key_masked]
                                           ]

@@ -16,6 +16,7 @@ pub struct ListParams {
     pub api_key: Option<String>,
     pub call_type: Option<String>,
     pub status: Option<String>,
+    pub client_session: Option<String>,
 }
 
 impl ListParams {
@@ -61,6 +62,10 @@ pub struct Statistic {
     pub upstream_model: String,
     pub upstream_locale: Option<String>,
     pub upstream_timezone: Option<String>,
+    /// Client-side session identifier: `x-claude-code-session-id` (Claude Code)
+    /// or `session_id` from `x-codex-turn-metadata` (Codex). Constant within a
+    /// client conversation; null for callers that do not send one.
+    pub client_session: Option<String>,
     pub requested_effort: Option<String>,
     #[serde(serialize_with = "serialize_json")]
     pub requested_thinking_json: Option<String>,

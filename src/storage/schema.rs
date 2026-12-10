@@ -81,6 +81,7 @@ diesel::table! {
         usage_json -> Nullable<Text>,
         upstream_locale -> Nullable<Text>,
         upstream_timezone -> Nullable<Text>,
+        client_session -> Nullable<Text>,
     }
 }
 

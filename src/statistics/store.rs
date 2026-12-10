@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS statistics (
     call_type TEXT NOT NULL CHECK(call_type IN ('inference', 'compact')),
     status TEXT NOT NULL CHECK(status IN ('in_progress', 'completed', 'failed', 'cancelled', 'interrupted')),
     http_status INTEGER, error_message TEXT, usage_json TEXT,
-    upstream_locale TEXT, upstream_timezone TEXT
+    upstream_locale TEXT, upstream_timezone TEXT, client_session TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_statistics_requested_at ON statistics(requested_at, id);
 CREATE INDEX IF NOT EXISTS idx_statistics_request_id ON statistics(request_id);
@@ -40,6 +40,7 @@ CREATE INDEX IF NOT EXISTS idx_statistics_account ON statistics(account_email, r
 CREATE INDEX IF NOT EXISTS idx_statistics_model ON statistics(requested_model, requested_at);
 CREATE INDEX IF NOT EXISTS idx_statistics_upstream_model ON statistics(upstream_model, requested_at);
 CREATE INDEX IF NOT EXISTS idx_statistics_key ON statistics(api_key, requested_at);
+CREATE INDEX IF NOT EXISTS idx_statistics_session ON statistics(client_session, requested_at);
 ";
 
 pub struct StatisticsStore {
@@ -51,7 +52,7 @@ impl StatisticsStore {
         crate::storage::db::blocking(|| {
             db.lock().immediate_transaction(|conn| {
                 conn.batch_execute(SCHEMA)?;
-                for column in ["upstream_locale", "upstream_timezone"] {
+                for column in ["upstream_locale", "upstream_timezone", "client_session"] {
                     let exists = diesel::select(
                         sql::<Bool>(
                             "EXISTS (SELECT 1 FROM pragma_table_info('statistics') WHERE name = ",
@@ -98,6 +99,7 @@ impl StatisticsStore {
                     s::requested_thinking_json.eq(&call.requested_thinking_json),
                     s::upstream_effort.eq(&call.upstream_effort),
                     s::upstream_locale.eq(region.map(|region| region.locale.as_str())),
+                    s::client_session.eq(&call.request.client_session),
                     s::upstream_timezone.eq(region.map(|region| region.timezone.as_str())),
                     s::call_type.eq(call.call_type),
                     s::status.eq("in_progress"),
@@ -242,6 +244,9 @@ impl StatisticsStore {
                 }
                 if let Some(v) = &params.status {
                     query = query.filter(s::status.eq(v));
+                }
+                if let Some(v) = &params.client_session {
+                    query = query.filter(s::client_session.eq(v));
                 }
                 query
             };

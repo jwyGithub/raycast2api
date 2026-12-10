@@ -83,7 +83,7 @@ fn request_context(request: &Request) -> RequestContext {
         managed_key_id: request.extensions().get::<crate::key::KeyId>().cloned(),
         api_key_masked: key.as_deref().map(util::mask_api_key),
         request_ip: peer.map(|ip| ip.to_string()),
-        ..Default::default()
+        client_session: crate::statistics::client_session_from_headers(request.headers()),
     }
 }
 

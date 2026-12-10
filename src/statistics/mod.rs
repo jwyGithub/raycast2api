@@ -27,6 +27,42 @@ pub(crate) struct RequestContext {
     pub api_key_masked: Option<String>,
     pub managed_key_id: Option<KeyId>,
     pub request_ip: Option<String>,
+    /// Client session identifier (`x-claude-code-session-id` or Codex
+    /// `x-codex-turn-metadata.session_id`), constant across one conversation.
+    pub client_session: Option<String>,
+}
+
+/// Extract the client session id from the request headers. Claude Code sends
+/// `x-claude-code-session-id`; Codex packs richer turn metadata as JSON in
+/// `x-codex-turn-metadata` with `session_id` inside (the header also carries
+/// `turn_id`, which changes per turn — only `session_id` is conversation-stable).
+pub(crate) fn client_session_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    const MAX_SESSION_BYTES: usize = 128;
+    headers
+        .get("x-claude-code-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| {
+            headers
+                .get("x-codex-turn-metadata")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+                .and_then(|value| {
+                    value
+                        .get("session_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                })
+        })
+        .map(|session| {
+            // 会话 ID 都是 UUID 形态（36 字节），128 字节足以容纳任何合理值；
+            // 上限防御客户端把任意大文本塞进 header 再被原样入库/建索引。
+            // 截断会让精确匹配筛选失配，所以超长直接视为无效丢弃。
+            (session.len() <= MAX_SESSION_BYTES)
+                .then(|| session.trim().to_string())
+                .filter(|session| !session.is_empty())
+        })
+        .flatten()
 }
 
 #[derive(Clone)]
@@ -60,6 +96,7 @@ impl CallContext {
                     api_key_masked: None,
                     managed_key_id: None,
                     request_ip: None,
+                    client_session: None,
                 }),
             requested_model: request.model.clone(),
             requested_effort: request.requested_effort.clone(),
