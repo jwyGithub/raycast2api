@@ -33,6 +33,16 @@ pub async fn request_logging(
     // stored rows, the buffered bodies, and the concurrency permits. It still
     // gets a completion console log (probe-style) and keeps auth.
     let path = request.uri().path();
+    // 生图工作台:和推理一样缓存入站请求体并进入 REQUEST_ID scope ——
+    // handler 里的 update_upstream / update_response / vision 记录都以
+    // current_request_id() 为键,没有 scope 时全部落在 "-" 上,日志面板
+    // 与 Vision 管理都查不到这次生图。
+    if path == "/v1/imagegen/run" {
+        let context = request_context(&request);
+        return REQUEST_CONTEXT
+            .scope(context, capture(state, request, next))
+            .await;
+    }
     if path == "/v1/messages/count_tokens" {
         return log_completion(util::new_ulid(), request, next).await;
     }

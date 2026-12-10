@@ -155,14 +155,15 @@ pub async fn run(
     // 账号级失败(401/403/流内错误)换下一个。
     let request_id = crate::log::context::current_request_id();
     let log = &state.log;
+    // 上游请求日志:请求体(含端点裁剪后的 tools)覆盖到本次 request_id,
+    // 日志面板"上游请求"标签可见 —— 与 chat 路径同一存储;请求体不随账号
+    // 变化,日志写在循环外。
+    log.update_upstream(
+        &request_id,
+        &serde_json::to_value(&raycast_request).unwrap_or_default(),
+    );
     let mut last_error: Option<GatewayError> = None;
     for account in &accounts {
-        // 上游请求日志:请求体(含端点裁剪后的 tools)覆盖到本次 request_id,
-        // 日志面板"上游请求"标签可见 —— 与 chat 路径同一存储。
-        log.update_upstream(
-            &request_id,
-            &serde_json::to_value(&raycast_request).unwrap_or_default(),
-        );
         let client = match state.dispatcher.client.for_account(account) {
             Ok(client) => client,
             Err(error) => {
@@ -194,23 +195,31 @@ pub async fn run(
             &body,
             &state.settings.raycast_signature_secret,
         );
-        let response = match chat_client
-            .post(RAYCAST_API_URL)
-            .header("Authorization", format!("Bearer {}", account.access_token))
-            .header("User-Agent", crate::config::USER_AGENT_POST)
-            .header("X-Raycast-DeviceId", &device_id)
-            .header("X-Raycast-Timestamp", &timestamp)
-            .header("X-Raycast-Signature-v2", &signature)
-            .header("X-Raycast-Experimental", "autoModels")
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .body(body.clone())
-            .timeout(state.settings.upstream_timeout())
-            .send()
-            .await
+        let attempt_started = std::time::Instant::now();
+        // 超时口径与 chat 路径对齐:上游超时只覆盖"发出请求 → 响应头到
+        // 达"(连接建立 + 上游排队);生图流的正文生命周期远超该值(图片
+        // 生成 10~60s+),reqwest 的 .timeout() 是总超时,套在这里会把正常
+        // 生图流掐死在 20s —— 用 tokio::time::timeout 包 send,正文读取
+        // 用独立的生图预算。
+        let response = match tokio::time::timeout(
+            state.settings.upstream_timeout(),
+            chat_client
+                .post(RAYCAST_API_URL)
+                .header("Authorization", format!("Bearer {}", account.access_token))
+                .header("User-Agent", crate::config::USER_AGENT_POST)
+                .header("X-Raycast-DeviceId", &device_id)
+                .header("X-Raycast-Timestamp", &timestamp)
+                .header("X-Raycast-Signature-v2", &signature)
+                .header("X-Raycast-Experimental", "autoModels")
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .body(body.clone())
+                .send(),
+        )
+        .await
         {
-            Ok(response) => response,
-            Err(error) => {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => {
                 crate::trace_warn!(
                     "imagegen",
                     "{} -> chat request failed: {}",
@@ -220,16 +229,63 @@ pub async fn run(
                 last_error = Some(GatewayError::from(error));
                 continue;
             }
+            // 响应头阶段超时(连接/排队),与 chat 路径的上游超时语义一致。
+            Err(_) => {
+                crate::trace_warn!(
+                    "imagegen",
+                    "{} -> timed out waiting for upstream response headers after {}ms",
+                    account.email,
+                    attempt_started.elapsed().as_millis()
+                );
+                last_error = Some(GatewayError::Upstream {
+                    status: 504,
+                    message: "等待上游响应头超时".into(),
+                });
+                continue;
+            }
         };
         let status = response.status();
         // 上游响应头:与 chat 路径同一存储(日志面板"响应头")。
         log.record_response_headers(&request_id, response.headers());
-        let Ok(sse_text) = response.text().await else {
-            last_error = Some(GatewayError::Upstream {
-                status: 502,
-                message: "读取上游响应失败".into(),
-            });
-            continue;
+        // 正文读取用独立的生图预算:生成 10~120s+(抓包见过 120s 的
+        // yield_time_ms),不能用 20s 的总超时。客户端层的 read_timeout(20s,
+        // 帧间空闲超时)仍在生效 —— 上游生成期间会持续吐进度帧(客户端
+        // 生图实测未出现 >20s 的静默间隔),一旦违反该不变量会以 502 读错
+        // 收场;read_timeout 只能 client 级调整,为保持自包含不再另建客户端。
+        const GENERATION_BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
+        let generation_body_timeout =
+            GENERATION_BODY_TIMEOUT.max(state.settings.upstream_timeout());
+        let sse_text = match tokio::time::timeout(generation_body_timeout, response.text()).await {
+            Ok(Ok(text)) => text,
+            Ok(Err(error)) => {
+                crate::trace_warn!(
+                    "imagegen",
+                    "{} -> failed reading upstream body: {}",
+                    account.email,
+                    error
+                );
+                last_error = Some(GatewayError::Upstream {
+                    status: 502,
+                    message: format!("读取上游响应失败: {error}"),
+                });
+                continue;
+            }
+            Err(_) => {
+                crate::trace_warn!(
+                    "imagegen",
+                    "{} -> timed out reading upstream body ({}s)",
+                    account.email,
+                    generation_body_timeout.as_secs()
+                );
+                last_error = Some(GatewayError::Upstream {
+                    status: 504,
+                    message: format!(
+                        "读取上游响应超时(生图超过 {}s)",
+                        generation_body_timeout.as_secs()
+                    ),
+                });
+                continue;
+            }
         };
         // 上游响应正文:整段 SSE payload(每行一个 data: 帧),供日志面板
         // "响应正文"逐帧查看。
@@ -240,7 +296,7 @@ pub async fn run(
                 "{} -> chat http {}: {}",
                 account.email,
                 status,
-                &sse_text[..sse_text.len().min(300)]
+                sse_text.chars().take(300).collect::<String>()
             );
             last_error = Some(GatewayError::Upstream {
                 status: status.as_u16(),
@@ -305,15 +361,23 @@ pub async fn run(
 
         // 精确金额:usage 帧原始 JSON 带上游 total_cost(美元)。直接从
         // 原始 SSE 文本里找 usage 对象(与 statistics observe_payload 同源,
-        // 不依赖 decoder 状态)。
+        // 不依赖 decoder 状态)。注意生图流的帧带 "id:" 前缀行(id: N),
+        // 必须逐行剥 "data: ",不能按帧整体 strip_prefix —— chat 流无 id
+        // 行所以旧写法碰巧能用,生图流会静默漏掉 usage。
         let raw_usage: Option<serde_json::Value> = sse_text
-            .split("\n\n")
-            .filter_map(|frame| frame.strip_prefix("data: ").map(str::trim))
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: ").map(str::trim))
             .find_map(|payload| {
                 serde_json::from_str::<serde_json::Value>(payload)
                     .ok()
                     .and_then(|value| value.get("usage").filter(|u| u.is_object()).cloned())
             });
+        if raw_usage.is_none() && status.is_success() {
+            crate::trace_warn!(
+                "imagegen",
+                "generation succeeded but no usage frame found in upstream response"
+            );
+        }
         let total_cost = raw_usage
             .as_ref()
             .and_then(|usage| usage["total_cost"].as_f64());
