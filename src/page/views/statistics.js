@@ -218,9 +218,10 @@ class StatisticsPanel extends LitElement {
             { label: '状态', render: item => this.statusBadge(item.status) },
             { label: 'HTTP', class: 'font-mono', render: item => item.http_status ?? '—' },
             {
-                label: '输入 / 输出 Token',
+                label: 'Input / Output / Cache Token',
                 class: 'tabular-nums',
-                render: item => `${this.number(item.usage_json?.input_tokens)} / ${this.number(item.usage_json?.output_tokens)}`
+                render: item =>
+                    `${this.number(item.usage_json?.input_tokens)} / ${this.number(item.usage_json?.output_tokens)} / ${this.number(item.usage_json?.cached_tokens)}`
             },
             { label: 'Cost', class: 'tabular-nums', render: item => this.number(item.usage_json?.total_cost, 6) },
             { label: 'Credits', class: 'tabular-nums', render: item => this.number(item.usage_json?.total_credits, 4) },
