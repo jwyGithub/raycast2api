@@ -155,13 +155,6 @@ pub async fn run(
     // 账号级失败(401/403/流内错误)换下一个。
     let request_id = crate::log::context::current_request_id();
     let log = &state.log;
-    // 上游请求日志:请求体(含端点裁剪后的 tools)覆盖到本次 request_id,
-    // 日志面板"上游请求"标签可见 —— 与 chat 路径同一存储;请求体不随账号
-    // 变化,日志写在循环外。
-    log.update_upstream(
-        &request_id,
-        &serde_json::to_value(&raycast_request).unwrap_or_default(),
-    );
     let mut last_error: Option<GatewayError> = None;
     for account in &accounts {
         let client = match state.dispatcher.client.for_account(account) {
@@ -196,6 +189,28 @@ pub async fn run(
             &state.settings.raycast_signature_secret,
         );
         let attempt_started = std::time::Instant::now();
+        // 上游请求日志:头 + 体都记(Authorization 随账号变化,所以写在
+        // 循环内签名之后),日志面板"上游请求"标签可见 —— 与 chat 路径
+        // record_upstream_request 同一存储、同一"每轮尝试覆盖请求侧"语义。
+        // 头值全部来自内部常量/签名输出,expect 只可能是逻辑 bug。
+        let header = |name: &'static str, value: &str| {
+            reqwest::header::HeaderValue::from_str(value)
+                .unwrap_or_else(|error| panic!("invalid upstream log header {name}: {error}"))
+        };
+        let mut upstream_headers = reqwest::header::HeaderMap::new();
+        upstream_headers.insert("Authorization", header("Authorization", &format!("Bearer {}", account.access_token)));
+        upstream_headers.insert("User-Agent", reqwest::header::HeaderValue::from_static(crate::config::USER_AGENT_POST));
+        upstream_headers.insert("X-Raycast-DeviceId", header("X-Raycast-DeviceId", &device_id));
+        upstream_headers.insert("X-Raycast-Timestamp", header("X-Raycast-Timestamp", &timestamp));
+        upstream_headers.insert("X-Raycast-Signature-v2", header("X-Raycast-Signature-v2", &signature));
+        upstream_headers.insert("X-Raycast-Experimental", reqwest::header::HeaderValue::from_static("autoModels"));
+        upstream_headers.insert("Content-Type", reqwest::header::HeaderValue::from_static("application/json"));
+        upstream_headers.insert("Accept", reqwest::header::HeaderValue::from_static("application/json"));
+        log.update_upstream_with_headers(
+            &request_id,
+            &serde_json::to_value(&raycast_request).unwrap_or_default(),
+            &upstream_headers,
+        );
         // 超时口径与 chat 路径对齐:上游超时只覆盖"发出请求 → 响应头到
         // 达"(连接建立 + 上游排队);生图流的正文生命周期远超该值(图片
         // 生成 10~60s+),reqwest 的 .timeout() 是总超时,套在这里会把正常

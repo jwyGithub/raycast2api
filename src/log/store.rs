@@ -174,6 +174,17 @@ impl RequestLogStore {
     pub fn update_upstream(&self, id: &str, body: &serde_json::Value) {
         self.write_upstream(id, body, None);
     }
+
+    /// 带请求头的版本:自组上游请求的通道(imagegen)没有 reqwest::Request
+    /// 可供 [`record_upstream_request`] 提取,头在这里显式传入。
+    pub fn update_upstream_with_headers(
+        &self,
+        id: &str,
+        body: &serde_json::Value,
+        headers: &HeaderMap,
+    ) {
+        self.write_upstream(id, body, Some(headers));
+    }
     pub(crate) fn record_upstream_request(&self, id: &str, request: &reqwest::Request) {
         let body = request
             .body()
