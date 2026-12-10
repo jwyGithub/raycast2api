@@ -208,7 +208,6 @@ class VisionPanel extends LitElement {
     }
     renderDetailSummary(detail) {
         const fields = [
-            ['记录 ID', detail.id],
             ['请求 ID', detail.request_id],
             ['创建时间', formatDate(detail.created_at)],
             ['账号', detail.account_email],
