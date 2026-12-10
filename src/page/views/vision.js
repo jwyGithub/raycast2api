@@ -205,6 +205,9 @@ class VisionPanel extends LitElement {
             ['上游模型', detail.upstream_model || '—']
         ];
         return html`<dl class="grid shrink-0 grid-cols-[minmax(9rem,1.2fr)_minmax(9rem,1.2fr)_minmax(9rem,1fr)_minmax(9rem,1.2fr)_minmax(8rem,1fr)_minmax(8rem,1fr)] gap-x-4 overflow-x-auto text-left text-xs leading-5">
+            ${detail.ref_count > 1 ? html`<div class="col-span-full rounded bg-amber-50 px-2 py-1 text-amber-700">
+                此图片被 ${detail.ref_count} 条记录共享,以上为最近一条的元数据;删除请在列表按行操作。
+            </div>` : ''}
             ${fields.map(([label, value]) => html`<div class="flex min-w-0 items-baseline gap-1.5">
                 <dt class="shrink-0 whitespace-nowrap text-muted">${label}</dt>
                 <dd class="min-w-0 flex-1 truncate font-mono" title=${value ?? ''}>${value ?? '—'}</dd>

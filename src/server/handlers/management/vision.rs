@@ -21,6 +21,19 @@ pub struct ListParams {
     pub request_id: Option<String>,
 }
 
+impl ListParams {
+    /// kind 是两个值的封闭集合,拼错直接 400 而不是静默空列表。
+    fn validated_kind(&self) -> Result<Option<&str>, GatewayError> {
+        match self.kind.as_deref().unwrap_or("") {
+            "" => Ok(None),
+            k @ ("vision" | "generation") => Ok(Some(k)),
+            other => Err(GatewayError::BadRequest(format!(
+                "invalid kind '{other}': must be 'vision' or 'generation'"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DetailParams {
@@ -42,7 +55,7 @@ pub async fn list(
         .vision
         .list(
             page_params(params.page, params.page_size)?,
-            params.kind.as_deref(),
+            params.validated_kind()?,
             params.account_email.as_deref(),
             params.request_id.as_deref(),
         )
@@ -51,12 +64,13 @@ pub async fn list(
 }
 
 /// `POST /v1/vision/detail` — 元数据 + 图片 data URL;不存在 404,文件丢失
-/// 时 `image_data_url` 为 null。
+/// 时 `image_data_url` 为 null。`ref_count` 为共享同一图片的记录总数(>1
+/// 时详情展示的是最近一行)。
 pub async fn detail(
     State(state): State<SharedState>,
     Json(params): Json<DetailParams>,
 ) -> Result<Json<VisionDetail>, GatewayError> {
-    let Some((entry, data_url)) = state
+    let Some((entry, data_url, ref_count)) = state
         .vision
         .detail_by_hash(&params.content_hash)
         .map_err(GatewayError::Internal)?
@@ -69,6 +83,7 @@ pub async fn detail(
     Ok(Json(VisionDetail {
         entry,
         image_data_url: data_url,
+        ref_count,
     }))
 }
 
