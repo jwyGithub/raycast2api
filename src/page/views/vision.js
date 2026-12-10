@@ -39,7 +39,8 @@ class VisionPanel extends LitElement {
             detailHash: '',
             detail: null,
             detailLoading: false,
-            detailError: ''
+            detailError: '',
+            detailVersion: 0
         });
     }
     createRenderRoot() {
@@ -91,17 +92,21 @@ class VisionPanel extends LitElement {
         this.load();
     }
     async openDetail(contentHash) {
+        const version = ++this.detailVersion;
         this.detailHash = contentHash;
         this.detail = null;
         this.detailError = '';
         this.detailLoading = true;
         try {
-            this.detail = await this.request('detail', { content_hash: contentHash });
+            const detail = await this.request('detail', { content_hash: contentHash });
+            if (version === this.detailVersion) this.detail = detail;
         } catch (error) {
-            this.detailError = error.message || '加载详情失败';
-            message(this.detailError);
+            if (version === this.detailVersion) {
+                this.detailError = error.message || '加载详情失败';
+                message(this.detailError);
+            }
         } finally {
-            this.detailLoading = false;
+            if (version === this.detailVersion) this.detailLoading = false;
         }
     }
     async remove(item) {
@@ -110,7 +115,8 @@ class VisionPanel extends LitElement {
             await this.request('delete', { id: item.id });
             message('已删除', 'success');
             if (this.detailHash === item.content_hash) this.closeDetail();
-            await this.load();
+            if (!this.loading) await this.load();
+            else this.load().catch(() => {});
         } catch (error) {
             message(error.message || '删除失败');
         }
@@ -118,6 +124,7 @@ class VisionPanel extends LitElement {
     closeDetail() {
         this.detailHash = '';
         this.detail = null;
+        this.detailVersion++;
     }
     bytes(value) {
         if (value == null) return '—';
@@ -188,9 +195,26 @@ class VisionPanel extends LitElement {
             }
         ];
     }
+    renderDetailSummary(detail) {
+        const fields = [
+            ['记录 ID', detail.id],
+            ['请求 ID', detail.request_id],
+            ['创建时间', formatDate(detail.created_at)],
+            ['账号', detail.account_email],
+            ['请求模型', detail.requested_model || '—'],
+            ['上游模型', detail.upstream_model || '—']
+        ];
+        return html`<dl class="grid shrink-0 grid-cols-[minmax(9rem,1.2fr)_minmax(9rem,1.2fr)_minmax(9rem,1fr)_minmax(9rem,1.2fr)_minmax(8rem,1fr)_minmax(8rem,1fr)] gap-x-4 overflow-x-auto text-left text-xs leading-5">
+            ${fields.map(([label, value]) => html`<div class="flex min-w-0 items-baseline gap-1.5">
+                <dt class="shrink-0 whitespace-nowrap text-muted">${label}</dt>
+                <dd class="min-w-0 flex-1 truncate font-mono" title=${value ?? ''}>${value ?? '—'}</dd>
+            </div>`)}
+        </dl>`;
+    }
     renderDetailContent() {
         const detail = this.detail;
-        return html`<div class="grid h-[min(44rem,74dvh)] min-h-52 grid-rows-[minmax(0,2.2fr)_minmax(0,1fr)] gap-4">
+        return html`<div class="grid h-[min(44rem,74dvh)] min-h-52 grid-rows-[auto_minmax(0,2fr)_minmax(0,1fr)] gap-4">
+            ${detail ? this.renderDetailSummary(detail) : ''}
             <section class="relative flex min-h-0 min-w-0 flex-col items-center justify-center rounded-lg border bg-slate-50 p-4">
                 <h3 class="absolute left-2 top-0 -translate-y-1/2 rounded-md border bg-white px-2 text-xs leading-5 font-semibold">图片预览</h3>
                 ${detail?.image_data_url
@@ -295,7 +319,11 @@ class VisionPanel extends LitElement {
                 .content=${this.detailLoading
                     ? html`<p class="text-xs text-muted" role="status">正在加载详情…</p>`
                     : this.detailError
-                      ? html`<div role="alert" class="text-xs text-red-700">详情加载失败</div>`
+                      ? html`<div role="alert" class="flex items-center justify-between gap-3 text-xs text-red-700">
+                            <span>详情加载失败</span>
+                            <ui-button class="inline-flex" label="重试"
+                                @button-click=${() => this.openDetail(this.detailHash)}></ui-button>
+                        </div>`
                       : this.renderDetailContent()}
             ></ui-dialog>
         </div>`;

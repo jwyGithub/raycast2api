@@ -1,8 +1,10 @@
 //! Vision 日志存储:vision_logs 表的写入、查询、删除,以及图片文件的落盘与读取。
 //!
 //! 文件布局:`{dir}/{content_hash}.{ext}`,content_hash 是图片字节的 sha256
-//! hex(与 fileId 缓存的 `inline_identity` 同源)。同一张图(识图多轮、
-//! 多行记录)只落一次盘;删除按 content_hash 计数引用,引用归零才删文件。
+//! 截断 hex —— 与 fileId 缓存 `inline_identity` 采用同样的"按内容哈希定身份"
+//! 思路,但编码不同(那边带 `inline:` 前缀 + 全长 base64),两个值不可互换。
+//! 同一张图(识图多轮、多行记录)只落一次盘;删除按 content_hash 计数引用,
+//! 引用归零才删文件。
 use crate::{
     core::page::Page,
     storage::{db::Db, schema::vision_logs},
@@ -35,7 +37,8 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS vision_logs (
 CREATE INDEX IF NOT EXISTS idx_vision_logs_created ON vision_logs(created_at, id);
 CREATE INDEX IF NOT EXISTS idx_vision_logs_request ON vision_logs(request_id);
 CREATE INDEX IF NOT EXISTS idx_vision_logs_account ON vision_logs(account_email, created_at);
-CREATE INDEX IF NOT EXISTS idx_vision_logs_kind ON vision_logs(kind, created_at);";
+CREATE INDEX IF NOT EXISTS idx_vision_logs_kind ON vision_logs(kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_vision_logs_hash ON vision_logs(content_hash);";
 
 /// media_type → 文件扩展名;未知类型落 `.bin`,内容仍然可看。
 fn extension_for(media_type: &str) -> &'static str {
@@ -49,7 +52,8 @@ fn extension_for(media_type: &str) -> &'static str {
     }
 }
 
-/// 图片字节的身份 hash(fileId 缓存同源:`inline_identity`)。
+/// 图片字节的身份 hash:sha256 截断 16 字节的 hex。与 fileId 缓存的
+/// `inline_identity` 思路相同(按内容定身份)但编码不同,不可互换。
 pub fn content_identity(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
     // 16 字节 hex 足够防碰撞,路径更短。
@@ -71,6 +75,7 @@ impl VisionStore {
 
     /// 落盘一张图片(按 hash 去重,已存在则跳过)并插入一条元数据记录。
     /// 写入失败只告警不阻断推理 —— 记录功能绝不能弄丢正常请求。
+    /// 哈希与文件写最大 20 MiB,整体放 `blocking`,不占 async worker。
     pub fn record(
         &self,
         request_id: &str,
@@ -85,16 +90,6 @@ impl VisionStore {
         let hash = content_identity(data);
         let file_name = format!("{hash}.{}", extension_for(media_type));
         let path = self.dir.join(&file_name);
-        if !path.exists()
-            && let Err(e) = std::fs::write(&path, data)
-        {
-            crate::trace_warn!(
-                "vision",
-                "failed to write image file {}: {} — recording metadata only",
-                path.display(),
-                e
-            );
-        }
         let image_path = file_name.clone();
         let image_size = data.len() as i64;
         let created_at = unix_secs() as i64;
@@ -105,7 +100,18 @@ impl VisionStore {
         let kind = kind.to_string();
         let arguments = arguments.map(str::to_owned);
         let media_type = media_type.to_string();
+        let data = data.to_vec();
         let result = crate::storage::db::blocking(|| {
+            if !path.exists()
+                && let Err(e) = std::fs::write(&path, &data)
+            {
+                crate::trace_warn!(
+                    "vision",
+                    "failed to write image file {}: {} — recording metadata only",
+                    path.display(),
+                    e
+                );
+            }
             let mut c = self.db.lock();
             diesel::insert_into(vision_logs::table)
                 .values((
@@ -314,34 +320,42 @@ impl VisionStore {
     }
 
     /// 删除一条记录;该 content_hash 的最后一行被删时连带删除图片文件。
+    /// 文件删除在 DB 锁外进行,慢盘 / AV 扫描不堵其他 store 操作。
     pub fn delete(&self, id: i64) -> Result<bool, String> {
-        crate::storage::db::blocking(|| {
-            let mut c = self.db.lock();
-            // 先取行的 hash,再删行;删行后如果同 hash 已无其他行,删文件。
-            let hash: Option<(String, String)> = vision_logs::table
-                .filter(vision_logs::id.eq(id))
-                .select((vision_logs::content_hash, vision_logs::image_path))
-                .first(&mut *c)
-                .ok();
-            let Some((hash, image_path)) = hash else {
-                return Ok(false);
-            };
-            let deleted = diesel::delete(vision_logs::table.filter(vision_logs::id.eq(id)))
-                .execute(&mut *c)
-                .map_err(|e| e.to_string())?;
-            if deleted > 0 {
-                let remaining: i64 = vision_logs::table
-                    .filter(vision_logs::content_hash.eq(&hash))
-                    .count()
-                    .get_result(&mut *c)
+        // 锁内只做 SQL,返回 (deleted, 待删文件路径);锁外再动文件系统。
+        let outcome: Result<(bool, Option<String>), String> =
+            crate::storage::db::blocking(|| {
+                let mut c = self.db.lock();
+                // 先取行的 hash,再删行;删行后如果同 hash 已无其他行,标记删文件。
+                let hash: Option<(String, String)> = vision_logs::table
+                    .filter(vision_logs::id.eq(id))
+                    .select((vision_logs::content_hash, vision_logs::image_path))
+                    .first(&mut *c)
+                    .ok();
+                let Some((hash, image_path)) = hash else {
+                    return Ok((false, None));
+                };
+                let deleted = diesel::delete(vision_logs::table.filter(vision_logs::id.eq(id)))
+                    .execute(&mut *c)
                     .map_err(|e| e.to_string())?;
-                if remaining == 0 {
-                    // 文件名在落盘时已确定,直接按记录里的路径删。
-                    let _ = std::fs::remove_file(self.dir.join(image_path));
-                }
-            }
-            Ok(deleted > 0)
-        })
+                let orphan = if deleted > 0 {
+                    let remaining: i64 = vision_logs::table
+                        .filter(vision_logs::content_hash.eq(&hash))
+                        .count()
+                        .get_result(&mut *c)
+                        .map_err(|e| e.to_string())?;
+                    (remaining == 0).then_some(image_path)
+                } else {
+                    None
+                };
+                Ok((deleted > 0, orphan))
+            });
+        let (deleted, orphan) = outcome?;
+        if let Some(image_path) = orphan {
+            // 文件名在落盘时已确定,直接按记录里的路径删。
+            let _ = std::fs::remove_file(self.dir.join(image_path));
+        }
+        Ok(deleted)
     }
 }
 
