@@ -388,9 +388,16 @@ pub async fn run(
         let mut notifications = Vec::new();
         let mut text = String::new();
         let mut image_url: Option<String> = None;
+        let mut upstream_arguments: Option<String> = None;
         let mut failed: Option<GatewayError> = None;
         for payload in decoder.push_bytes(sse_text.as_bytes()) {
             crate::trace_debug!("imagegen", "upstream SSE payload: {}", payload);
+            // 上游实际执行的图像工具参数(resolution/image_description 等):
+            // 与客户端生图同源提取,工作台的 prompt 只是入口,上游可能改写。
+            if let Some(arguments) = crate::raycast::parser::extract_image_tool_arguments(&payload)
+            {
+                upstream_arguments = Some(arguments);
+            }
             for event in parse_events(&payload, &mut notifications) {
                 match event {
                     crate::core::event::CanonicalEvent::TextDelta(delta) => text.push_str(&delta),
@@ -465,8 +472,29 @@ pub async fn run(
             total_cost
         );
 
-        // vision 记录(kind=generation),与客户端生图同一张表。
+        // vision 记录(kind=generation),与客户端生图同一张表。arguments
+        // 分两层:工作台元数据(endpoint/prompt/effort/...)恒有;上游实际
+        // 执行的图像工具参数(resolution/image_description 等,与客户端
+        // 生图同一提取路径)放在 upsteam_arguments 下,便于对比入口 prompt
+        // 与上游改写后的最终参数。
         let request_id = crate::log::context::current_request_id();
+        let mut arguments = serde_json::json!({
+            "endpoint": params.endpoint,
+            "prompt": prompt,
+            "effort": params.effort,
+            "via": "dashboard",
+            "account": account.email,
+            "account_proxy": account.proxy,
+            "total_cost_usd": total_cost,
+            "usage": raw_usage,
+        });
+        if let Some(upstream) = &upstream_arguments {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(upstream) {
+                arguments["upstream_arguments"] = parsed;
+            } else {
+                arguments["upstream_arguments"] = serde_json::Value::String(upstream.clone());
+            }
+        }
         state.vision.record(
             crate::vision::NewVisionLog {
                 request_id: &request_id,
@@ -474,16 +502,7 @@ pub async fn run(
                 requested_model: Some(&model.id),
                 upstream_model: Some(&model.model),
                 kind: "generation",
-                arguments: Some(&serde_json::to_string(&serde_json::json!({
-                    "endpoint": params.endpoint,
-                    "prompt": prompt,
-                    "effort": params.effort,
-                    "via": "dashboard",
-                    "account": account.email,
-                    "account_proxy": account.proxy,
-                    "total_cost_usd": total_cost,
-                    "usage": raw_usage,
-                }))?),
+                arguments: Some(&serde_json::to_string(&arguments)?),
                 media_type: &media_type,
                 data: &bytes,
                 cache_hit: false,
