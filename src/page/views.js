@@ -292,7 +292,8 @@ class AccountConsole extends LitElement {
                 .request=${(path, body) => this.request(path, body, 'vision')}
             ></vision-panel>
             <imagegen-panel
-                class="block min-h-0 flex-1 overflow-hidden"
+                class="min-h-0 flex-1 overflow-hidden ${this.panel === 'imagegen' ? 'block' : 'hidden'}"
+                ?inert=${this.panel !== 'imagegen'}
                 .request=${(path, body) => this.request(path, body, 'imagegen')}
             ></imagegen-panel>
         </main>`;
