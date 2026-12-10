@@ -200,10 +200,24 @@ fn usage(raw: Option<RaycastUsage>) -> Usage {
     }
 }
 
-/// Extract `gpt_image` (remote image-generation tool) arguments from a
-/// `notification_type:"tool_calls"` payload. Returns `None` for any other
-/// shape. The stream layer records these into the vision log — the parser
-/// itself stays a pure function.
+/// Remote image-generation tool names the upstream may execute server-side.
+/// The gateway declares all of them (client parity); the model picks one per
+/// prompt — capture 2026-12-10 shows `flux` chosen for a portrait prompt
+/// while the gateway-only `gpt_image` yields the
+/// `/gpt-image-2.6-sunburst/...` URL form.
+pub const IMAGE_TOOLS: [&str; 6] = [
+    "gpt_image",
+    "dalle",
+    "stable_diffusion",
+    "nano_banana",
+    "flux",
+    "nano_banana_lite",
+];
+
+/// Extract image-generation tool arguments from a
+/// `notification_type:"tool_calls"` payload — whichever image tool the model
+/// chose. Returns `None` for any other shape. The stream layer records these
+/// into the vision log — the parser itself stays a pure function.
 pub fn extract_image_tool_arguments(payload: &str) -> Option<String> {
     let value: Value = serde_json::from_str(payload).ok()?;
     if value.get("notification_type")?.as_str()? != "tool_calls" {
@@ -213,7 +227,10 @@ pub fn extract_image_tool_arguments(payload: &str) -> Option<String> {
         .get("tool_calls")?
         .as_array()?
         .iter()
-        .find(|call| call.get("name").and_then(|n| n.as_str()) == Some("gpt_image"))
+        .find(|call| {
+            let name = call.get("name").and_then(|n| n.as_str());
+            name.is_some_and(|name| IMAGE_TOOLS.contains(&name))
+        })
         .and_then(|call| call.get("arguments"))
         .and_then(|arguments| arguments.as_str())
         .map(str::to_owned)
@@ -358,6 +375,11 @@ mod tests {
         let arguments = extract_image_tool_arguments(payload).unwrap();
         assert!(arguments.contains("image_description"));
         assert!(arguments.contains("square"));
+
+        // 上游自选其他图像工具(抓包 2026-12-10:flux)同样提取。
+        let flux = r#"{"notification_type":"tool_calls","tool_calls":[{"name":"flux","arguments":"{\"aspect_ratio\":\"9:16\",\"image_description\":\"portrait\"}","id":"call_f"}]}"#;
+        let arguments = extract_image_tool_arguments(flux).unwrap();
+        assert!(arguments.contains("aspect_ratio"));
 
         // 非 gpt_image 工具 / 非 tool_calls 载荷:None。
         assert!(extract_image_tool_arguments(

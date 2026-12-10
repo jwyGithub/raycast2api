@@ -146,6 +146,19 @@ pub fn build_chat_request(
             "type": "remote_tool",
             "name": IMAGE_GENERATION_TOOL,
         }));
+        // Client parity (capture 2026-12-10): the real client declares every
+        // image-capable remote tool after `search_images` returns the
+        // catalog; the model picks per prompt (`flux` in the capture).
+        // Declaring only `gpt_image` pins generation to one model — a
+        // fingerprint and a capability loss.
+        for name in IMAGE_REMOTE_TOOLS {
+            if !offered(name) {
+                tools.push(json!({
+                    "type": "remote_tool",
+                    "name": name,
+                }));
+            }
+        }
     }
     let replay = replay_plan(&canonical.messages, IMAGE_REPLAY_LIMIT);
     RaycastChatRequest {
@@ -608,12 +621,28 @@ fn build_messages(messages: &[Message], replay: &ReplayPlan) -> Vec<RaycastMessa
 
 /// The upstream remote tool that executes image generation server-side.
 /// The real client resolves the name from the `ai/remote_tools` catalog
-/// (extension id → tool name); the catalog's current primary image tool is
-/// `gpt_image` (the `dalle` entry is explicitly marked deprecated there).
-/// The preset's `image_generation` string is the *type* of the tool, not its
-/// wire name — injecting that string as a name references a tool the server
-/// does not know and silently drops.
+/// (extension id → tool name); the preset's `image_generation` string is the
+/// *type* of the tool, not its wire name — injecting that string as a name
+/// references a tool the server does not know and silently drops.
 const IMAGE_GENERATION_TOOL: &str = "gpt_image";
+
+/// Image-capable remote tools the real client declares on a generation turn.
+/// Capture 2026-12-10 (`charles/生图-gpt-6-2-sol.chlz`, req3): after
+/// `search_images` returns the image-tool catalog, the client declares all
+/// eight — the model then picks one per prompt (it chose `flux` there, whose
+/// output arrives as a Replicate proxy URL instead of the
+/// `/gpt-image-2.6-sunburst/...` native form). Declaring only `gpt_image`
+/// pins every gateway generation to that model — a fingerprint, and it
+/// denies the model the cheaper/better-suited variants. Names must match
+/// [`crate::raycast::parser::IMAGE_TOOLS`] so vision logging captures
+/// whichever tool the model executes.
+const IMAGE_REMOTE_TOOLS: [&str; 5] = [
+    "dalle",
+    "stable_diffusion",
+    "nano_banana",
+    "flux",
+    "nano_banana_lite",
+];
 
 /// Remote tools from the built-in `web` extension (`remote_package_web`).
 /// The real client has this extension active by default and — on
@@ -1042,10 +1071,11 @@ mod image_tests {
         assert_eq!(plain.thread_id, with_image.thread_id);
     }
 
-    /// 带生图能力的模型:自动注入 gpt_image remote tool(catalog 当前主推的
-    /// 生图工具名;官方 preset 的 "image_generation" 是 type 不是名字);
-    /// 不带能力的不注入,已有同名 local tool 也不注入。tool_choice 不被
-    /// 默认注入(2026-11-25 抓包:客户端 tools 非空也不发该字段)。
+    /// 带生图能力的模型:自动注入全部图像 remote tools(gpt_image + 其余
+    /// 变体,对齐真客户端生图轮;2026-12-10 抓包:模型按 prompt 自选,该轮
+    /// 选了 flux);不带能力的不注入,已有同名 local tool 也不注入。
+    /// tool_choice 不被默认注入(2026-11-25 抓包:客户端 tools 非空也不发
+    /// 该字段)。
     #[test]
     fn image_generation_remote_tool_injection_follows_model_ability() {
         let canonical = || {
@@ -1069,7 +1099,12 @@ mod image_tests {
             serde_json::json!([
                 {"type": "remote_tool", "name": "web_search"},
                 {"type": "remote_tool", "name": "search_images"},
-                {"type": "remote_tool", "name": "gpt_image"}
+                {"type": "remote_tool", "name": "gpt_image"},
+                {"type": "remote_tool", "name": "dalle"},
+                {"type": "remote_tool", "name": "stable_diffusion"},
+                {"type": "remote_tool", "name": "nano_banana"},
+                {"type": "remote_tool", "name": "flux"},
+                {"type": "remote_tool", "name": "nano_banana_lite"}
             ])
         );
         assert_eq!(with.tool_choice, None, "no auto-injected tool_choice");
