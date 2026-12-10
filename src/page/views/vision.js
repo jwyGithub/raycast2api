@@ -241,14 +241,14 @@ class VisionPanel extends LitElement {
                 <button type="button"
                     class="log-region-copy absolute right-2 top-1.5 grid size-7 place-items-center rounded-md"
                     aria-label="复制内容" title="复制内容"
-                    @click=${() => navigator.clipboard?.writeText(this.formatArguments(detail?.kind === 'vision' ? detail.answer_preview : detail.arguments)).then(() => message('已复制到剪贴板', 'success')).catch(() => {})}>
+                    @click=${() => navigator.clipboard?.writeText(this.formatArguments(detail?.kind === 'vision' ? detail?.answer_preview : detail?.arguments)).then(() => message('已复制到剪贴板', 'success')).catch(() => {})}>
                     <svg viewBox="0 0 16 16" class="size-4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect>
                         <path d="M3 10.5H2.5V4A1.5 1.5 0 0 1 4 2.5h6.5V3"></path>
                     </svg>
                 </button>
                 <pre class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain rounded-lg whitespace-pre-wrap pb-2.5 pl-3 pr-11 pt-3 font-mono text-xs leading-5 [overflow-wrap:anywhere]"
-                    tabindex="0" aria-label="详情内容">${this.formatArguments(detail?.kind === 'vision' ? detail.answer_preview : detail.arguments)}</pre>
+                    tabindex="0" aria-label="详情内容">${this.formatArguments(detail?.kind === 'vision' ? detail?.answer_preview : detail?.arguments)}</pre>
             </section>
         </div>`;
     }
