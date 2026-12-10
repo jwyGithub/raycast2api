@@ -267,6 +267,12 @@ pub async fn run(
         upstream_headers.insert("X-Raycast-Experimental", reqwest::header::HeaderValue::from_static("autoModels"));
         upstream_headers.insert("Content-Type", reqwest::header::HeaderValue::from_static("application/json"));
         upstream_headers.insert("Accept", reqwest::header::HeaderValue::from_static("application/json"));
+        // 真客户端 undici fetch 自动附加的三个头:chat 路径在 base_headers
+        // 里显式复刻(imagegen 走同一 chat_http 客户端,reqwest 不会自动补),
+        // 生图也必须带上 —— 不然与正常对话的指纹不一致。
+        upstream_headers.insert("Accept-Encoding", reqwest::header::HeaderValue::from_static(crate::proxies::Transport::ChatFetch.accept_encoding()));
+        upstream_headers.insert("Accept-Language", reqwest::header::HeaderValue::from_static("*"));
+        upstream_headers.insert("Sec-Fetch-Mode", reqwest::header::HeaderValue::from_static("cors"));
         log.update_upstream_with_headers(
             &request_id,
             &serde_json::to_value(&raycast_request).unwrap_or_default(),
@@ -281,14 +287,7 @@ pub async fn run(
             state.settings.upstream_timeout(),
             chat_client
                 .post(RAYCAST_API_URL)
-                .header("Authorization", format!("Bearer {}", account.access_token))
-                .header("User-Agent", crate::config::USER_AGENT_POST)
-                .header("X-Raycast-DeviceId", &device_id)
-                .header("X-Raycast-Timestamp", &timestamp)
-                .header("X-Raycast-Signature-v2", &signature)
-                .header("X-Raycast-Experimental", "autoModels")
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
+                .headers(upstream_headers.clone())
                 .body(body.clone())
                 .send(),
         )
