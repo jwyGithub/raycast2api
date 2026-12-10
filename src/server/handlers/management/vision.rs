@@ -64,13 +64,12 @@ pub async fn list(
 }
 
 /// `POST /v1/vision/detail` — 元数据 + 图片 data URL;不存在 404,文件丢失
-/// 时 `image_data_url` 为 null。`ref_count` 为共享同一图片的记录总数(>1
-/// 时详情展示的是最近一行)。
+/// 时 `image_data_url` 为 null。
 pub async fn detail(
     State(state): State<SharedState>,
     Json(params): Json<DetailParams>,
 ) -> Result<Json<VisionDetail>, GatewayError> {
-    let Some((entry, data_url, ref_count)) = state
+    let Some((entry, data_url)) = state
         .vision
         .detail_by_hash(&params.content_hash)
         .map_err(GatewayError::Internal)?
@@ -83,7 +82,6 @@ pub async fn detail(
     Ok(Json(VisionDetail {
         entry,
         image_data_url: data_url,
-        ref_count,
     }))
 }
 

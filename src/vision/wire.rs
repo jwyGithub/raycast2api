@@ -25,12 +25,9 @@ pub struct VisionEntry {
 }
 
 /// 详情:列表行 + 图片 data URL(直接可放进 `<img src>`)。
-/// `ref_count` 是共享该图片文件(hash)的记录总数 —— 详情展示的元数据
-/// 只是最近一行,多行时面板会提示,删除需在列表按行操作。
 #[derive(Debug, Serialize)]
 pub struct VisionDetail {
     #[serde(flatten)]
     pub entry: VisionEntry,
     pub image_data_url: Option<String>,
-    pub ref_count: i64,
 }

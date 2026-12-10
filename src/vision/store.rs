@@ -187,13 +187,12 @@ impl VisionStore {
         })
     }
 
-    /// 按 content_hash 读取详情:最近一行元数据 + 图片 data URL + 共享该
-    /// hash 的记录总数。记录存在但文件丢失时返回 `entry`(data_url 为
-    /// None),不冒充 404。
+    /// 按 content_hash 读取详情:最近一行元数据 + 图片 data URL。记录存在
+    /// 但文件丢失时返回 `entry`(data_url 为 None),不冒充 404。
     pub fn detail_by_hash(
         &self,
         content_hash: &str,
-    ) -> Result<Option<(VisionEntry, Option<String>, i64)>, String> {
+    ) -> Result<Option<(VisionEntry, Option<String>)>, String> {
         // 只接受 hex 字符,杜绝路径穿越(hash 永远由服务端生成)。
         if content_hash.is_empty() || !content_hash.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err("invalid content hash".into());
@@ -224,12 +223,7 @@ impl VisionStore {
                     None
                 }
             };
-            let ref_count: i64 = vision_logs::table
-                .filter(vision_logs::content_hash.eq(&entry.content_hash))
-                .count()
-                .get_result(&mut *c)
-                .map_err(|e| e.to_string())?;
-            Ok(Some((entry, data_url, ref_count)))
+            Ok(Some((entry, data_url)))
         })
     }
 
@@ -342,14 +336,13 @@ mod tests {
         });
         let page = s.list((1, 10), None, None, None).unwrap();
         let hash = page.items[0].content_hash.clone();
-        let (entry, data_url, ref_count) = s.detail_by_hash(&hash).unwrap().unwrap();
+        let (entry, data_url) = s.detail_by_hash(&hash).unwrap().unwrap();
         assert_eq!(entry.media_type, "image/png");
-        assert_eq!(ref_count, 1);
         assert!(data_url.unwrap().starts_with("data:image/png;base64,"));
 
         // 文件被外部删除:记录仍在,data_url 为 None。
         std::fs::remove_file(s.dir.join(format!("{hash}.png"))).unwrap();
-        let (entry, data_url, _) = s.detail_by_hash(&hash).unwrap().unwrap();
+        let (entry, data_url) = s.detail_by_hash(&hash).unwrap().unwrap();
         assert_eq!(entry.media_type, "image/png");
         assert!(data_url.is_none());
         assert!(s.detail_by_hash("../../etc/passwd").is_err());
