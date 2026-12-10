@@ -124,6 +124,8 @@ pub struct AccountDispatcher {
     /// 图只上传一次,后续轮次直接引用缓存 id(真客户端 2.15.1 行为)。`None`
     /// 时退化为每轮重传(测试)。
     file_cache: Option<Arc<FileIdCache>>,
+    /// Vision 日志:识图附件在这里落记录(账号已选定,字节已就绪)。
+    vision: Option<Arc<crate::vision::VisionStore>>,
 }
 
 impl AccountDispatcher {
@@ -133,12 +135,19 @@ impl AccountDispatcher {
             client,
             regions: None,
             file_cache: None,
+            vision: None,
         }
     }
 
     /// Attach the persistent uploaded-file cache (called at startup).
     pub fn with_file_cache(mut self, cache: Arc<FileIdCache>) -> Self {
         self.file_cache = Some(cache);
+        self
+    }
+
+    /// Attach the vision log store (called at startup).
+    pub fn with_vision(mut self, vision: Arc<crate::vision::VisionStore>) -> Self {
+        self.vision = Some(vision);
         self
     }
 
@@ -244,7 +253,7 @@ impl AccountDispatcher {
                 );
             }
             if !request.pending_uploads.is_empty() {
-                self.upload_attachments(&client, &mut request, &account, &device_id)
+                self.upload_attachments(&client, &mut request, &account, &device_id, call)
                     .await;
             }
             let body = serde_json::to_string(&request)?;
@@ -295,6 +304,18 @@ impl AccountDispatcher {
                         response
                             .extensions_mut()
                             .insert(client.fetch_clients(crate::proxies::Transport::ChatFetch)?);
+                        // Vision 日志:生图记录的上下文挂 extensions,stream 层
+                        // (ImageGenerated 处)取用;重试换号后随新响应更新。
+                        if let Some(vision) = &self.vision {
+                            response.extensions_mut().insert(
+                                crate::vision::VisionCapture {
+                                    store: vision.clone(),
+                                    account_email: account.email.clone(),
+                                    requested_model: call.requested_model.clone(),
+                                    upstream_model: call.upstream_model.clone(),
+                                },
+                            );
+                        }
                         return Ok(response);
                     };
                     if let Some(log) = &self.client.log {
@@ -462,6 +483,7 @@ impl AccountDispatcher {
         request: &mut RaycastChatRequest,
         account: &AccountRow,
         device_id: &str,
+        call: &CallContext,
     ) {
         let pending = std::mem::take(&mut request.pending_uploads);
         for upload in pending {
@@ -498,7 +520,7 @@ impl AccountDispatcher {
                         id,
                         data.len()
                     );
-                    return Ok((id, media_type, data.len(), content_hash, false));
+                    return Ok((id, media_type, data, content_hash, false));
                 }
                 let id = client
                     .upload_file(
@@ -510,11 +532,11 @@ impl AccountDispatcher {
                         &data,
                     )
                     .await?;
-                Ok((id, media_type, data.len(), content_hash, true))
+                Ok((id, media_type, data, content_hash, true))
             }
             .await;
             match result {
-                Ok((id, media_type, bytes, content_hash, fresh)) => {
+                Ok((id, media_type, data, content_hash, fresh)) => {
                     if fresh {
                         crate::trace_info!(
                             "dispatcher",
@@ -522,12 +544,26 @@ impl AccountDispatcher {
                             account.email,
                             id,
                             media_type,
-                            bytes
+                            data.len()
                         );
                         // 上传成功后写入缓存;失败仅是下一轮多传一次。
                         if let Some(cache) = &self.file_cache {
                             cache.put(&account.email, &request.thread_id, &content_hash, &id);
                         }
+                    }
+                    // Vision 日志:识图附件按内容落盘(含缓存命中轮,与 fileId
+                    // 缓存语义一致 —— 每轮的请求记录都能看到图)。失败不阻断。
+                    if let Some(vision) = &self.vision {
+                        vision.record(
+                            &call.request.request_id,
+                            &account.email,
+                            Some(&call.requested_model),
+                            Some(&call.upstream_model),
+                            "vision",
+                            None,
+                            &media_type,
+                            &data,
+                        );
                     }
                     if let Some(message) = request.messages.get_mut(upload.message_index) {
                         message
@@ -752,11 +788,20 @@ mod tests {
         // 生成 Direct 路由的客户端(与 send_chat 内部一致)。
         let upload_client = dispatcher.client.for_account(&account).unwrap();
         let upload_client = &upload_client;
+        let call = crate::statistics::CallContext::new(
+            &crate::core::request::CanonicalRequest::new(
+                crate::core::protocol::Protocol::ChatCompletions,
+                "client",
+            ),
+            "openai",
+            "m",
+            "inference",
+        );
 
         // 第一轮:真实上传,写缓存。
         let mut first = build();
         dispatcher
-            .upload_attachments(upload_client, &mut first, &account, TEST_DEVICE_ID)
+            .upload_attachments(upload_client, &mut first, &account, TEST_DEVICE_ID, &call)
             .await;
         assert_eq!(registers.load(Ordering::Relaxed), 1, "first turn uploads");
         assert_eq!(
@@ -767,7 +812,7 @@ mod tests {
         // 第二轮:同内容 → 缓存命中,零注册调用。
         let mut second = build();
         dispatcher
-            .upload_attachments(upload_client, &mut second, &account, TEST_DEVICE_ID)
+            .upload_attachments(upload_client, &mut second, &account, TEST_DEVICE_ID, &call)
             .await;
         assert_eq!(
             registers.load(Ordering::Relaxed),
@@ -783,7 +828,7 @@ mod tests {
         let mut third = build();
         third.pending_uploads[0].attachment = png(2);
         dispatcher
-            .upload_attachments(upload_client, &mut third, &account, TEST_DEVICE_ID)
+            .upload_attachments(upload_client, &mut third, &account, TEST_DEVICE_ID, &call)
             .await;
         assert_eq!(registers.load(Ordering::Relaxed), 2, "new content uploads");
         server.abort();

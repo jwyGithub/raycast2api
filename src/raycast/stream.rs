@@ -119,12 +119,12 @@ pub(crate) fn canonical_events_with_retry(
 /// that cannot reach `ai-images.raycast.com` (S3/CloudFront, often blocked or
 /// geo-fenced) can still render it. The clients come from the selected account's
 /// chat transport; direct fallback is included only when that account enables it.
-/// Returns a `data:<mime>;base64,...` string; the caller falls back to the
-/// raw upstream URL on `Err`.
+/// Returns `(media_type, data_url, raw_bytes)`; the caller falls back to the
+/// raw upstream URL on `Err`, and the raw bytes feed the vision log.
 async fn fetch_image_data_url(
     fetch_clients: &[reqwest::Client],
     url: &str,
-) -> Result<String, GatewayError> {
+) -> Result<(String, String, Vec<u8>), GatewayError> {
     // 60s / 20 MiB are deliberately independent of the upstream chat timeout:
     // image CDN latency and chat SSE inter-arrival have different profiles.
     const IMAGE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -181,9 +181,13 @@ async fn fetch_image_data_url(
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(format!(
-        "data:{content_type};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    Ok((
+        content_type.clone(),
+        format!(
+            "data:{content_type};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        ),
+        bytes,
     ))
 }
 
@@ -205,6 +209,11 @@ fn decode_events(
     let attempt = response
         .extensions_mut()
         .remove::<crate::statistics::Attempt>();
+    // Vision 日志捕获上下文(选号后由 dispatcher 挂上):store + 账号 + 模型。
+    // 重试换号后随新响应更新。
+    let vision = response
+        .extensions_mut()
+        .remove::<crate::vision::VisionCapture>();
 
     stream! {
         let mut payloads: Vec<String> = Vec::new();
@@ -369,7 +378,28 @@ fn decode_events(
                             // S3/CloudFront):下载转 data URL 内联进 markdown,
                             // 客户端无需再发请求。失败时退回原始 URL,图链仍在。
                             match fetch_image_data_url(&fetch_clients, url).await {
-                                Ok(data_url) => {
+                                Ok((media_type, data_url, raw)) => {
+                                    // Vision 日志:生图字节已就绪,落盘记录。
+                                    // arguments 从本 payload 的 gpt_image
+                                    // tool_calls 提取;失败不影响下发。
+                                    if let Some(capture) = &vision {
+                                        let arguments = payloads
+                                            .iter()
+                                            .rev()
+                                            .find_map(|p| {
+                                                super::parser::extract_image_tool_arguments(p)
+                                            });
+                                        capture.store.record(
+                                            &id,
+                                            &capture.account_email,
+                                            Some(&capture.requested_model),
+                                            Some(&capture.upstream_model),
+                                            "generation",
+                                            arguments.as_deref(),
+                                            &media_type,
+                                            &raw,
+                                        );
+                                    }
                                     yield Ok(CanonicalEvent::TextDelta(format!(
                                         "\n\n![generated image]({data_url})\n\n"
                                     )));

@@ -289,6 +289,13 @@ mod tests {
             accounts_db: ":memory:".into(),
         });
         let client = RaycastClient::new(settings.clone(), statistics.clone());
+        let vision = Arc::new(
+            crate::vision::VisionStore::new(
+                db.clone(),
+                std::env::temp_dir().join(format!("r2a-vision-rl-{}", std::process::id())),
+            )
+            .unwrap(),
+        );
         let state = Arc::new(
             AppState::new(crate::server::state::AppDeps {
                 settings,
@@ -298,6 +305,7 @@ mod tests {
                 statistics,
                 db,
                 regions: state_test_regions(),
+                vision,
             })
             .unwrap(),
         );

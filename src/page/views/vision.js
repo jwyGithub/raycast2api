@@ -1,0 +1,304 @@
+import { LitElement, html } from 'https://cdn.jsdelivr.net/gh/lit/dist@3/core/lit-core.min.js';
+import { formatDate } from '../utils.js';
+import { message } from '../components.js';
+
+const kindLabels = { vision: '识图', generation: '生图' };
+
+class VisionPanel extends LitElement {
+    static properties = {
+        request: { attribute: false },
+        items: { state: true },
+        page: { state: true },
+        total: { state: true },
+        pages: { state: true },
+        pageSize: { state: true },
+        kind: { state: true },
+        accountEmail: { state: true },
+        requestId: { state: true },
+        loading: { state: true },
+        error: { state: true },
+        detailHash: { state: true },
+        detail: { state: true },
+        detailLoading: { state: true },
+        detailError: { state: true }
+    };
+    constructor() {
+        super();
+        Object.assign(this, {
+            items: [],
+            page: 1,
+            total: 0,
+            pages: 0,
+            pageSize: 20,
+            kind: '',
+            accountEmail: '',
+            requestId: '',
+            loading: false,
+            error: '',
+            filters: {},
+            detailHash: '',
+            detail: null,
+            detailLoading: false,
+            detailError: ''
+        });
+    }
+    createRenderRoot() {
+        return this;
+    }
+    async load() {
+        if (this.loading) return;
+        this.loading = true;
+        this.error = '';
+        try {
+            let data = await this.request('list', { page: this.page, page_size: this.pageSize, ...this.filters });
+            if (data.total_pages && this.page > data.total_pages) {
+                this.page = data.total_pages;
+                data = await this.request('list', { page: this.page, page_size: this.pageSize, ...this.filters });
+            }
+            this.items = data.items || [];
+            this.total = data.total || 0;
+            this.pages = data.total_pages || 0;
+        } catch (error) {
+            this.error = error.message || '加载 Vision 记录失败';
+            message(this.error);
+        } finally {
+            this.loading = false;
+        }
+    }
+    search(event) {
+        event?.preventDefault();
+        if (this.loading) return;
+        this.filters = {
+            ...(this.kind ? { kind: this.kind } : {}),
+            ...(this.accountEmail.trim() ? { account_email: this.accountEmail.trim() } : {}),
+            ...(this.requestId.trim() ? { request_id: this.requestId.trim() } : {})
+        };
+        this.page = 1;
+        this.load();
+    }
+    reset() {
+        if (this.loading) return;
+        this.kind = '';
+        this.accountEmail = '';
+        this.requestId = '';
+        this.filters = {};
+        this.page = 1;
+        this.load();
+    }
+    changePage(page) {
+        if (this.loading || page < 1 || page > this.pages) return;
+        this.page = page;
+        this.load();
+    }
+    async openDetail(contentHash) {
+        this.detailHash = contentHash;
+        this.detail = null;
+        this.detailError = '';
+        this.detailLoading = true;
+        try {
+            this.detail = await this.request('detail', { content_hash: contentHash });
+        } catch (error) {
+            this.detailError = error.message || '加载详情失败';
+            message(this.detailError);
+        } finally {
+            this.detailLoading = false;
+        }
+    }
+    async remove(item) {
+        if (!window.confirm(`确定删除这条 ${kindLabels[item.kind] || item.kind} 记录吗?最后一处引用删除后图片文件会一并清除。`)) return;
+        try {
+            await this.request('delete', { id: item.id });
+            message('已删除', 'success');
+            if (this.detailHash === item.content_hash) this.closeDetail();
+            await this.load();
+        } catch (error) {
+            message(error.message || '删除失败');
+        }
+    }
+    closeDetail() {
+        this.detailHash = '';
+        this.detail = null;
+    }
+    bytes(value) {
+        if (value == null) return '—';
+        if (value < 1024) return value + ' B';
+        if (value < 1048576) return (value / 1024).toFixed(1) + ' KB';
+        return (value / 1048576).toFixed(1) + ' MB';
+    }
+    formatArguments(value) {
+        if (!value) return '暂无记录';
+        try {
+            return JSON.stringify(JSON.parse(value), null, 2);
+        } catch {
+            return value;
+        }
+    }
+    columns() {
+        const mono = (key, width) => ({
+            class: `${width} truncate font-mono`,
+            title: item => item[key] || '',
+            render: item => item[key] || '—'
+        });
+        return [
+            {
+                label: '请求时间',
+                class: 'tabular-nums whitespace-nowrap',
+                render: item => formatDate(item.created_at)
+            },
+            {
+                label: '请求 ID',
+                render: item => html`<button
+                    class="max-w-64 truncate text-left font-mono hover:underline"
+                    title=${item.request_id}
+                    @click=${() => this.openDetail(item.content_hash)}
+                >
+                    ${item.request_id}
+                </button>`
+            },
+            { label: '账号', ...mono('account_email', 'max-w-56') },
+            { label: '请求模型', ...mono('requested_model', 'max-w-48') },
+            { label: '上游模型', ...mono('upstream_model', 'max-w-48') },
+            {
+                label: '类型',
+                render: item => html`<span
+                    class="rounded px-1.5 py-0.5 text-xs ${item.kind === 'generation'
+                        ? 'bg-amber-100 text-amber-700'
+                        : 'bg-slate-100 text-slate-700'}"
+                >
+                    ${kindLabels[item.kind] || item.kind}
+                </span>`
+            },
+            { label: '图片大小', class: 'tabular-nums text-muted', render: item => this.bytes(item.image_size) },
+            {
+                label: '操作',
+                render: item => html`<div class="flex gap-1.5">
+                    <button
+                        class="rounded-md border border-line px-2 py-1 hover:bg-slate-100"
+                        @click=${() => this.openDetail(item.content_hash)}
+                    >
+                        查看
+                    </button>
+                    <button
+                        class="rounded-md border border-line px-2 py-1 text-red-600 hover:bg-red-50"
+                        @click=${() => this.remove(item)}
+                    >
+                        删除
+                    </button>
+                </div>`
+            }
+        ];
+    }
+    renderDetailContent() {
+        const detail = this.detail;
+        return html`<div class="grid h-[min(44rem,74dvh)] min-h-52 grid-rows-[minmax(0,2.2fr)_minmax(0,1fr)] gap-4">
+            <section class="relative flex min-h-0 min-w-0 flex-col items-center justify-center rounded-lg border bg-slate-50 p-4">
+                <h3 class="absolute left-2 top-0 -translate-y-1/2 rounded-md border bg-white px-2 text-xs leading-5 font-semibold">图片预览</h3>
+                ${detail?.image_data_url
+                    ? html`<img
+                        src=${detail.image_data_url}
+                        alt="vision image"
+                        class="max-h-full max-w-full rounded object-contain"
+                    />`
+                    : html`<p class="text-xs text-muted">图片文件已丢失或尚未加载</p>`}
+            </section>
+            <section class="relative flex min-h-0 min-w-0 flex-col rounded-lg border">
+                <h3 class="absolute left-2 top-0 -translate-y-1/2 rounded-md border bg-white px-2 text-xs leading-5 font-semibold">生图参数（gpt_image arguments）</h3>
+                <button type="button"
+                    class="absolute right-2 top-1.5 grid size-7 place-items-center rounded-md hover:bg-slate-100"
+                    aria-label="复制参数" title="复制参数"
+                    @click=${() => navigator.clipboard?.writeText(this.formatArguments(detail?.arguments)).then(() => message('已复制到剪贴板', 'success')).catch(() => {})}>
+                    <svg viewBox="0 0 16 16" class="size-4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect>
+                        <path d="M3 10.5H2.5V4A1.5 1.5 0 0 1 4 2.5h6.5V3"></path>
+                    </svg>
+                </button>
+                <pre class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain rounded-lg whitespace-pre-wrap pb-2.5 pl-3 pr-11 pt-3 font-mono text-xs leading-5 [overflow-wrap:anywhere]"
+                    tabindex="0" aria-label="生图参数">${this.formatArguments(detail?.arguments)}</pre>
+            </section>
+        </div>`;
+    }
+    render() {
+        return html`<div class="mx-auto flex h-full min-h-0 w-full flex-col px-4 pt-4 max-[700px]:px-5">
+            <form class="mb-4 flex shrink-0 flex-wrap items-center gap-3" @submit=${this.search}>
+                <div class="flex items-center gap-2">
+                    <label for="vision-kind" class="shrink-0 whitespace-nowrap text-xs text-muted">类型</label
+                    ><select
+                        id="vision-kind"
+                        class="h-9 rounded-lg border border-line bg-white px-2 text-[13px]"
+                        .value=${this.kind}
+                        @change=${e => (this.kind = e.target.value)}
+                    >
+                        <option value="">全部</option>
+                        <option value="vision">识图</option>
+                        <option value="generation">生图</option>
+                    </select>
+                </div>
+                <div class="flex min-w-48 flex-1 items-center gap-3">
+                    <label for="vision-account" class="shrink-0 whitespace-nowrap text-xs text-muted">账号</label
+                    ><input
+                        id="vision-account"
+                        class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 text-[13px]"
+                        placeholder="账号邮箱（可选）"
+                        .value=${this.accountEmail}
+                        @input=${e => (this.accountEmail = e.target.value)}
+                    />
+                </div>
+                <div class="flex min-w-48 flex-1 items-center gap-3">
+                    <label for="vision-request-id" class="shrink-0 whitespace-nowrap text-xs text-muted">请求 ID</label
+                    ><input
+                        id="vision-request-id"
+                        class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 text-[13px]"
+                        placeholder="输入完整客户端请求 ID"
+                        .value=${this.requestId}
+                        @input=${e => (this.requestId = e.target.value)}
+                    />
+                </div>
+                <button
+                    class="h-9 rounded-lg bg-brand px-4 text-[13px] text-white disabled:opacity-40"
+                    ?disabled=${this.loading}
+                >
+                    查询
+                </button>
+                <ui-button class="inline-flex" label="重置" .disabled=${this.loading} @button-click=${this.reset}></ui-button>
+                <ui-button
+                    class="inline-flex"
+                    label=${this.loading ? '刷新中…' : '刷新列表'}
+                    .disabled=${this.loading}
+                    @button-click=${this.load}
+                ></ui-button>
+            </form>
+            <ui-table
+                class="min-h-0 flex-1"
+                caption="Vision 记录，按创建顺序倒序显示"
+                .columns=${this.columns()}
+                .rows=${this.items}
+                .loading=${this.loading}
+                .empty=${this.loading ? '正在加载记录…' : this.error ? '记录加载失败，请重试' : '暂无符合条件的记录'}
+                pagination
+                .page=${this.page}
+                .pages=${this.pages}
+                .total=${this.total}
+                .pageSize=${this.pageSize}
+                .summary=${`共 ${this.total} 条记录`}
+                @page-change=${e => this.changePage(e.detail.page)}
+                @page-size-change=${e => {
+                    this.pageSize = e.detail.pageSize;
+                    this.page = 1;
+                    this.load();
+                }}
+            ></ui-table>
+            <ui-dialog
+                .open=${!!this.detailHash}
+                heading="图片详情"
+                size="5xl"
+                @dialog-close=${this.closeDetail}
+                .content=${this.detailLoading
+                    ? html`<p class="text-xs text-muted" role="status">正在加载详情…</p>`
+                    : this.detailError
+                      ? html`<div role="alert" class="text-xs text-red-700">详情加载失败</div>`
+                      : this.renderDetailContent()}
+            ></ui-dialog>
+        </div>`;
+    }
+}
+customElements.define('vision-panel', VisionPanel);

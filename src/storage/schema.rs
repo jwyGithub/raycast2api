@@ -84,6 +84,23 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    vision_logs (id) {
+        id -> BigInt,
+        request_id -> Text,
+        created_at -> BigInt,
+        account_email -> Text,
+        requested_model -> Nullable<Text>,
+        upstream_model -> Nullable<Text>,
+        kind -> Text,
+        arguments -> Nullable<Text>,
+        media_type -> Text,
+        image_path -> Text,
+        image_size -> BigInt,
+        content_hash -> Text,
+    }
+}
+
 diesel::allow_tables_to_appear_in_same_query!(accounts, model_aliases, request_logs, statistics);
 
 diesel::table! {

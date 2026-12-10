@@ -200,6 +200,25 @@ fn usage(raw: Option<RaycastUsage>) -> Usage {
     }
 }
 
+/// Extract `gpt_image` (remote image-generation tool) arguments from a
+/// `notification_type:"tool_calls"` payload. Returns `None` for any other
+/// shape. The stream layer records these into the vision log — the parser
+/// itself stays a pure function.
+pub fn extract_image_tool_arguments(payload: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(payload).ok()?;
+    if value.get("notification_type")?.as_str()? != "tool_calls" {
+        return None;
+    }
+    value
+        .get("tool_calls")?
+        .as_array()?
+        .iter()
+        .find(|call| call.get("name").and_then(|n| n.as_str()) == Some("gpt_image"))
+        .and_then(|call| call.get("arguments"))
+        .and_then(|arguments| arguments.as_str())
+        .map(str::to_owned)
+}
+
 /// Pull a bare usage object out of a raw SSE payload that arrived *after* the
 /// finish frame. Some providers (gemini, captured 2026-12-07) end the stream
 /// with a `finish_reason` frame that carries NO usage, then ride the token
@@ -332,6 +351,23 @@ mod tests {
     /// 服务端已执行的 remote tool_call(notification_type:"tool_calls"):
     /// 不下发 ToolCall 事件(harness 会去应答一个上游已结算的调用),
     /// 只留日志。
+    #[test]
+    fn image_tool_arguments_are_extracted_from_remote_tool_calls() {
+        // 真实捕获形态(image.txt):arguments 是字符串化的 JSON。
+        let payload = r#"{"text":"","notification":"","notification_type":"tool_calls","tool_calls":[{"name":"gpt_image","arguments":"{\"image_description\":\"an icon\",\"resolution\":\"square\"}","id":"call_x"}]}"#;
+        let arguments = extract_image_tool_arguments(payload).unwrap();
+        assert!(arguments.contains("image_description"));
+        assert!(arguments.contains("square"));
+
+        // 非 gpt_image 工具 / 非 tool_calls 载荷:None。
+        assert!(extract_image_tool_arguments(
+            r#"{"notification_type":"tool_calls","tool_calls":[{"name":"other","arguments":"{}","id":"c"}]}"#
+        )
+        .is_none());
+        assert!(extract_image_tool_arguments(r#"{"text":"hi"}"#).is_none());
+        assert!(extract_image_tool_arguments("not json").is_none());
+    }
+
     #[test]
     fn server_executed_remote_tool_calls_are_dropped_not_forwarded() {
         let mut notifications = Vec::new();

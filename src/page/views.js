@@ -5,6 +5,7 @@ import './views/api-keys.js';
 import './views/logs.js';
 import './views/models.js';
 import './views/statistics.js';
+import './views/vision.js';
 import { message } from './components/message.js';
 import './components/dialog.js';
 
@@ -60,6 +61,7 @@ class AccountConsole extends LitElement {
         this.querySelector('logs-panel')?.closeDetail();
         this.querySelector('models-panel')?.closeDetail();
         this.querySelector('statistics-panel')?.closeDetail();
+        this.querySelector('vision-panel')?.closeDetail();
         this.querySelectorAll('ui-date-picker').forEach(picker => picker.picker?.close());
         this.querySelectorAll('ui-tooltip').forEach(tooltip => tooltip.hide());
         this.loginError = error;
@@ -172,6 +174,7 @@ class AccountConsole extends LitElement {
         if (panel === 'logs') this.querySelector('logs-panel').load();
         if (panel === 'models') this.querySelector('models-panel').load();
         if (panel === 'statistics') this.querySelector('statistics-panel').load();
+        if (panel === 'vision') this.querySelector('vision-panel')?.load();
     }
     render() {
         if (!this.authenticated && this.restoringSession)
@@ -233,7 +236,8 @@ class AccountConsole extends LitElement {
                             ['proxies', '代理管理'],
                             ['api-keys', 'API Key'],
                             ['statistics', '统计面板'],
-                            ['logs', '日志面板']
+                            ['logs', '日志面板'],
+                            ['vision', 'Vision管理']
                         ].map(
                             ([value, label]) =>
                                 html`<button
@@ -279,6 +283,11 @@ class AccountConsole extends LitElement {
                 ?inert=${this.panel !== 'statistics'}
                 .request=${(path, body) => this.request(path, body, 'statistics')}
             ></statistics-panel>
+            <vision-panel
+                class="min-h-0 flex-1 overflow-hidden ${this.panel === 'vision' ? 'block' : 'hidden'}"
+                ?inert=${this.panel !== 'vision'}
+                .request=${(path, body) => this.request(path, body, 'vision')}
+            ></vision-panel>
         </main>`;
     }
 }

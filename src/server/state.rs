@@ -46,6 +46,8 @@ pub struct AppState {
     pub aliases: ModelAliasStore,
     pub(crate) api_keys: Arc<crate::key::ApiKeyStore>,
     pub statistics: Arc<crate::statistics::store::StatisticsStore>,
+    /// Vision 日志(识图/生图图片记录),文件与元数据双写。
+    pub vision: Arc<crate::vision::VisionStore>,
     /// auto-compact 的摘要 / 实测 token 缓存(本地 L1 + 可选 Redis L2)。
     pub compact: CompactCache,
     /// 仅测试:直接操作底层 SQLite(建触发器、重载 store)。
@@ -75,6 +77,8 @@ pub struct AppDeps {
     pub db: crate::storage::db::Db,
     /// 出口地区解析器(请求体 locale/user-preferences 的来源);main 构造。
     pub regions: Arc<crate::geo::EgressResolver>,
+    /// Vision 日志 store(图片文件目录 + 元数据表)。
+    pub vision: Arc<crate::vision::VisionStore>,
 }
 
 impl AppState {
@@ -87,23 +91,27 @@ impl AppState {
             statistics,
             db,
             regions,
+            vision,
         } = deps;
         let proxies = Arc::new(crate::proxies::store::ProxyStore::new(db.clone())?);
         let mut client = client;
         client.proxy_store = Some(proxies.clone());
         let aliases = ModelAliasStore::new(db.clone());
         let api_keys = Arc::new(crate::key::ApiKeyStore::new(db.clone(), &settings.api_key)?);
+        let dispatcher = AccountDispatcher::new(accounts.clone(), client)
+            .with_log(log.clone())
+            .with_regions(regions.clone())
+            .with_vision(vision.clone())
+            .with_file_cache(std::sync::Arc::new(
+                crate::account::file_cache::FileIdCache::new(db.clone())?,
+            ));
         Ok(Self {
             statistics,
+            vision,
             settings,
             regions: regions.clone(),
             redis: None,
-            dispatcher: AccountDispatcher::new(accounts.clone(), client)
-                .with_log(log.clone())
-                .with_regions(regions)
-                .with_file_cache(std::sync::Arc::new(
-                    crate::account::file_cache::FileIdCache::new(db.clone())?,
-                )),
+            dispatcher,
             health: BackendHealth::default(),
             inference_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(64)),
             accounts,
@@ -297,6 +305,13 @@ pub(crate) fn compact_test_state() -> SharedState {
         accounts_db: ":memory:".into(),
     });
     let client = RaycastClient::new(settings.clone(), statistics.clone());
+    let vision = Arc::new(
+        crate::vision::VisionStore::new(
+            db.clone(),
+            std::env::temp_dir().join(format!("r2a-vision-state-{}", std::process::id())),
+        )
+        .unwrap(),
+    );
     let mut state = AppState::new(AppDeps {
         settings,
         client,
@@ -305,6 +320,7 @@ pub(crate) fn compact_test_state() -> SharedState {
         statistics,
         db,
         regions: test_regions(),
+        vision,
     })
     .unwrap();
     state.models_cache = RwLock::new(Some(ModelsCache {

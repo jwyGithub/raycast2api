@@ -36,3 +36,4 @@ pub mod signature;
 pub mod statistics;
 pub mod storage;
 pub mod util;
+pub mod vision;

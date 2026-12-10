@@ -37,6 +37,15 @@ async fn run() -> Result<(), String> {
     ));
     let request_log = Arc::new(raycast2api::log::store::RequestLogStore::new(db.clone()));
 
+    // Vision 日志:图片文件落在 accounts_db 同目录的 vision/ 下
+    // (store/store.db → store/vision/)。
+    let vision_dir = std::path::Path::new(&settings.accounts_db)
+        .parent()
+        .map(|parent| parent.join("vision"))
+        .unwrap_or_else(|| std::path::PathBuf::from("vision"));
+    let vision = Arc::new(raycast2api::vision::VisionStore::new(db.clone(), vision_dir)
+        .map_err(|e| format!("vision store error: {e}"))?);
+
     // 启动后每小时清理一次,避免服务空闲时过期日志滞留。
     {
         let request_log = request_log.clone();
@@ -89,6 +98,7 @@ async fn run() -> Result<(), String> {
         statistics,
         db,
         regions,
+        vision,
     })
     .map_err(|error| format!("API key initialization error: {error}"))?
     .with_redis(redis);

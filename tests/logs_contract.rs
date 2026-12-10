@@ -14,6 +14,16 @@ use raycast2api::storage::db::Db;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+fn test_vision_store(db: &Db) -> Arc<raycast2api::vision::VisionStore> {
+    Arc::new(
+        raycast2api::vision::VisionStore::new(
+            db.clone(),
+            std::env::temp_dir().join(format!("r2a-vision-logs-{}", std::process::id())),
+        )
+        .unwrap(),
+    )
+}
+
 fn app() -> (axum::Router, Arc<RequestLogStore>) {
     let db = Db::open(":memory:").unwrap();
     let store = Arc::new(AccountStore::new(db.clone()));
@@ -33,6 +43,7 @@ fn app() -> (axum::Router, Arc<RequestLogStore>) {
     });
     let client =
         raycast2api::raycast::client::RaycastClient::new(settings.clone(), statistics.clone());
+    let vision = test_vision_store(&db);
     let state = Arc::new(
         AppState::new(raycast2api::server::state::AppDeps {
             settings,
@@ -45,6 +56,7 @@ fn app() -> (axum::Router, Arc<RequestLogStore>) {
                 reqwest::Client::new(),
                 raycast2api::geo::machine_region(),
             )),
+            vision,
         })
         .unwrap(),
     );
