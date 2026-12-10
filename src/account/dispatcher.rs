@@ -307,14 +307,14 @@ impl AccountDispatcher {
                         // Vision 日志:生图记录的上下文挂 extensions,stream 层
                         // (ImageGenerated 处)取用;重试换号后随新响应更新。
                         if let Some(vision) = &self.vision {
-                            response.extensions_mut().insert(
-                                crate::vision::VisionCapture {
+                            response
+                                .extensions_mut()
+                                .insert(crate::vision::VisionCapture {
                                     store: vision.clone(),
                                     account_email: account.email.clone(),
                                     requested_model: call.requested_model.clone(),
                                     upstream_model: call.upstream_model.clone(),
-                                },
-                            );
+                                });
                         }
                         return Ok(response);
                     };
@@ -554,16 +554,16 @@ impl AccountDispatcher {
                     // Vision 日志:识图附件按内容落盘(含缓存命中轮,与 fileId
                     // 缓存语义一致 —— 每轮的请求记录都能看到图)。失败不阻断。
                     if let Some(vision) = &self.vision {
-                        vision.record(
-                            &call.request.request_id,
-                            &account.email,
-                            Some(&call.requested_model),
-                            Some(&call.upstream_model),
-                            "vision",
-                            None,
-                            &media_type,
-                            &data,
-                        );
+                        vision.record(crate::vision::NewVisionLog {
+                            request_id: &call.request.request_id,
+                            account_email: &account.email,
+                            requested_model: Some(&call.requested_model),
+                            upstream_model: Some(&call.upstream_model),
+                            kind: "vision",
+                            arguments: None,
+                            media_type: &media_type,
+                            data: &data,
+                        });
                     }
                     if let Some(message) = request.messages.get_mut(upload.message_index) {
                         message

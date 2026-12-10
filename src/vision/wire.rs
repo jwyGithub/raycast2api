@@ -1,8 +1,12 @@
 //! Vision 日志的 wire 类型:列表行与详情(含 data URL 图片)。
+use crate::storage::schema::vision_logs;
+use diesel::{Queryable, Selectable};
 use serde::Serialize;
 
 /// 列表行:不含图片内容,只含元数据。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Queryable, Selectable, Serialize)]
+#[diesel(table_name = vision_logs)]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
 pub struct VisionEntry {
     pub id: i64,
     pub request_id: String,

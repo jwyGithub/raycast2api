@@ -43,8 +43,10 @@ async fn run() -> Result<(), String> {
         .parent()
         .map(|parent| parent.join("vision"))
         .unwrap_or_else(|| std::path::PathBuf::from("vision"));
-    let vision = Arc::new(raycast2api::vision::VisionStore::new(db.clone(), vision_dir)
-        .map_err(|e| format!("vision store error: {e}"))?);
+    let vision = Arc::new(
+        raycast2api::vision::VisionStore::new(db.clone(), vision_dir)
+            .map_err(|e| format!("vision store error: {e}"))?,
+    );
 
     // 启动后每小时清理一次,避免服务空闲时过期日志滞留。
     {

@@ -20,6 +20,18 @@ pub struct VisionStore {
     dir: std::path::PathBuf,
 }
 
+/// 待记录的图片及其请求元数据。
+pub struct NewVisionLog<'a> {
+    pub request_id: &'a str,
+    pub account_email: &'a str,
+    pub requested_model: Option<&'a str>,
+    pub upstream_model: Option<&'a str>,
+    pub kind: &'a str,
+    pub arguments: Option<&'a str>,
+    pub media_type: &'a str,
+    pub data: &'a [u8],
+}
+
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS vision_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     request_id TEXT NOT NULL,
@@ -76,17 +88,17 @@ impl VisionStore {
     /// 落盘一张图片(按 hash 去重,已存在则跳过)并插入一条元数据记录。
     /// 写入失败只告警不阻断推理 —— 记录功能绝不能弄丢正常请求。
     /// 哈希与文件写最大 20 MiB,整体放 `blocking`,不占 async worker。
-    pub fn record(
-        &self,
-        request_id: &str,
-        account_email: &str,
-        requested_model: Option<&str>,
-        upstream_model: Option<&str>,
-        kind: &str,
-        arguments: Option<&str>,
-        media_type: &str,
-        data: &[u8],
-    ) {
+    pub fn record(&self, log: NewVisionLog<'_>) {
+        let NewVisionLog {
+            request_id,
+            account_email,
+            requested_model,
+            upstream_model,
+            kind,
+            arguments,
+            media_type,
+            data,
+        } = log;
         let hash = content_identity(data);
         let file_name = format!("{hash}.{}", extension_for(media_type));
         let path = self.dir.join(&file_name);
@@ -168,62 +180,9 @@ impl VisionStore {
                 .order(vision_logs::id.desc())
                 .limit(i64::from(page_size))
                 .offset(i64::from(page - 1) * i64::from(page_size))
-                .select((
-                    vision_logs::id,
-                    vision_logs::request_id,
-                    vision_logs::created_at,
-                    vision_logs::account_email,
-                    vision_logs::requested_model,
-                    vision_logs::upstream_model,
-                    vision_logs::kind,
-                    vision_logs::arguments,
-                    vision_logs::media_type,
-                    vision_logs::image_size,
-                    vision_logs::content_hash,
-                ))
-                .load::<(
-                    i64,
-                    String,
-                    i64,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    String,
-                    Option<String>,
-                    String,
-                    i64,
-                    String,
-                )>(&mut *c)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .map(
-                    |(
-                        id,
-                        request_id,
-                        created_at,
-                        account_email,
-                        requested_model,
-                        upstream_model,
-                        kind,
-                        arguments,
-                        media_type,
-                        image_size,
-                        content_hash,
-                    )| VisionEntry {
-                        id,
-                        request_id,
-                        created_at,
-                        account_email,
-                        requested_model,
-                        upstream_model,
-                        kind,
-                        arguments,
-                        media_type,
-                        image_size,
-                        content_hash,
-                    },
-                )
-                .collect();
+                .select(VisionEntry::as_select())
+                .load(&mut *c)
+                .map_err(|e| e.to_string())?;
             Ok(Page::new(items, total, page, page_size))
         })
     }
@@ -241,76 +200,22 @@ impl VisionStore {
         }
         crate::storage::db::blocking(|| {
             let mut c = self.db.lock();
-            let row: Option<(
-                i64,
-                String,
-                i64,
-                String,
-                Option<String>,
-                Option<String>,
-                String,
-                Option<String>,
-                String,
-                String,
-                i64,
-                String,
-            )> = vision_logs::table
+            let Some((entry, image_path)) = vision_logs::table
                 .filter(vision_logs::content_hash.eq(content_hash))
                 .order(vision_logs::id.desc())
-                .select((
-                    vision_logs::id,
-                    vision_logs::request_id,
-                    vision_logs::created_at,
-                    vision_logs::account_email,
-                    vision_logs::requested_model,
-                    vision_logs::upstream_model,
-                    vision_logs::kind,
-                    vision_logs::arguments,
-                    vision_logs::media_type,
-                    vision_logs::image_path,
-                    vision_logs::image_size,
-                    vision_logs::content_hash,
-                ))
-                .first(&mut *c)
-                .ok();
-            let Some(
-                (
-                    id,
-                    request_id,
-                    created_at,
-                    account_email,
-                    requested_model,
-                    upstream_model,
-                    kind,
-                    arguments,
-                    media_type,
-                    image_path,
-                    image_size,
-                    content_hash,
-                ),
-            ) = row
+                .select((VisionEntry::as_select(), vision_logs::image_path))
+                .first::<(VisionEntry, String)>(&mut *c)
+                .ok()
             else {
                 return Ok(None);
-            };
-            let entry = VisionEntry {
-                id,
-                request_id,
-                created_at,
-                account_email,
-                requested_model,
-                upstream_model,
-                kind,
-                arguments,
-                media_type: media_type.clone(),
-                image_size,
-                content_hash: content_hash.clone(),
             };
             let path = self.dir.join(&image_path);
             let data_url = match std::fs::read(&path) {
                 Ok(data) => {
                     use base64::Engine;
                     Some(format!(
-                        "data:{media_type};base64,{}",
+                        "data:{};base64,{}",
+                        entry.media_type,
                         base64::engine::general_purpose::STANDARD.encode(data)
                     ))
                 }
@@ -320,7 +225,7 @@ impl VisionStore {
                 }
             };
             let ref_count: i64 = vision_logs::table
-                .filter(vision_logs::content_hash.eq(&content_hash))
+                .filter(vision_logs::content_hash.eq(&entry.content_hash))
                 .count()
                 .get_result(&mut *c)
                 .map_err(|e| e.to_string())?;
@@ -332,33 +237,32 @@ impl VisionStore {
     /// 文件删除在 DB 锁外进行,慢盘 / AV 扫描不堵其他 store 操作。
     pub fn delete(&self, id: i64) -> Result<bool, String> {
         // 锁内只做 SQL,返回 (deleted, 待删文件路径);锁外再动文件系统。
-        let outcome: Result<(bool, Option<String>), String> =
-            crate::storage::db::blocking(|| {
-                let mut c = self.db.lock();
-                // 先取行的 hash,再删行;删行后如果同 hash 已无其他行,标记删文件。
-                let hash: Option<(String, String)> = vision_logs::table
-                    .filter(vision_logs::id.eq(id))
-                    .select((vision_logs::content_hash, vision_logs::image_path))
-                    .first(&mut *c)
-                    .ok();
-                let Some((hash, image_path)) = hash else {
-                    return Ok((false, None));
-                };
-                let deleted = diesel::delete(vision_logs::table.filter(vision_logs::id.eq(id)))
-                    .execute(&mut *c)
+        let outcome: Result<(bool, Option<String>), String> = crate::storage::db::blocking(|| {
+            let mut c = self.db.lock();
+            // 先取行的 hash,再删行;删行后如果同 hash 已无其他行,标记删文件。
+            let hash: Option<(String, String)> = vision_logs::table
+                .filter(vision_logs::id.eq(id))
+                .select((vision_logs::content_hash, vision_logs::image_path))
+                .first(&mut *c)
+                .ok();
+            let Some((hash, image_path)) = hash else {
+                return Ok((false, None));
+            };
+            let deleted = diesel::delete(vision_logs::table.filter(vision_logs::id.eq(id)))
+                .execute(&mut *c)
+                .map_err(|e| e.to_string())?;
+            let orphan = if deleted > 0 {
+                let remaining: i64 = vision_logs::table
+                    .filter(vision_logs::content_hash.eq(&hash))
+                    .count()
+                    .get_result(&mut *c)
                     .map_err(|e| e.to_string())?;
-                let orphan = if deleted > 0 {
-                    let remaining: i64 = vision_logs::table
-                        .filter(vision_logs::content_hash.eq(&hash))
-                        .count()
-                        .get_result(&mut *c)
-                        .map_err(|e| e.to_string())?;
-                    (remaining == 0).then_some(image_path)
-                } else {
-                    None
-                };
-                Ok((deleted > 0, orphan))
-            });
+                (remaining == 0).then_some(image_path)
+            } else {
+                None
+            };
+            Ok((deleted > 0, orphan))
+        });
         let (deleted, orphan) = outcome?;
         if let Some(image_path) = orphan {
             // 文件名在落盘时已确定,直接按记录里的路径删。
@@ -378,19 +282,33 @@ mod tests {
             std::process::id(),
             unix_secs()
         ));
-        VisionStore::new(
-            crate::storage::db::Db::open(":memory:").unwrap(),
-            dir,
-        )
-        .unwrap()
+        VisionStore::new(crate::storage::db::Db::open(":memory:").unwrap(), dir).unwrap()
     }
 
     #[test]
     fn record_dedupes_file_and_lists_entries() {
         let s = store();
         let png = b"fake-png-bytes";
-        s.record("req-1", "a@x.com", Some("gpt-4o"), Some("up-1"), "vision", None, "image/png", png);
-        s.record("req-2", "b@y.com", Some("gpt-4o"), Some("up-1"), "generation", Some(r#"{"prompt":"cat"}"#), "image/png", png);
+        s.record(NewVisionLog {
+            request_id: "req-1",
+            account_email: "a@x.com",
+            requested_model: Some("gpt-4o"),
+            upstream_model: Some("up-1"),
+            kind: "vision",
+            arguments: None,
+            media_type: "image/png",
+            data: png,
+        });
+        s.record(NewVisionLog {
+            request_id: "req-2",
+            account_email: "b@y.com",
+            requested_model: Some("gpt-4o"),
+            upstream_model: Some("up-1"),
+            kind: "generation",
+            arguments: Some(r#"{"prompt":"cat"}"#),
+            media_type: "image/png",
+            data: png,
+        });
 
         let page = s.list((1, 10), None, None, None).unwrap();
         assert_eq!(page.total, 2);
@@ -412,7 +330,16 @@ mod tests {
     #[test]
     fn detail_by_hash_roundtrip_and_missing_file() {
         let s = store();
-        s.record("req-1", "a@x.com", None, None, "vision", None, "image/png", b"hello");
+        s.record(NewVisionLog {
+            request_id: "req-1",
+            account_email: "a@x.com",
+            requested_model: None,
+            upstream_model: None,
+            kind: "vision",
+            arguments: None,
+            media_type: "image/png",
+            data: b"hello",
+        });
         let page = s.list((1, 10), None, None, None).unwrap();
         let hash = page.items[0].content_hash.clone();
         let (entry, data_url, ref_count) = s.detail_by_hash(&hash).unwrap().unwrap();
@@ -432,8 +359,18 @@ mod tests {
     #[test]
     fn delete_removes_row_then_file_when_last_reference_goes() {
         let s = store();
-        s.record("req-1", "a@x.com", None, None, "vision", None, "image/png", b"same");
-        s.record("req-2", "a@x.com", None, None, "vision", None, "image/png", b"same");
+        for request_id in ["req-1", "req-2"] {
+            s.record(NewVisionLog {
+                request_id,
+                account_email: "a@x.com",
+                requested_model: None,
+                upstream_model: None,
+                kind: "vision",
+                arguments: None,
+                media_type: "image/png",
+                data: b"same",
+            });
+        }
         let page = s.list((1, 10), None, None, None).unwrap();
         let (first, second) = (page.items[0].id, page.items[1].id);
         let hash = page.items[0].content_hash.clone();

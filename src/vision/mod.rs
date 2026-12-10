@@ -10,7 +10,7 @@
 pub mod store;
 pub mod wire;
 
-pub use store::VisionStore;
+pub use store::{NewVisionLog, VisionStore};
 
 use std::sync::Arc;
 
@@ -23,4 +23,3 @@ pub struct VisionCapture {
     pub requested_model: String,
     pub upstream_model: String,
 }
-

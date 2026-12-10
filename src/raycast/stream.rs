@@ -389,16 +389,16 @@ fn decode_events(
                                             .find_map(|p| {
                                                 super::parser::extract_image_tool_arguments(p)
                                             });
-                                        capture.store.record(
-                                            &id,
-                                            &capture.account_email,
-                                            Some(&capture.requested_model),
-                                            Some(&capture.upstream_model),
-                                            "generation",
-                                            arguments.as_deref(),
-                                            &media_type,
-                                            &raw,
-                                        );
+                                        capture.store.record(crate::vision::NewVisionLog {
+                                            request_id: &id,
+                                            account_email: &capture.account_email,
+                                            requested_model: Some(&capture.requested_model),
+                                            upstream_model: Some(&capture.upstream_model),
+                                            kind: "generation",
+                                            arguments: arguments.as_deref(),
+                                            media_type: &media_type,
+                                            data: &raw,
+                                        });
                                     }
                                     yield Ok(CanonicalEvent::TextDelta(format!(
                                         "\n\n![generated image]({data_url})\n\n"

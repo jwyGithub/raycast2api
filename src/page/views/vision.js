@@ -3,6 +3,7 @@ import { formatDate } from '../utils.js';
 import { message } from '../components.js';
 
 const kindLabels = { vision: '识图', generation: '生图' };
+const kindOptions = [['', '全部'], ...Object.entries(kindLabels)];
 
 class VisionPanel extends LitElement {
     static properties = {
@@ -247,52 +248,54 @@ class VisionPanel extends LitElement {
     render() {
         return html`<div class="mx-auto flex h-full min-h-0 w-full flex-col px-4 pt-4 max-[700px]:px-5">
             <form class="mb-4 flex shrink-0 flex-wrap items-center gap-3" @submit=${this.search}>
-                <div class="flex items-center gap-2">
-                    <label for="vision-kind" class="shrink-0 whitespace-nowrap text-xs text-muted">类型</label
-                    ><select
-                        id="vision-kind"
-                        class="h-9 rounded-lg border border-line bg-white px-2 text-[13px]"
-                        .value=${this.kind}
-                        @change=${e => (this.kind = e.target.value)}
+                <div class="grid min-w-0 flex-[1_1_40rem] grid-cols-3 gap-3 max-[700px]:grid-cols-1">
+                    <div class="grid grid-cols-[2.5rem_minmax(0,1fr)] items-center gap-2">
+                        <span class="whitespace-nowrap text-xs text-muted">类型</span>
+                        <ui-select
+                            class="block w-full min-w-0 [&_button]:min-w-0"
+                            label="类型"
+                            .options=${kindOptions}
+                            .value=${this.kind}
+                            .disabled=${this.loading}
+                            @select-change=${e => (this.kind = e.detail.value)}
+                        ></ui-select>
+                    </div>
+                    <div class="grid grid-cols-[2.5rem_minmax(0,1fr)] items-center gap-2">
+                        <label for="vision-account" class="whitespace-nowrap text-xs text-muted">账号</label>
+                        <input
+                            id="vision-account"
+                            class="h-9 w-full min-w-0 rounded-lg border border-line bg-white px-3 text-[13px]"
+                            placeholder="账号邮箱（可选）"
+                            .value=${this.accountEmail}
+                            @input=${e => (this.accountEmail = e.target.value)}
+                        />
+                    </div>
+                    <div class="grid grid-cols-[2.5rem_minmax(0,1fr)] items-center gap-2">
+                        <label for="vision-request-id" class="whitespace-nowrap text-xs text-muted">请求 ID</label>
+                        <input
+                            id="vision-request-id"
+                            class="h-9 w-full min-w-0 rounded-lg border border-line bg-white px-3 text-[13px]"
+                            placeholder="输入完整客户端请求 ID"
+                            .value=${this.requestId}
+                            @input=${e => (this.requestId = e.target.value)}
+                        />
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-3">
+                    <button
+                        class="h-9 rounded-lg bg-brand px-4 text-[13px] text-white disabled:opacity-40"
+                        ?disabled=${this.loading}
                     >
-                        <option value="">全部</option>
-                        <option value="vision">识图</option>
-                        <option value="generation">生图</option>
-                    </select>
+                        查询
+                    </button>
+                    <ui-button class="inline-flex" label="重置" .disabled=${this.loading} @button-click=${this.reset}></ui-button>
+                    <ui-button
+                        class="inline-flex"
+                        label=${this.loading ? '刷新中…' : '刷新列表'}
+                        .disabled=${this.loading}
+                        @button-click=${this.load}
+                    ></ui-button>
                 </div>
-                <div class="flex min-w-48 flex-1 items-center gap-3">
-                    <label for="vision-account" class="shrink-0 whitespace-nowrap text-xs text-muted">账号</label
-                    ><input
-                        id="vision-account"
-                        class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 text-[13px]"
-                        placeholder="账号邮箱（可选）"
-                        .value=${this.accountEmail}
-                        @input=${e => (this.accountEmail = e.target.value)}
-                    />
-                </div>
-                <div class="flex min-w-48 flex-1 items-center gap-3">
-                    <label for="vision-request-id" class="shrink-0 whitespace-nowrap text-xs text-muted">请求 ID</label
-                    ><input
-                        id="vision-request-id"
-                        class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 text-[13px]"
-                        placeholder="输入完整客户端请求 ID"
-                        .value=${this.requestId}
-                        @input=${e => (this.requestId = e.target.value)}
-                    />
-                </div>
-                <button
-                    class="h-9 rounded-lg bg-brand px-4 text-[13px] text-white disabled:opacity-40"
-                    ?disabled=${this.loading}
-                >
-                    查询
-                </button>
-                <ui-button class="inline-flex" label="重置" .disabled=${this.loading} @button-click=${this.reset}></ui-button>
-                <ui-button
-                    class="inline-flex"
-                    label=${this.loading ? '刷新中…' : '刷新列表'}
-                    .disabled=${this.loading}
-                    @button-click=${this.load}
-                ></ui-button>
             </form>
             <ui-table
                 class="min-h-0 flex-1"
