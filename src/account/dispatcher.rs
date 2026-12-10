@@ -206,7 +206,11 @@ impl AccountDispatcher {
         // (fileId 每轮变化,与真客户端"同会话同图恒同 id"可区分)。粘性账号
         // 不可用(摘除/冷却/换号)则照常轮询,丢缓存换可用性,预期行为。
         let sticky_account = (!request.pending_uploads.is_empty())
-            .then(|| self.file_cache.as_ref().and_then(|cache| cache.last_upload_account(&request.thread_id)))
+            .then(|| {
+                self.file_cache
+                    .as_ref()
+                    .and_then(|cache| cache.last_upload_account(&request.thread_id))
+            })
             .flatten()
             .and_then(|email| self.accounts.preferred_available(&email));
 

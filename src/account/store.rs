@@ -830,10 +830,7 @@ mod tests {
         let sticky = store.preferred_available("b@test").unwrap();
         assert_eq!(sticky.email, "b@test");
         let next = store.next_available().unwrap().email;
-        assert_ne!(
-            first, next,
-            "轮询必须继续正常推进;粘性查询不改变池顺序"
-        );
+        assert_ne!(first, next, "轮询必须继续正常推进;粘性查询不改变池顺序");
 
         // 摘除后:None,回退轮询。
         store.mark_unavailable("b@test", "test removal");

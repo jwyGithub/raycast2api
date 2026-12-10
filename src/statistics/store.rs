@@ -40,7 +40,6 @@ CREATE INDEX IF NOT EXISTS idx_statistics_account ON statistics(account_email, r
 CREATE INDEX IF NOT EXISTS idx_statistics_model ON statistics(requested_model, requested_at);
 CREATE INDEX IF NOT EXISTS idx_statistics_upstream_model ON statistics(upstream_model, requested_at);
 CREATE INDEX IF NOT EXISTS idx_statistics_key ON statistics(api_key, requested_at);
-CREATE INDEX IF NOT EXISTS idx_statistics_session ON statistics(client_session, requested_at);
 ";
 
 pub struct StatisticsStore {
@@ -67,7 +66,10 @@ impl StatisticsStore {
                         ))?;
                     }
                 }
-                Ok::<_, diesel::result::Error>(())
+                // Create the index after adding client_session to older databases.
+                conn.batch_execute(
+                    "CREATE INDEX IF NOT EXISTS idx_statistics_session ON statistics(client_session, requested_at);",
+                )
             })
         })
         .expect("failed to initialize statistics schema");

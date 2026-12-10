@@ -54,7 +54,7 @@ pub(crate) fn client_session_from_headers(headers: &axum::http::HeaderMap) -> Op
                         .map(str::to_string)
                 })
         })
-        .map(|session| {
+        .and_then(|session| {
             // 会话 ID 都是 UUID 形态（36 字节），128 字节足以容纳任何合理值；
             // 上限防御客户端把任意大文本塞进 header 再被原样入库/建索引。
             // 截断会让精确匹配筛选失配，所以超长直接视为无效丢弃。
@@ -62,7 +62,6 @@ pub(crate) fn client_session_from_headers(headers: &axum::http::HeaderMap) -> Op
                 .then(|| session.trim().to_string())
                 .filter(|session| !session.is_empty())
         })
-        .flatten()
 }
 
 #[derive(Clone)]

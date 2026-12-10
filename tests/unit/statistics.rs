@@ -123,7 +123,7 @@ fn idempotent_completion_retains_costs_and_is_independent_of_log_cleanup() {
 }
 
 #[test]
-fn geo_migration_preserves_existing_statistics() {
+fn schema_migration_preserves_existing_statistics() {
     use diesel::connection::SimpleConnection;
 
     let db = Db::open(":memory:").unwrap();
@@ -137,7 +137,9 @@ fn geo_migration_preserves_existing_statistics() {
         .unwrap();
     db.lock()
         .batch_execute(
-            "ALTER TABLE statistics DROP COLUMN upstream_locale;
+            "DROP INDEX idx_statistics_session;
+             ALTER TABLE statistics DROP COLUMN client_session;
+             ALTER TABLE statistics DROP COLUMN upstream_locale;
              ALTER TABLE statistics DROP COLUMN upstream_timezone;",
         )
         .unwrap();
@@ -148,6 +150,7 @@ fn geo_migration_preserves_existing_statistics() {
     assert_eq!(row.account_email, "a@example.com");
     assert!(row.upstream_locale.is_none());
     assert!(row.upstream_timezone.is_none());
+    assert!(row.client_session.is_none());
     assert_eq!(
         StatisticsStore::new(db)
             .list(&ListParams::default())
@@ -797,10 +800,22 @@ async fn session_filter_and_column_round_trip_through_the_api() {
         )
         .unwrap();
     let app = build_router(state.clone());
-    let (_, page) = query(&app, "/v1/statistics/list", json!({"client_session":"sess-abc"}), true).await;
+    let (_, page) = query(
+        &app,
+        "/v1/statistics/list",
+        json!({"client_session":"sess-abc"}),
+        true,
+    )
+    .await;
     assert_eq!(page["data"]["total"], 1);
     assert_eq!(page["data"]["items"][0]["client_session"], "sess-abc");
-    let (_, page) = query(&app, "/v1/statistics/list", json!({"client_session":"other"}), true).await;
+    let (_, page) = query(
+        &app,
+        "/v1/statistics/list",
+        json!({"client_session":"other"}),
+        true,
+    )
+    .await;
     assert_eq!(page["data"]["total"], 0);
     let (_, detail) = query(&app, "/v1/statistics/detail", json!({"id":"first"}), true).await;
     assert_eq!(detail["data"]["client_session"], "sess-abc");

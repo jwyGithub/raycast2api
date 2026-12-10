@@ -43,7 +43,9 @@ pub async fn count_tokens(
         u64::try_from(crate::server::compact::estimate_request_tokens(&canonical))
             .unwrap_or(u64::MAX)
     });
-    Ok(Json(CountTokensResponse { input_tokens: tokens }))
+    Ok(Json(CountTokensResponse {
+        input_tokens: tokens,
+    }))
 }
 
 #[cfg(test)]

@@ -180,16 +180,6 @@ class StatisticsPanel extends LitElement {
         const text = (key, width) => ({ class: `${width} truncate`, title: item => item[key], render: item => item[key] });
         return [
             { label: '请求时间', class: 'tabular-nums', key: 'requested_at' },
-            {
-                label: '请求 ID',
-                render: item => html`<button
-                    class="max-w-48 truncate text-left font-mono hover:underline"
-                    title=${item.request_id}
-                    @click=${() => this.openDetail(item.id)}
-                >
-                    ${item.request_id}
-                </button>`
-            },
             { label: '账号', ...text('account_email', 'max-w-48') },
             {
                 label: '会话 ID',
