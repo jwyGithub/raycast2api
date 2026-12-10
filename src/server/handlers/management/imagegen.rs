@@ -153,8 +153,16 @@ pub async fn run(
 
     // 逐账号尝试:for_account 路由(chat + 图片下载同通道),签名直发,
     // 账号级失败(401/403/流内错误)换下一个。
+    let request_id = crate::log::context::current_request_id();
+    let log = &state.log;
     let mut last_error: Option<GatewayError> = None;
     for account in &accounts {
+        // 上游请求日志:请求体(含端点裁剪后的 tools)覆盖到本次 request_id,
+        // 日志面板"上游请求"标签可见 —— 与 chat 路径同一存储。
+        log.update_upstream(
+            &request_id,
+            &serde_json::to_value(&raycast_request).unwrap_or_default(),
+        );
         let client = match state.dispatcher.client.for_account(account) {
             Ok(client) => client,
             Err(error) => {
@@ -172,6 +180,14 @@ pub async fn run(
         };
         let device_id = new_device_id();
         let timestamp = unix_secs().to_string();
+        crate::trace_info!(
+            "imagegen",
+            "generation attempt account={} endpoint={} model={} route={}",
+            account.email,
+            params.endpoint,
+            model.model,
+            account.proxy
+        );
         let signature = calculate_signature_v2(
             &timestamp,
             &device_id,
@@ -206,6 +222,8 @@ pub async fn run(
             }
         };
         let status = response.status();
+        // 上游响应头:与 chat 路径同一存储(日志面板"响应头")。
+        log.record_response_headers(&request_id, response.headers());
         let Ok(sse_text) = response.text().await else {
             last_error = Some(GatewayError::Upstream {
                 status: 502,
@@ -213,6 +231,9 @@ pub async fn run(
             });
             continue;
         };
+        // 上游响应正文:整段 SSE payload(每行一个 data: 帧),供日志面板
+        // "响应正文"逐帧查看。
+        log.update_response(&request_id, &sse_text);
         if !status.is_success() {
             crate::trace_warn!(
                 "imagegen",
@@ -229,20 +250,29 @@ pub async fn run(
         }
         // SSE 解析:与 stream 层同一解码器 + 纯 parser。生图流以
         // `{"complete":true}` 收尾;图片 URL 单独一帧;金额从原始 SSE 文本
-        // 里的 usage 对象直接取(含上游 cost 字段)。
+        // 里的 usage 对象直接取(含上游 cost 字段)。帧内容逐条打终端,
+        // 与 stream 层的 ponytail 调试形态一致。
         let mut decoder = SseDecoder::new();
         let mut notifications = Vec::new();
         let mut text = String::new();
         let mut image_url: Option<String> = None;
         let mut failed: Option<GatewayError> = None;
         for payload in decoder.push_bytes(sse_text.as_bytes()) {
+            crate::trace_debug!("imagegen", "upstream SSE payload: {}", payload);
             for event in parse_events(&payload, &mut notifications) {
                 match event {
                     crate::core::event::CanonicalEvent::TextDelta(delta) => text.push_str(&delta),
                     crate::core::event::CanonicalEvent::ImageGenerated { url } => {
+                        crate::trace_info!("imagegen", "image generated: {}", url);
                         image_url = Some(url);
                     }
                     crate::core::event::CanonicalEvent::Error { status, message } => {
+                        crate::trace_error!(
+                            "imagegen",
+                            "upstream error status={} message={}",
+                            status,
+                            message
+                        );
                         failed = Some(GatewayError::Upstream { status, message });
                     }
                     _ => {}
@@ -261,10 +291,17 @@ pub async fn run(
             continue;
         };
 
-        // 图片下载:走与账号一致的通道。
         // 图片下载:与账号一致的通道(fetch_clients 多通道轮询,与 stream
         // 层同构;代理账号只走其代理,勾选回退才可直连)。
+        let started = std::time::Instant::now();
         let (media_type, bytes) = download_image(&fetch_clients, &url).await?;
+        crate::trace_info!(
+            "imagegen",
+            "image downloaded type={} bytes={} elapsed={}ms",
+            media_type,
+            bytes.len(),
+            started.elapsed().as_millis()
+        );
 
         // 精确金额:usage 帧原始 JSON 带上游 total_cost(美元)。直接从
         // 原始 SSE 文本里找 usage 对象(与 statistics observe_payload 同源,
@@ -280,6 +317,13 @@ pub async fn run(
         let total_cost = raw_usage
             .as_ref()
             .and_then(|usage| usage["total_cost"].as_f64());
+        crate::trace_info!(
+            "imagegen",
+            "generation complete account={} endpoint={} cost={:?}",
+            account.email,
+            params.endpoint,
+            total_cost
+        );
 
         // vision 记录(kind=generation),与客户端生图同一张表。
         let request_id = crate::log::context::current_request_id();
