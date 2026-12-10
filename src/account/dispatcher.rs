@@ -248,13 +248,18 @@ impl AccountDispatcher {
                     .await;
             }
             let body = serde_json::to_string(&request)?;
+            let mut attempt_call = call.clone();
+            attempt_call.upstream_region = Some(crate::geo::Region {
+                locale: request.locale.clone(),
+                timezone: request.timezone.clone(),
+            });
             let mut result = client
                 .chat(
                     &account.email,
                     &account.access_token,
                     &device_id,
                     &body,
-                    call,
+                    &attempt_call,
                     reserved.take(),
                 )
                 .await;
@@ -267,7 +272,7 @@ impl AccountDispatcher {
                                 &account.access_token,
                                 &device_id,
                                 &body,
-                                call,
+                                &attempt_call,
                                 reserved.take(),
                             )
                             .await
@@ -762,12 +767,7 @@ mod tests {
         // 第二轮:同内容 → 缓存命中,零注册调用。
         let mut second = build();
         dispatcher
-            .upload_attachments(
-                upload_client,
-                &mut second,
-                &account,
-                TEST_DEVICE_ID,
-            )
+            .upload_attachments(upload_client, &mut second, &account, TEST_DEVICE_ID)
             .await;
         assert_eq!(
             registers.load(Ordering::Relaxed),
@@ -783,12 +783,7 @@ mod tests {
         let mut third = build();
         third.pending_uploads[0].attachment = png(2);
         dispatcher
-            .upload_attachments(
-                upload_client,
-                &mut third,
-                &account,
-                TEST_DEVICE_ID,
-            )
+            .upload_attachments(upload_client, &mut third, &account, TEST_DEVICE_ID)
             .await;
         assert_eq!(registers.load(Ordering::Relaxed), 2, "new content uploads");
         server.abort();

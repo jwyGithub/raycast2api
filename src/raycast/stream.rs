@@ -304,13 +304,10 @@ fn decode_events(
                     // wrong reason (e.g. Stop instead of the held ToolCalls)
                     // and leave the Attempt to be recorded as cancelled.
                     for event in &events {
-                        match event {
-                            CanonicalEvent::Error { message, .. } => {
-                                if let Some(attempt) = &attempt {
-                                    attempt.finish("failed", Some(message));
-                                }
-                            }
-                            _ => {}
+                        if let CanonicalEvent::Error { message, .. } = event
+                            && let Some(attempt) = &attempt
+                        {
+                            attempt.finish("failed", Some(message));
                         }
                     }
                     events.retain(

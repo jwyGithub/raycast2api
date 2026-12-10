@@ -71,7 +71,8 @@ fn device_id_is_64_lowercase_hex() {
     let id = new_device_id();
     assert_eq!(id.len(), 64, "length must be 64 in {id}");
     assert!(
-        id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        id.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
         "must be lowercase hex in {id}"
     );
 }

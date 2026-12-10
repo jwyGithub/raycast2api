@@ -122,12 +122,7 @@ impl FileIdCache {
             }
             // LRU 裁剪(节流):超出上限时删掉最旧的。
             #[allow(clippy::manual_is_multiple_of)]
-            if self
-                .puts
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                % TRIM_EVERY
-                == 0
-            {
+            if self.puts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % TRIM_EVERY == 0 {
                 let trim = format!(
                     "DELETE FROM file_id_cache WHERE rowid IN (
                         SELECT rowid FROM file_id_cache ORDER BY used_at ASC
@@ -169,10 +164,16 @@ mod tests {
         let cache = cache();
         assert_eq!(cache.get("a@x.com", "thread", "hash1"), None);
         cache.put("a@x.com", "thread", "hash1", "file-1");
-        assert_eq!(cache.get("a@x.com", "thread", "hash1"), Some("file-1".into()));
+        assert_eq!(
+            cache.get("a@x.com", "thread", "hash1"),
+            Some("file-1".into())
+        );
         // 同键覆盖。
         cache.put("a@x.com", "thread", "hash1", "file-2");
-        assert_eq!(cache.get("a@x.com", "thread", "hash1"), Some("file-2".into()));
+        assert_eq!(
+            cache.get("a@x.com", "thread", "hash1"),
+            Some("file-2".into())
+        );
         // 账号 / 会话隔离:同 hash 换账号或换会话都查不到。
         assert_eq!(cache.get("b@x.com", "thread", "hash1"), None);
         assert_eq!(cache.get("a@x.com", "other", "hash1"), None);
@@ -227,10 +228,11 @@ mod tests {
             #[diesel(sql_type = diesel::sql_types::Text)]
             content_hash: String,
         }
-        let oldest: Vec<Hash> =
-            diesel::sql_query("SELECT content_hash FROM file_id_cache ORDER BY used_at ASC LIMIT 1")
-                .load(&mut *conn)
-                .unwrap();
+        let oldest: Vec<Hash> = diesel::sql_query(
+            "SELECT content_hash FROM file_id_cache ORDER BY used_at ASC LIMIT 1",
+        )
+        .load(&mut *conn)
+        .unwrap();
         assert_eq!(oldest[0].content_hash, "h6", "oldest rows must be trimmed");
         // 触发行存留(它是最新的)。
         let trigger: Vec<Hash> = diesel::sql_query(

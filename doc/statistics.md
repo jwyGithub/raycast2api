@@ -25,6 +25,7 @@
 | `account_email` | 本次发送实际选用的账号邮箱快照；后续删除账号不删除统计 |
 | `requested_model` | 客户端模型 ID（省略时为网关默认值），模型别名应用前的值 |
 | `upstream_provider`、`upstream_model` | 最终发送的请求体中的 provider 和模型，不代表上游内部降级后的实际执行模型 |
+| `upstream_locale`、`upstream_timezone` | 本次尝试的请求体携带的 locale 和时区。重放同一请求体时沿用原值，功能上线前的记录为 `null` |
 | `requested_effort` | 客户端原始 effort 字符串，例如 `max`；缺省为 `null` |
 | `requested_thinking_json` | 仅记录 Messages 请求显式传入的 thinking 类型与 budget_tokens，接口返回 JSON 对象；未传或使用其他协议时为 `null`。不记录模型返回的思考内容，推理强度另见 `requested_effort` 和 `upstream_effort` |
 | `upstream_effort` | 实际发送的 reasoning_effort，例如 `xhigh`；不发送时为 `null`。摘要会保留所属客户端原始配置，并单独记录摘要的上游配置 |

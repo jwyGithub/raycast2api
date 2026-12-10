@@ -164,6 +164,7 @@ pub fn build_chat_request(
         // Node 26 global, from the OS locale). Configurable so the gateway can
         // match the proxy egress region and avoid a locale/IP mismatch.
         locale: locale.to_string(),
+        timezone: timezone.to_string(),
         thread_id: derive_thread_id(&canonical.messages),
         tools,
         additional_system_instructions: with_user_preferences(
@@ -347,8 +348,7 @@ pub fn replay_plan(messages: &[Message], limit: usize) -> ReplayPlan {
     let batch = limit.div_ceil(2).max(1);
     let overflow = unique - limit;
     let dropped_ids = (overflow.div_ceil(batch) * batch).min(unique);
-    let degrade: std::collections::HashSet<&String> =
-        order[..dropped_ids].iter().collect();
+    let degrade: std::collections::HashSet<&String> = order[..dropped_ids].iter().collect();
     for (index, position, identity) in positions {
         if degrade.contains(&identity) {
             plan.dropped.push((index, position));
@@ -530,7 +530,7 @@ fn build_messages(messages: &[Message], replay: &ReplayPlan) -> Vec<RaycastMessa
     // is order-insensitive beyond line order, and oldest-last matches the
     // message order the model reads).
     let mut placeholders: Vec<Vec<String>> = vec![Vec::new(); messages.len()];
-    
+
     for (index, _position) in &replay.dropped {
         placeholders[*index].push(IMAGE_REPLAY_PLACEHOLDER.to_string());
     }
@@ -706,6 +706,7 @@ fn tool_choice_wire(choice: &ToolChoice) -> String {
 /// on every pass).
 pub fn apply_region(request: &mut RaycastChatRequest, region: &crate::geo::Region) {
     request.locale = region.locale.clone();
+    request.timezone = region.timezone.clone();
     request.additional_system_instructions = with_user_preferences(
         request.additional_system_instructions.as_deref(),
         &region.locale,
@@ -726,11 +727,7 @@ pub fn apply_region(request: &mut RaycastChatRequest, region: &crate::geo::Regio
 /// - Caller text without one → the block is prepended, mirroring the real
 ///   client where user-preferences is the FIRST block of the suffix.
 /// - No caller text → the block becomes the whole value.
-fn with_user_preferences(
-    system: Option<&str>,
-    locale: &str,
-    timezone: &str,
-) -> Option<String> {
+fn with_user_preferences(system: Option<&str>, locale: &str, timezone: &str) -> Option<String> {
     let block = format!(
         "{USER_PREFERENCES_OPEN}\n  The user has the following system preferences:\n  - Display language: {locale}\n  - Regional format: {locale}\n  - Timezone: {timezone}\n  - Current Date: {}\n  - Respond in the language of the user's message, or in the display language when the message does not settle it. Use the regional format only to format dates, times, numbers, units, and currencies in your answers.\n{USER_PREFERENCES_CLOSE}",
         crate::util::current_date()
@@ -996,7 +993,8 @@ mod image_tests {
         let with_url = "\n\n![generated image](<https://cdn.example.com/a b.png>)\n\n";
         assert_eq!(strip_generated_image_markdown(with_url), "");
         // 多段生图一次剥净。
-        let multiple = "![generated image](data:image/png;base64,A) and ![generated image](<https://x/y.png>)";
+        let multiple =
+            "![generated image](data:image/png;base64,A) and ![generated image](<https://x/y.png>)";
         assert_eq!(strip_generated_image_markdown(multiple), "and");
         // 普通 markdown 图片(调用方自己写的)不动。
         let ordinary = "![logo](https://example.com/logo.png) ![x](data:image/gif;base64,R0)";
@@ -1016,11 +1014,19 @@ mod image_tests {
                 Role::Assistant,
                 "done\n\n![generated image](data:image/png;base64,iVBOR)",
             ),
-            Message::text(Role::User, "optimize it ![generated image](data:image/png;base64,iVBOR)"),
+            Message::text(
+                Role::User,
+                "optimize it ![generated image](data:image/png;base64,iVBOR)",
+            ),
         ];
         let request = build_chat_request(&canonical, "openai", "test", &test_region(), false);
         assert_eq!(request.messages[1].content.text, "done");
-        assert!(request.messages[2].content.text.contains("![generated image]("));
+        assert!(
+            request.messages[2]
+                .content
+                .text
+                .contains("![generated image](")
+        );
     }
 
     /// thread_id 派生不受附件影响(附件不进 seed)——同一会话发图前后

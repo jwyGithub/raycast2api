@@ -33,7 +33,7 @@ impl RaycastClient {
                 .ok_or_else(|| GatewayError::Internal("upstream body is not replayable".into()))?;
             let attempt = if let Some((call, email)) = context {
                 if let Some(attempt) = reserved.take() {
-                    attempt.bind_account(email)?;
+                    attempt.bind_account(email, call.upstream_region.as_ref())?;
                     Some(attempt)
                 } else {
                     let attempt =
@@ -221,8 +221,12 @@ mod tests {
             crate::core::protocol::Protocol::Responses,
             "client",
         );
-        let call =
+        let mut call =
             crate::statistics::CallContext::new(&canonical, "openai", "upstream", "inference");
+        let reserved =
+            crate::statistics::Attempt::reserve(state.statistics.clone(), &call).unwrap();
+        let region = crate::geo::test_region();
+        call.upstream_region = Some(region.clone());
         let request = client
             .http
             .get(format!("http://{address}/"))
@@ -233,7 +237,7 @@ mod tests {
                 request,
                 crate::raycast::client::Transport::Got,
                 Some((&call, "a@example.com")),
-                None,
+                Some(reserved),
             )
             .await
             .unwrap();
@@ -276,6 +280,13 @@ mod tests {
             2
         );
         assert!(page.items.iter().all(|row| row.usage_json.is_none()));
+        for row in page.items {
+            assert_eq!(row.upstream_locale.as_deref(), Some(region.locale.as_str()));
+            assert_eq!(
+                row.upstream_timezone.as_deref(),
+                Some(region.timezone.as_str())
+            );
+        }
         server.abort();
     }
     #[tokio::test]

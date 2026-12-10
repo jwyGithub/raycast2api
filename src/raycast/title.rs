@@ -95,7 +95,7 @@ pub(crate) fn build_title_body(request: &RaycastChatRequest) -> Option<String> {
         provider: "openai",
         buffer_id: crate::util::new_uuid(),
     };
-    Some(serde_json::to_string(&body).ok()?)
+    serde_json::to_string(&body).ok()
 }
 
 #[cfg(test)]
@@ -131,13 +131,18 @@ mod tests {
     #[test]
     fn assistant_history_disqualifies_first_turn() {
         let mut request = base_request();
-        request.messages.push(super::super::wire::RaycastMessage::text(
-            "assistant",
-            "earlier reply",
-        ));
         request
             .messages
-            .push(super::super::wire::RaycastMessage::text("user", "follow-up"));
+            .push(super::super::wire::RaycastMessage::text(
+                "assistant",
+                "earlier reply",
+            ));
+        request
+            .messages
+            .push(super::super::wire::RaycastMessage::text(
+                "user",
+                "follow-up",
+            ));
         assert!(!is_first_turn(&request));
     }
 

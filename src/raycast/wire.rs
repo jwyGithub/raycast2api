@@ -155,6 +155,9 @@ pub struct RaycastChatRequest {
     pub temperature: Option<f64>,
     pub source: String,
     pub locale: String,
+    /// Also sent within additional_system_instructions for user preferences.
+    #[serde(skip)]
+    pub timezone: String,
     pub thread_id: String,
     /// Tool definitions; empty for plain chat. `Value` keeps the door open for
     /// forwarding local/remote tool schemas without a type change.

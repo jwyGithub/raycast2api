@@ -315,7 +315,13 @@ impl RaycastClient {
     /// gateway-visible effect, so any transport/HTTP error is swallowed after
     /// logging. Bypasses `send()`/statistics entirely: a title request is not
     /// an inference attempt and must not appear in usage stats.
-    pub(crate) async fn send_title_background(&self, email: &str, token: &str, device_id: &str, body: &str) {
+    pub(crate) async fn send_title_background(
+        &self,
+        email: &str,
+        token: &str,
+        device_id: &str,
+        body: &str,
+    ) {
         let timestamp = unix_secs().to_string();
         let signature = calculate_signature_v2(
             &timestamp,
@@ -353,8 +359,7 @@ impl RaycastClient {
                 return;
             }
         };
-        // Direct execute on the account-bound chat pool, bypassing send(): no
-        // statistics Attempt, no account rotation, no retry.
+        // Execute once on the account's primary chat channel.
         let channels = match self.request_channels(Transport::ChatFetch) {
             Ok(channels) => channels,
             Err(error) => {
@@ -365,41 +370,36 @@ impl RaycastClient {
                 return;
             }
         };
+        let Some((_, client)) = channels.into_iter().next() else {
+            return;
+        };
         let started = std::time::Instant::now();
-        for (_, client) in channels {
-            match tokio::time::timeout(self.settings.upstream_timeout(), client.execute(request))
-                .await
-            {
-                Ok(Ok(response)) => {
-                    let status = response.status().as_u16();
-                    // Drain (bounded) so the connection returns to the pool.
-                    let _ =
-                        tokio::time::timeout(std::time::Duration::from_secs(5), response.bytes())
-                            .await;
-                    crate::trace_info!(
-                        "title",
-                        "background title sent account={email} status={status} elapsed={}ms",
-                        started.elapsed().as_millis(),
-                    );
-                    return;
-                }
-                Ok(Err(error)) => {
-                    crate::trace_info!(
-                        "title",
-                        "background title request failed account={email}: {error}",
-                    );
-                    return;
-                }
-                Err(_) => {
-                    crate::trace_info!(
-                        "title",
-                        "background title request timed out account={email}",
-                    );
-                    return;
-                }
+        match tokio::time::timeout(self.settings.upstream_timeout(), client.execute(request)).await
+        {
+            Ok(Ok(response)) => {
+                let status = response.status().as_u16();
+                // Drain (bounded) so the connection returns to the pool.
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), response.bytes()).await;
+                crate::trace_info!(
+                    "title",
+                    "background title sent account={email} status={status} elapsed={}ms",
+                    started.elapsed().as_millis(),
+                );
+            }
+            Ok(Err(error)) => {
+                crate::trace_info!(
+                    "title",
+                    "background title request failed account={email}: {error}",
+                );
+            }
+            Err(_) => {
+                crate::trace_info!(
+                    "title",
+                    "background title request timed out account={email}",
+                );
             }
         }
-        let _ = email;
     }
 
     /// Fetch the account's model list and format the gateway model IDs.
@@ -498,7 +498,9 @@ impl RaycastClient {
         let files_url = self.files_url.as_deref().unwrap_or(RAYCAST_FILES_URL);
         #[cfg(not(test))]
         let files_url = RAYCAST_FILES_URL;
-        let request = self.http.post(files_url)
+        let request = self
+            .http
+            .post(files_url)
             .headers(headers)
             .body(body)
             .build()?;

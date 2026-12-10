@@ -79,6 +79,8 @@ diesel::table! {
         http_status -> Nullable<Integer>,
         error_message -> Nullable<Text>,
         usage_json -> Nullable<Text>,
+        upstream_locale -> Nullable<Text>,
+        upstream_timezone -> Nullable<Text>,
     }
 }
 

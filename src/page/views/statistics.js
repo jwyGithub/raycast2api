@@ -370,7 +370,9 @@ class StatisticsPanel extends LitElement {
                                               ['上游提供方', detail.upstream_provider],
                                               ['账号邮箱', detail.account_email],
                                               ['客户端推理配置', requestedReasoning || null],
-                                              ['上游推理强度', detail.upstream_effort]
+                                              ['上游推理强度', detail.upstream_effort],
+                                              ['上游地区（Locale）', detail.upstream_locale],
+                                              ['上游时区', detail.upstream_timezone]
                                           ]
                                       ],
                                       [

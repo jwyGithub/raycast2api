@@ -59,6 +59,8 @@ pub struct Statistic {
     pub requested_model: String,
     pub upstream_provider: String,
     pub upstream_model: String,
+    pub upstream_locale: Option<String>,
+    pub upstream_timezone: Option<String>,
     pub requested_effort: Option<String>,
     #[serde(serialize_with = "serialize_json")]
     pub requested_thinking_json: Option<String>,

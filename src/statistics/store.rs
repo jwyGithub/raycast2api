@@ -1,5 +1,10 @@
 //! Independent, append-per-attempt statistics; request-log retention never deletes these rows.
-use diesel::{connection::SimpleConnection, prelude::*};
+use diesel::{
+    connection::SimpleConnection,
+    dsl::sql,
+    prelude::*,
+    sql_types::{Bool, Text},
+};
 
 use super::{
     CallContext, Terminal,
@@ -7,6 +12,7 @@ use super::{
 };
 use crate::{
     core::page::Page,
+    geo::Region,
     key::{Accounting, ApiKeyStore},
     storage::{db::Db, schema::statistics as s},
     util::unix_secs,
@@ -25,7 +31,8 @@ CREATE TABLE IF NOT EXISTS statistics (
     requested_effort TEXT, requested_thinking_json TEXT, upstream_effort TEXT,
     call_type TEXT NOT NULL CHECK(call_type IN ('inference', 'compact')),
     status TEXT NOT NULL CHECK(status IN ('in_progress', 'completed', 'failed', 'cancelled', 'interrupted')),
-    http_status INTEGER, error_message TEXT, usage_json TEXT
+    http_status INTEGER, error_message TEXT, usage_json TEXT,
+    upstream_locale TEXT, upstream_timezone TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_statistics_requested_at ON statistics(requested_at, id);
 CREATE INDEX IF NOT EXISTS idx_statistics_request_id ON statistics(request_id);
@@ -41,8 +48,28 @@ pub struct StatisticsStore {
 
 impl StatisticsStore {
     pub fn new(db: Db) -> Self {
-        crate::storage::db::blocking(|| db.lock().batch_execute(SCHEMA))
-            .expect("failed to initialize statistics schema");
+        crate::storage::db::blocking(|| {
+            db.lock().immediate_transaction(|conn| {
+                conn.batch_execute(SCHEMA)?;
+                for column in ["upstream_locale", "upstream_timezone"] {
+                    let exists = diesel::select(
+                        sql::<Bool>(
+                            "EXISTS (SELECT 1 FROM pragma_table_info('statistics') WHERE name = ",
+                        )
+                        .bind::<Text, _>(column)
+                        .sql(")"),
+                    )
+                    .get_result::<bool>(conn)?;
+                    if !exists {
+                        conn.batch_execute(&format!(
+                            "ALTER TABLE statistics ADD COLUMN {column} TEXT"
+                        ))?;
+                    }
+                }
+                Ok::<_, diesel::result::Error>(())
+            })
+        })
+        .expect("failed to initialize statistics schema");
         Self { db }
     }
 
@@ -53,6 +80,7 @@ impl StatisticsStore {
         email: Option<&str>,
     ) -> Result<(), String> {
         crate::storage::db::blocking(|| {
+            let region = call.upstream_region.as_ref();
             diesel::insert_into(s::table)
                 .values((
                     s::id.eq(id),
@@ -69,6 +97,8 @@ impl StatisticsStore {
                     s::requested_effort.eq(&call.requested_effort),
                     s::requested_thinking_json.eq(&call.requested_thinking_json),
                     s::upstream_effort.eq(&call.upstream_effort),
+                    s::upstream_locale.eq(region.map(|region| region.locale.as_str())),
+                    s::upstream_timezone.eq(region.map(|region| region.timezone.as_str())),
                     s::call_type.eq(call.call_type),
                     s::status.eq("in_progress"),
                 ))
@@ -115,13 +145,20 @@ impl StatisticsStore {
         })
     }
 
-    pub(super) fn bind_account(&self, id: &str, email: &str) -> QueryResult<()> {
+    pub(super) fn bind_account(
+        &self,
+        id: &str,
+        email: &str,
+        region: Option<&Region>,
+    ) -> QueryResult<()> {
         crate::storage::db::blocking(|| {
             let updated =
                 diesel::update(s::table.find(id).filter(s::started_at.eq(RESERVED_START)))
                     .set((
                         s::account_email.eq(email),
                         s::started_at.eq(unix_secs() as i64),
+                        s::upstream_locale.eq(region.map(|region| region.locale.as_str())),
+                        s::upstream_timezone.eq(region.map(|region| region.timezone.as_str())),
                     ))
                     .execute(&mut *self.db.lock())?;
             if updated == 0 {

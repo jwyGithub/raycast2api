@@ -38,6 +38,7 @@ pub(crate) struct CallContext {
     pub upstream_provider: String,
     pub upstream_model: String,
     pub upstream_effort: Option<String>,
+    pub upstream_region: Option<crate::geo::Region>,
     pub call_type: &'static str,
     pub accounting: Option<Accounting>,
 }
@@ -68,6 +69,7 @@ impl CallContext {
             upstream_effort: request
                 .reasoning_effort
                 .map(|effort| effort.as_str().into()),
+            upstream_region: None,
             call_type,
             accounting: None,
         }
@@ -144,10 +146,14 @@ impl Attempt {
         })))
     }
 
-    pub fn bind_account(&self, email: &str) -> Result<(), crate::error::GatewayError> {
+    pub fn bind_account(
+        &self,
+        email: &str,
+        region: Option<&crate::geo::Region>,
+    ) -> Result<(), crate::error::GatewayError> {
         self.0
             .store
-            .bind_account(&self.0.id, email)
+            .bind_account(&self.0.id, email, region)
             .map_err(|error| {
                 crate::trace_error!(
                     "statistics",

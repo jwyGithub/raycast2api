@@ -123,6 +123,41 @@ fn idempotent_completion_retains_costs_and_is_independent_of_log_cleanup() {
 }
 
 #[test]
+fn geo_migration_preserves_existing_statistics() {
+    use diesel::connection::SimpleConnection;
+
+    let db = Db::open(":memory:").unwrap();
+    let store = StatisticsStore::new(db.clone());
+    store
+        .start(
+            "legacy",
+            &call("request", "inference"),
+            Some("a@example.com"),
+        )
+        .unwrap();
+    db.lock()
+        .batch_execute(
+            "ALTER TABLE statistics DROP COLUMN upstream_locale;
+             ALTER TABLE statistics DROP COLUMN upstream_timezone;",
+        )
+        .unwrap();
+
+    let migrated = StatisticsStore::new(db.clone());
+    let row = migrated.detail("legacy").unwrap().unwrap();
+    assert_eq!(row.request_id, "request");
+    assert_eq!(row.account_email, "a@example.com");
+    assert!(row.upstream_locale.is_none());
+    assert!(row.upstream_timezone.is_none());
+    assert_eq!(
+        StatisticsStore::new(db)
+            .list(&ListParams::default())
+            .unwrap()
+            .total,
+        1
+    );
+}
+
+#[test]
 fn original_effort_and_thinking_survive_protocol_normalization() {
     let request = MessagesInbound::parse(
         serde_json::from_value(json!({
@@ -460,6 +495,25 @@ async fn three_protocols_capture_metadata_for_streaming_and_non_streaming_reques
             .await;
             assert_eq!(status, StatusCode::OK);
             let detail = &detail["data"];
+            let upstream_body: Value =
+                serde_json::from_str(detail["upstream_json"].as_str().unwrap()).unwrap();
+            let (status, statistic) =
+                query(&app, "/v1/statistics/detail", json!({"id":row.id}), true).await;
+            assert_eq!(status, StatusCode::OK);
+            let statistic = &statistic["data"];
+            assert_eq!(
+                statistic["upstream_locale"].as_str().unwrap(),
+                upstream_body["locale"].as_str().unwrap()
+            );
+            let timezone = statistic["upstream_timezone"].as_str().unwrap();
+            assert!(
+                upstream_body["additional_system_instructions"]
+                    .as_str()
+                    .unwrap()
+                    .lines()
+                    .any(|line| line.strip_prefix("  - Timezone: ") == Some(timezone))
+            );
+            assert!(upstream_body.get("timezone").is_none());
             let inbound = detail["inbound_headers"].as_str().unwrap();
             assert!(inbound.lines().any(|line| line == "x-api-key: test-key"));
             assert!(inbound.contains("x-test-repeat: first\nx-test-repeat: second"));
