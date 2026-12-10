@@ -208,7 +208,7 @@ async fn costs_settle_before_terminal_delta_and_survive_response_peeking() {
     );
     let events = state
         .dispatcher
-        .events(response, upstream, state.log.clone(), context);
+        .events(response, upstream, state.log.clone(), context, None);
     let mut events = Box::pin(events);
     assert_eq!(
         events.next().await,
@@ -250,6 +250,7 @@ async fn cancellation_records_unknown_usage_before_and_during_stream_polling() {
             upstream,
             state.log.clone(),
             context,
+            None,
         ));
         if poll {
             assert!(matches!(
@@ -293,6 +294,7 @@ async fn successful_finish_without_usage_remains_null_and_partial_usage_survives
             upstream,
             state.log.clone(),
             context,
+            None,
         ));
         assert!(events.next().await.is_some());
         drop(events);

@@ -192,11 +192,27 @@ impl AccountDispatcher {
     /// 账号故障切换:401 续期后重试,续期失败摘号换下一个;200 但流内首
     /// payload 是账号类错误时按 [`classify`] 冷却/摘号再换号重试。池内全部
     /// 不可用时把最后一个真实错误透传给客户端。
+    /// 直连/账号默认路由的转发入口(生产路径走 [`Self::send_chat_on_proxy`];
+    /// 保留本包装供测试与语义可读性)。
+    #[allow(dead_code)]
     pub(crate) async fn send_chat(
         &self,
         request: &RaycastChatRequest,
         call: &CallContext,
+        reserved: Option<Attempt>,
+    ) -> Result<reqwest::Response, GatewayError> {
+        self.send_chat_on_proxy(request, call, reserved, None).await
+    }
+
+    /// [`Self::send_chat`] 的代理过滤变体:`Some(proxy)` 只在绑定该代理的
+    /// 账号里轮询(生图管理指定代理时使用 —— chat 与图片下载都走该账号的
+    /// 代理通道);`None` 与原函数完全一致。
+    pub(crate) async fn send_chat_on_proxy(
+        &self,
+        request: &RaycastChatRequest,
+        call: &CallContext,
         mut reserved: Option<Attempt>,
+        proxy: Option<&str>,
     ) -> Result<reqwest::Response, GatewayError> {
         let attempts = self.accounts.count_available().max(1);
         let mut last_error: Option<GatewayError> = None;
@@ -205,6 +221,7 @@ impl AccountDispatcher {
         // 账号 —— fileId 缓存按 (账号, thread, 内容) 隔离,换号必然 miss 重传
         // (fileId 每轮变化,与真客户端"同会话同图恒同 id"可区分)。粘性账号
         // 不可用(摘除/冷却/换号)则照常轮询,丢缓存换可用性,预期行为。
+        // 代理过滤模式下同样要求粘性账号绑定该代理。
         let sticky_account = (!request.pending_uploads.is_empty())
             .then(|| {
                 self.file_cache
@@ -212,12 +229,14 @@ impl AccountDispatcher {
                     .and_then(|cache| cache.last_upload_account(&request.thread_id))
             })
             .flatten()
-            .and_then(|email| self.accounts.preferred_available(&email));
+            .and_then(|email| {
+                self.accounts.preferred_available_on_proxy(&email, proxy)
+            });
 
         for round in 0..attempts {
             let mut account = match (round, &sticky_account) {
                 (0, Some(sticky)) => sticky.clone(),
-                _ => match self.accounts.next_available() {
+                _ => match self.accounts.next_available_filtered(proxy) {
                     Ok(account) => account,
                     Err(error) => {
                         // 池空且从未拿到上游错误:用冷却 ETA 充实 503,让客户端
@@ -674,12 +693,14 @@ impl AccountDispatcher {
 
     /// 把上游响应转成 canonical 事件流;流在输出前被截断时经本调度器重发一次。
     /// 响应携带已选账号的图片下载客户端，重试换号后随新响应更新。
+    /// `proxy` 透传给重发路径,保证重试也走同一代理过滤。
     pub(crate) fn events(
         &self,
         response: reqwest::Response,
         request: RaycastChatRequest,
         log: Arc<RequestLogStore>,
         call: CallContext,
+        proxy: Option<String>,
     ) -> impl Stream<Item = CanonicalEvent> + Send + 'static {
         let id = debug::current_request_id();
         let timeout = self.client.settings.upstream_timeout();
@@ -687,7 +708,10 @@ impl AccountDispatcher {
         canonical_events_with_retry(response, log, timeout, move || {
             Box::pin(async move {
                 debug::REQUEST_ID
-                    .scope(id, dispatcher.send_chat(&request, &call, None))
+                    .scope(
+                        id,
+                        dispatcher.send_chat_on_proxy(&request, &call, None, proxy.as_deref()),
+                    )
                     .await
             })
         })
@@ -962,7 +986,7 @@ mod tests {
             if failure == "policy" {
                 assert!(result.is_err());
             } else {
-                let stream = dispatcher.events(result.unwrap(), upstream, state.log.clone(), call);
+                let stream = dispatcher.events(result.unwrap(), upstream, state.log.clone(), call, None);
                 let _: Vec<_> = stream.collect().await;
             }
             let rows = state.statistics.list(&Default::default()).unwrap().items;
