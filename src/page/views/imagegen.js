@@ -86,7 +86,7 @@ class ImageGenPanel extends LitElement {
         }
         this.generating = true;
         try {
-            const result = await this.request('run', {
+            const result = await this.request('generations', {
                 endpoint: this.endpoint,
                 prompt: this.prompt.trim(),
                 ...(this.model ? { model: this.model } : {}),

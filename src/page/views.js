@@ -295,7 +295,7 @@ class AccountConsole extends LitElement {
             <imagegen-panel
                 class="min-h-0 flex-1 overflow-hidden ${this.panel === 'imagegen' ? 'block' : 'hidden'}"
                 ?inert=${this.panel !== 'imagegen'}
-                .request=${(path, body) => this.request(path, body, 'imagegen')}
+                .request=${(path, body) => this.request(path, body, 'images')}
             ></imagegen-panel>
         </main>`;
     }

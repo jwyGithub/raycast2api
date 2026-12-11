@@ -385,6 +385,8 @@ async fn management_requires_auth_without_credentials() {
     let app = app(Some("password"), None);
     for path in [
         "/v1/accounts/list",
+        "/v1/images/endpoints",
+        "/v1/images/generations",
         "/v1/logs/list",
         "/v1/statistics/list",
         "/v1/session",

@@ -37,7 +37,7 @@ pub async fn request_logging(
     // handler 里的 update_upstream / update_response / vision 记录都以
     // current_request_id() 为键,没有 scope 时全部落在 "-" 上,日志面板
     // 与 Vision 管理都查不到这次生图。
-    if path == "/v1/imagegen/run" {
+    if path == "/v1/images/generations" {
         let context = request_context(&request);
         return REQUEST_CONTEXT
             .scope(context, capture(state, request, next))

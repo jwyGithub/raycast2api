@@ -53,6 +53,6 @@ pub(crate) fn routes() -> Router<SharedState> {
         .route("/vision/list", post(vision::list))
         .route("/vision/detail", post(vision::detail))
         .route("/vision/delete", post(vision::delete))
-        .route("/imagegen/endpoints", post(imagegen::endpoints))
-        .route("/imagegen/run", post(imagegen::run))
+        .route("/images/endpoints", post(imagegen::endpoints))
+        .route("/images/generations", post(imagegen::run))
 }

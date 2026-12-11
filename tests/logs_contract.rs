@@ -177,7 +177,7 @@ async fn imagegen_logs_inbound_effort_before_and_after_upstream() {
     let (status, _) = request(
         &app,
         Method::POST,
-        "/v1/imagegen/run",
+        "/v1/images/generations",
         Some(json!({"endpoint": "gpt_image", "prompt": "", "effort": "medium"})),
         Some("test-key"),
     )

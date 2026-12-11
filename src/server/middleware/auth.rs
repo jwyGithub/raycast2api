@@ -38,7 +38,7 @@ pub async fn auth(
         "/v1/statistics/",
         "/v1/api-keys/",
         "/v1/vision/",
-        "/v1/imagegen/",
+        "/v1/images/",
     ]
     .iter()
     .any(|prefix| path.starts_with(prefix));

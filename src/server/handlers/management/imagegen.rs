@@ -55,7 +55,7 @@ fn reasoning_effort_declaration(
     (default, options)
 }
 
-/// `POST /v1/imagegen/endpoints` — 可选端点 + 有生图能力的模型 + 可用账号。
+/// `POST /v1/images/endpoints` — 可选端点 + 有生图能力的模型 + 可用账号。
 pub async fn endpoints(
     State(state): State<SharedState>,
 ) -> Result<Json<ImageEndpoints>, GatewayError> {
@@ -113,7 +113,7 @@ pub struct ImageEndpoints {
     pub accounts: Vec<AccountOption>,
 }
 
-/// `POST /v1/imagegen/run` 请求体。
+/// `POST /v1/images/generations` 请求体。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunParams {
@@ -131,7 +131,7 @@ pub struct RunParams {
     pub effort: Option<String>,
 }
 
-/// `POST /v1/imagegen/run` — 发起一次生图,返回图片 data URL 与花费。
+/// `POST /v1/images/generations` — 发起一次生图,返回图片 data URL 与花费。
 pub async fn run(
     State(state): State<SharedState>,
     Json(params): Json<RunParams>,

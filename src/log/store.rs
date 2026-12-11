@@ -25,7 +25,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS request_logs (
 
 /// 生图请求使用顶层 `effort`，其余推理接口使用各自的请求字段。
 fn request_effort<'a>(path: &str, body: &'a serde_json::Value) -> Option<&'a str> {
-    if path == "/v1/imagegen/run" {
+    if path == "/v1/images/generations" {
         return body.get("effort").and_then(|e| e.as_str());
     }
     body.get("reasoning_effort")
