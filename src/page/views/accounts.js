@@ -57,9 +57,7 @@ class AccountCard extends LitElement {
                     </div>
                     <div class="flex shrink-0 items-center gap-1.5">
                         ${a.trial_days_left != null
-                            ? html`<span
-                                  class="whitespace-nowrap text-xs text-muted"
-                                  aria-label=${'试用剩余 ' + a.trial_days_left + ' 天'}
+                            ? html`<span class="whitespace-nowrap text-xs text-muted" aria-label=${'试用剩余 ' + a.trial_days_left + ' 天'}
                                   >${a.trial_days_left} 天</span
                               >`
                             : ''}
@@ -99,16 +97,29 @@ class AccountCard extends LitElement {
                         <div class="min-w-0">
                             <dt>代理配置</dt>
                             <dd class="flex flex-1 items-center gap-1.5 font-mono">
-                                <ui-tooltip class="min-w-0" .content=${a.proxy_config || (a.proxy === 'direct' ? 'direct' : '—')}></ui-tooltip>
-                                ${a.proxy && a.proxy !== 'direct' && a.proxy_fallback_direct ? html`<span
-                                    class="inline-flex shrink-0 text-amber-600" title="代理失败时回退直连">
-                                    <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                        stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
-                                        role="img" aria-label="代理失败时回退直连" focusable="false">
-                                        <path d="m9 10-5 5 5 5"></path>
-                                        <path d="M20 4v7a4 4 0 0 1-4 4H4"></path>
-                                    </svg>
-                                </span>` : ''}
+                                <ui-tooltip
+                                    class="min-w-0"
+                                    .content=${a.proxy_config || (a.proxy === 'direct' ? 'direct' : '—')}
+                                ></ui-tooltip>
+                                ${a.proxy && a.proxy !== 'direct' && a.proxy_fallback_direct
+                                    ? html`<span class="inline-flex shrink-0 text-amber-600" title="代理失败时回退直连">
+                                          <svg
+                                              class="size-3.5"
+                                              viewBox="0 0 24 24"
+                                              fill="none"
+                                              stroke="currentColor"
+                                              stroke-width="1.8"
+                                              stroke-linecap="round"
+                                              stroke-linejoin="round"
+                                              role="img"
+                                              aria-label="代理失败时回退直连"
+                                              focusable="false"
+                                          >
+                                              <path d="m9 10-5 5 5 5"></path>
+                                              <path d="M20 4v7a4 4 0 0 1-4 4H4"></path>
+                                          </svg>
+                                      </span>`
+                                    : ''}
                             </dd>
                         </div>
                     </dl>
@@ -119,31 +130,27 @@ class AccountCard extends LitElement {
                 >
                     <ui-tooltip
                         .content=${error ||
-                        (cooling
-                            ? '预计恢复：' + this.date(a.cooldown_until) + '（' + this.cooldownLeft(a.cooldown_until) + '后）'
-                            : '无')}
+                        (cooling ? '预计恢复：' + this.date(a.cooldown_until) + '（' + this.cooldownLeft(a.cooldown_until) + '后）' : '无')}
                     ></ui-tooltip>
                 </div>
             </div>
             <div
                 class="px-3 pb-2 [&_button]:min-h-7 [&_button]:px-2 [&_button]:py-[3px] [&_button]:text-xs [&>ui-button:last-child]:ml-auto [&>ui-button:last-child>button]:border-transparent [&>ui-button:last-child>button]:bg-transparent [&>ui-button:last-child>button:hover]:bg-red-50 flex items-center gap-2"
             >
-                <ui-button
-                    class="inline-flex"
-                    label="刷新额度"
-                    .disabled=${this.busy}
-                    @button-click=${() => action('refresh')}
-                ></ui-button
+                <ui-button class="inline-flex" label="刷新额度" .disabled=${this.busy} @button-click=${() => action('refresh')}></ui-button
                 ><ui-button
                     class="inline-flex"
                     label="恢复"
                     .disabled=${this.busy || (!cooling && a.available)}
                     @button-click=${() => action('restore')}
                 ></ui-button>
-                <ui-button class="inline-flex" label=${a.use_status === 'enable' ? '禁用' : '启用'}
-                    .disabled=${this.busy} @button-click=${() => action('toggle')}></ui-button>
-                <ui-button class="inline-flex" label="代理" .disabled=${this.busy}
-                    @button-click=${() => action('proxy')}></ui-button>
+                <ui-button
+                    class="inline-flex"
+                    label=${a.use_status === 'enable' ? '禁用' : '启用'}
+                    .disabled=${this.busy}
+                    @button-click=${() => action('toggle')}
+                ></ui-button>
+                <ui-button class="inline-flex" label="代理" .disabled=${this.busy} @button-click=${() => action('proxy')}></ui-button>
                 <ui-button
                     class="inline-flex"
                     label="删除"
@@ -180,8 +187,13 @@ class AccountsPanel extends LitElement {
         dialog: { state: true },
         source: { state: true },
         importing: { state: true },
-        proxyDialog: { state: true }, proxyEmail: { state: true }, proxyMode: { state: true },
-        proxyId: { state: true }, proxyFallbackDirect: { state: true }, proxyOptions: { state: true }, proxyLoading: { state: true }
+        proxyDialog: { state: true },
+        proxyEmail: { state: true },
+        proxyMode: { state: true },
+        proxyId: { state: true },
+        proxyFallbackDirect: { state: true },
+        proxyOptions: { state: true },
+        proxyLoading: { state: true }
     };
     constructor() {
         super();
@@ -198,7 +210,14 @@ class AccountsPanel extends LitElement {
             error: '',
             dialog: false,
             source: '',
-            importing: false, proxyDialog: false, proxyEmail: '', proxyMode: 'direct', proxyId: '', proxyFallbackDirect: false, proxyOptions: [], proxyLoading: false
+            importing: false,
+            proxyDialog: false,
+            proxyEmail: '',
+            proxyMode: 'direct',
+            proxyId: '',
+            proxyFallbackDirect: false,
+            proxyOptions: [],
+            proxyLoading: false
         });
     }
     createRenderRoot() {
@@ -268,10 +287,7 @@ class AccountsPanel extends LitElement {
         }
         this.importing = true;
         try {
-            const data = await this.request(
-                'create',
-                records.length === 1 && !this.source.trim().startsWith('[') ? records[0] : records
-            );
+            const data = await this.request('create', records.length === 1 && !this.source.trim().startsWith('[') ? records[0] : records);
             const results = data.results || [data.result];
             message(
                 '导入完成：新增 ' +
@@ -308,7 +324,7 @@ class AccountsPanel extends LitElement {
     async openProxy(email) {
         const account = this.accounts.find(item => item.email === email);
         if (!account) return;
-        const epoch = this.proxyEpoch = {};
+        const epoch = (this.proxyEpoch = {});
         this.proxyEmail = email;
         this.proxyMode = account.proxy === 'direct' ? 'direct' : 'proxy';
         this.proxyId = account.proxy === 'direct' ? '' : account.proxy;
@@ -320,13 +336,17 @@ class AccountsPanel extends LitElement {
             const proxies = await this.request('list', {}, 'proxies');
             if (!this.isConnected || this.proxyEpoch !== epoch) return;
             this.proxyOptions = proxies.map(proxy => [proxy.id, proxy.type + '://' + proxy.host + ':' + proxy.port]);
-        } catch (error) { if (this.proxyEpoch === epoch) message(error.message || '加载代理失败'); }
-        finally { if (this.proxyEpoch === epoch) this.proxyLoading = false; }
+        } catch (error) {
+            if (this.proxyEpoch === epoch) message(error.message || '加载代理失败');
+        } finally {
+            if (this.proxyEpoch === epoch) this.proxyLoading = false;
+        }
     }
     async saveProxy() {
         if (this.workingEmail || this.proxyLoading) return;
         if (this.proxyMode === 'proxy' && !this.proxyOptions.some(([id]) => id === this.proxyId)) {
-            message('请选择代理'); return;
+            message('请选择代理');
+            return;
         }
         const email = this.proxyEmail;
         const epoch = this.proxyEpoch;
@@ -341,27 +361,40 @@ class AccountsPanel extends LitElement {
             this.closeProxy();
             message('账号代理已保存', 'success');
             await this.load();
-        } catch (error) { if (this.proxyEpoch === epoch) message(error.message || '保存失败'); }
-        finally { this.workingEmail = ''; }
+        } catch (error) {
+            if (this.proxyEpoch === epoch) message(error.message || '保存失败');
+        } finally {
+            this.workingEmail = '';
+        }
     }
     async accountAction(e) {
         const { action, email } = e.detail;
         if (this.workingEmail) return;
-        if (action === 'proxy') { await this.openProxy(email); return; }
+        if (action === 'proxy') {
+            await this.openProxy(email);
+            return;
+        }
         if (action === 'delete' && !confirm('确定删除账号 ' + email + ' 吗？')) return;
         this.workingEmail = email;
         try {
             const useStatus = this.accounts.find(item => item.email === email)?.use_status === 'enable' ? 'disable' : 'enable';
-            const account = await this.request(action === 'toggle' ? 'settings' : action, action === 'toggle' ? { email, use_status: useStatus } : { email });
+            const account = await this.request(
+                action === 'toggle' ? 'settings' : action,
+                action === 'toggle' ? { email, use_status: useStatus } : { email }
+            );
             const failed = action === 'restore' && !account.available;
             message(
-                action === 'toggle' ? (account.use_status === 'enable' ? '账号已启用' : '账号已禁用') : action === 'delete'
-                    ? '账号已删除'
-                    : action === 'restore'
-                      ? failed
-                          ? account.unavailable_reason || '账号校验失败，仍不可用'
-                          : '账号已恢复并完成校验'
-                      : '账号额度已刷新',
+                action === 'toggle'
+                    ? account.use_status === 'enable'
+                        ? '账号已启用'
+                        : '账号已禁用'
+                    : action === 'delete'
+                      ? '账号已删除'
+                      : action === 'restore'
+                        ? failed
+                            ? account.unavailable_reason || '账号校验失败，仍不可用'
+                            : '账号已恢复并完成校验'
+                        : '账号额度已刷新',
                 failed ? 'error' : 'success'
             );
             await this.load();
@@ -374,184 +407,217 @@ class AccountsPanel extends LitElement {
     }
     render() {
         return html`<section class="min-h-0 flex-1 flex flex-col pt-4" aria-label="账号列表">
-            <div class="mx-auto min-h-0 flex-1 flex flex-col w-full">
-                <div
-                    class="mb-4 shrink-0 px-4 max-[700px]:px-5 flex items-center justify-between gap-3 max-[700px]:flex-wrap"
-                >
-                    <div class="flex items-center gap-3">
-                        <span class="shrink-0 whitespace-nowrap text-xs text-muted">状态</span>
-                        <ui-select
-                            class="block"
-                            label="筛选账号状态"
-                            .options=${filters}
-                            .value=${this.status}
-                            @select-change=${this.chooseStatus}
-                        ></ui-select>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <ui-button
-                            class="inline-flex"
-                            label=${this.loading ? '刷新中…' : '刷新列表'}
-                            .disabled=${this.loading}
-                            @button-click=${() => this.load()}
-                        ></ui-button>
-                        <ui-button
-                            class="inline-flex"
-                            label="＋ 导入账号"
-                            variant="primary"
-                            @button-click=${() => {
-                                this.dialog = true;
-                            }}
-                        ></ui-button>
-                    </div>
-                </div>
-                <div
-                    class="[scrollbar-width:thin] [scrollbar-color:#d9dce5_transparent] [&::-webkit-scrollbar]:w-[7px] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#d9dce5] min-h-0 flex-1 overflow-y-auto px-4 max-[700px]:px-5"
-                    @scroll=${() => this.querySelectorAll('ui-tooltip').forEach(tooltip => tooltip.hide())}
-                >
-                    ${this.loading && !this.accounts.length
-                        ? html`<div
-                              class="grid grid-cols-4 items-stretch gap-3 max-[1200px]:grid-cols-3 max-[900px]:grid-cols-2 max-[700px]:grid-cols-1"
-                          >
-                              ${[1, 2, 3].map(
-                                  () =>
-                                      html`<div
-                                          class="h-52 animate-pulse rounded-xl border border-line bg-white"
-                                      ></div>`
-                              )}
-                          </div>`
-                        : this.accounts.length
-                          ? html`
-                                <div
-                                    class="grid grid-cols-4 items-stretch gap-3 max-[1200px]:grid-cols-3 max-[900px]:grid-cols-2 max-[700px]:grid-cols-1"
-                                    @account-action=${this.accountAction}
-                                >
-                                    ${this.accounts.map(
-                                        account =>
-                                            html`<account-card
-                                                class="block min-w-0"
-                                                .account=${account}
-                                                .busy=${this.workingEmail === account.email}
-                                            ></account-card>`
-                                    )}
-                                </div>
-                            `
-                          : html`<div
-                                class="min-h-[200px] border-0 bg-transparent flex flex-col items-center justify-center px-6 text-center"
-                            >
-                                <div
-                                    class="size-14 rounded-xl border border-line bg-white text-[#7b8491] grid place-items-center text-xl"
-                                >
-                                    ＋
-                                </div>
-                                <h3 class="mt-4 text-sm font-semibold text-ink">
-                                    ${this.status === 'all' ? '添加你的第一个账号' : '没有符合条件的账号'}
-                                </h3>
-                                <p class="mt-2 text-[13px] text-muted">导入账号 JSON，开始管理账号状态与额度。</p>
-                                ${this.status === 'all'
-                                    ? html`<button
-                                          class="mt-4 rounded-lg bg-brand px-4 py-2 text-xs font-medium text-white"
-                                          @click=${() => (this.dialog = true)}
-                                      >
-                                          导入账号
-                                      </button>`
-                                    : ''}
-                            </div>`}
-                </div>
-                <footer class="shrink-0 px-4 max-[700px]:px-5">
-                    <div
-                        class="flex items-center justify-between gap-4 py-4 max-[700px]:flex-wrap max-[700px]:[&>div]:ml-auto"
-                    >
-                        <p class="truncate text-xs text-muted">
-                            共 ${this.total} 个账号<span class="mx-2 text-slate-300">·</span>${this.total
-                                ? '第 ' + this.page + ' / ' + this.pages + ' 页'
-                                : '暂无账号'}
-                        </p>
-                        <div class="flex shrink-0 items-center gap-2">
+                <div class="mx-auto min-h-0 flex-1 flex flex-col w-full">
+                    <div class="mb-4 shrink-0 px-4 max-[700px]:px-5 flex items-center justify-between gap-3 max-[700px]:flex-wrap">
+                        <div class="flex items-center gap-3">
+                            <span class="shrink-0 whitespace-nowrap text-xs text-muted">状态</span>
                             <ui-select
                                 class="block"
-                                label="账号每页条数"
-                                .options=${[12, 24, 48, 96].map(size => [String(size), '每页 ' + size + ' 条'])}
-                                .value=${String(this.pageSize)}
-                                .disabled=${this.loading}
-                                @select-change=${e => {
-                                    this.pageSize = Number(e.detail.value);
-                                    this.page = 1;
-                                    this.load();
-                                }}
+                                label="筛选账号状态"
+                                .options=${filters}
+                                .value=${this.status}
+                                @select-change=${this.chooseStatus}
                             ></ui-select>
+                        </div>
+                        <div class="flex items-center gap-2">
                             <ui-button
                                 class="inline-flex"
-                                label="上一页"
-                                .disabled=${this.page <= 1 || this.loading}
-                                @button-click=${() => {
-                                    this.page--;
-                                    this.load();
-                                }}
-                            ></ui-button
-                            ><span class="min-w-16 text-center text-xs font-medium"
-                                >${this.page} / ${this.pages || 1}</span
-                            ><ui-button
+                                label=${this.loading ? '刷新中…' : '刷新列表'}
+                                .disabled=${this.loading}
+                                @button-click=${() => this.load()}
+                            ></ui-button>
+                            <ui-button
                                 class="inline-flex"
-                                label="下一页"
-                                .disabled=${this.page >= this.pages || this.loading}
+                                label="＋ 导入账号"
+                                variant="primary"
                                 @button-click=${() => {
-                                    this.page++;
-                                    this.load();
+                                    this.dialog = true;
                                 }}
                             ></ui-button>
                         </div>
                     </div>
-                </footer>
-            </div>
-        </section>
-        <ui-dialog .open=${this.proxyDialog} heading="设置代理"
-            .dismissible=${!this.workingEmail} .closeOnBackdrop=${!this.workingEmail} @dialog-close=${() => this.closeProxy()}
-            .content=${this.proxyDialog ? html`<div class="grid gap-4">
-                <p class="text-xs text-muted">${this.proxyEmail}</p>
-                <ui-select label="连接方式" .value=${this.proxyMode} .disabled=${!!this.workingEmail}
-                    .options=${[['direct', '直连'], ['proxy', '代理']]}
-                    @select-change=${e => this.proxyMode = e.detail.value}></ui-select>
-                ${this.proxyMode === 'proxy' ? html`<ui-select label="选择代理" .value=${this.proxyId}
-                    .options=${this.proxyOptions} .disabled=${this.proxyLoading || !!this.workingEmail}
-                    @select-change=${e => this.proxyId = e.detail.value}></ui-select>
-                    <label class="flex items-center gap-2 text-xs">
-                        <input type="checkbox" class="size-4 accent-brand"
-                            .checked=${this.proxyFallbackDirect} ?disabled=${!!this.workingEmail}
-                            @change=${e => this.proxyFallbackDirect = e.target.checked}>
-                        代理失败回退直连
-                    </label>
-                    ${!this.proxyOptions.length ? html`<p class="text-xs text-muted">${this.proxyLoading ? '加载中…' : '暂无代理，请先在代理管理中新增'}</p>` : ''}` : ''}
-            </div>` : ''}
-            .footer=${html`<ui-button label="取消" .disabled=${!!this.workingEmail} @button-click=${() => this.closeProxy()}></ui-button>
-                <ui-button label="保存" variant="primary" .disabled=${this.proxyLoading || !!this.workingEmail}
-                    @button-click=${() => this.saveProxy()}></ui-button>`}
-        ></ui-dialog>
-        <ui-dialog
-            .open=${this.dialog}
-            heading="导入账号"
-            size="xl"
-            .closeOnBackdrop=${true}
-            @dialog-close=${() => (this.dialog = false)}
-            .content=${this.dialog ? html`
-                <p class="text-xs leading-5 text-muted">粘贴单个账号 JSON 或账号 JSON 数组，按 user.email 更新账号。</p>
-                <label for="account-json" class="mt-5 block text-xs font-medium">账号 JSON</label>
-                <textarea
-                    id="account-json"
-                    class="mt-2 h-64 w-full resize-y rounded-lg border border-line bg-slate-50 p-4 font-mono text-xs leading-5 outline-none focus:border-brand focus:bg-white max-[700px]:text-base"
-                    .value=${this.source}
-                    @input=${e => (this.source = e.target.value)}
-                    placeholder='[{"tag":"主账号","user":{"email":"name@example.com"},"access_token":"rca_...","refresh_token":"..."}]'
-                ></textarea>
-            ` : ''}
-            .footer=${html`
-                <ui-button class="inline-flex" label="取消" @button-click=${() => (this.dialog = false)}></ui-button>
-                <ui-button class="inline-flex" variant="primary"
-                    .label=${this.importing ? '导入中…' : '确定导入'}
-                    .disabled=${this.importing}
-                    @button-click=${() => this.importAccounts()}></ui-button>
-            `}
-        ></ui-dialog>`;
+                    <div
+                        class="[scrollbar-width:thin] [scrollbar-color:#d9dce5_transparent] [&::-webkit-scrollbar]:w-[7px] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#d9dce5] min-h-0 flex-1 overflow-y-auto px-4 max-[700px]:px-5"
+                        @scroll=${() => this.querySelectorAll('ui-tooltip').forEach(tooltip => tooltip.hide())}
+                    >
+                        ${this.loading && !this.accounts.length
+                            ? html`<div
+                                  class="grid grid-cols-4 items-stretch gap-3 max-[1200px]:grid-cols-3 max-[900px]:grid-cols-2 max-[700px]:grid-cols-1"
+                              >
+                                  ${[1, 2, 3].map(
+                                      () => html`<div class="h-52 animate-pulse rounded-xl border border-line bg-white"></div>`
+                                  )}
+                              </div>`
+                            : this.accounts.length
+                              ? html`
+                                    <div
+                                        class="grid grid-cols-4 items-stretch gap-3 max-[1200px]:grid-cols-3 max-[900px]:grid-cols-2 max-[700px]:grid-cols-1"
+                                        @account-action=${this.accountAction}
+                                    >
+                                        ${this.accounts.map(
+                                            account =>
+                                                html`<account-card
+                                                    class="block min-w-0"
+                                                    .account=${account}
+                                                    .busy=${this.workingEmail === account.email}
+                                                ></account-card>`
+                                        )}
+                                    </div>
+                                `
+                              : html`<div
+                                    class="min-h-[200px] border-0 bg-transparent flex flex-col items-center justify-center px-6 text-center"
+                                >
+                                    <div
+                                        class="size-14 rounded-xl border border-line bg-white text-[#7b8491] grid place-items-center text-xl"
+                                    >
+                                        ＋
+                                    </div>
+                                    <h3 class="mt-4 text-sm font-semibold text-ink">
+                                        ${this.status === 'all' ? '添加你的第一个账号' : '没有符合条件的账号'}
+                                    </h3>
+                                    <p class="mt-2 text-[13px] text-muted">导入账号 JSON，开始管理账号状态与额度。</p>
+                                    ${this.status === 'all'
+                                        ? html`<button
+                                              class="mt-4 rounded-lg bg-brand px-4 py-2 text-xs font-medium text-white"
+                                              @click=${() => (this.dialog = true)}
+                                          >
+                                              导入账号
+                                          </button>`
+                                        : ''}
+                                </div>`}
+                    </div>
+                    <footer class="shrink-0 px-4 max-[700px]:px-5">
+                        <div class="flex items-center justify-between gap-4 py-4 max-[700px]:flex-wrap max-[700px]:[&>div]:ml-auto">
+                            <p class="truncate text-xs text-muted">
+                                共 ${this.total} 个账号<span class="mx-2 text-slate-300">·</span>${this.total
+                                    ? '第 ' + this.page + ' / ' + this.pages + ' 页'
+                                    : '暂无账号'}
+                            </p>
+                            <div class="flex shrink-0 items-center gap-2">
+                                <ui-select
+                                    class="block"
+                                    label="账号每页条数"
+                                    .options=${[12, 24, 48, 96].map(size => [String(size), '每页 ' + size + ' 条'])}
+                                    .value=${String(this.pageSize)}
+                                    .disabled=${this.loading}
+                                    @select-change=${e => {
+                                        this.pageSize = Number(e.detail.value);
+                                        this.page = 1;
+                                        this.load();
+                                    }}
+                                ></ui-select>
+                                <ui-button
+                                    class="inline-flex"
+                                    label="上一页"
+                                    .disabled=${this.page <= 1 || this.loading}
+                                    @button-click=${() => {
+                                        this.page--;
+                                        this.load();
+                                    }}
+                                ></ui-button
+                                ><span class="min-w-16 text-center text-xs font-medium">${this.page} / ${this.pages || 1}</span
+                                ><ui-button
+                                    class="inline-flex"
+                                    label="下一页"
+                                    .disabled=${this.page >= this.pages || this.loading}
+                                    @button-click=${() => {
+                                        this.page++;
+                                        this.load();
+                                    }}
+                                ></ui-button>
+                            </div>
+                        </div>
+                    </footer>
+                </div>
+            </section>
+            <ui-dialog
+                .open=${this.proxyDialog}
+                heading="设置代理"
+                .dismissible=${!this.workingEmail}
+                .closeOnBackdrop=${!this.workingEmail}
+                @dialog-close=${() => this.closeProxy()}
+                .content=${this.proxyDialog
+                    ? html`<div class="grid gap-4">
+                          <p class="text-xs text-muted">${this.proxyEmail}</p>
+                          <ui-select
+                              label="连接方式"
+                              .value=${this.proxyMode}
+                              .disabled=${!!this.workingEmail}
+                              .options=${[
+                                  ['direct', '直连'],
+                                  ['proxy', '代理']
+                              ]}
+                              @select-change=${e => (this.proxyMode = e.detail.value)}
+                          ></ui-select>
+                          ${this.proxyMode === 'proxy'
+                              ? html`<ui-select
+                                        label="选择代理"
+                                        .value=${this.proxyId}
+                                        .options=${this.proxyOptions}
+                                        .disabled=${this.proxyLoading || !!this.workingEmail}
+                                        @select-change=${e => (this.proxyId = e.detail.value)}
+                                    ></ui-select>
+                                    <label class="flex items-center gap-2 text-xs">
+                                        <input
+                                            type="checkbox"
+                                            class="size-4 accent-brand"
+                                            .checked=${this.proxyFallbackDirect}
+                                            ?disabled=${!!this.workingEmail}
+                                            @change=${e => (this.proxyFallbackDirect = e.target.checked)}
+                                        />
+                                        代理失败回退直连
+                                    </label>
+                                    ${!this.proxyOptions.length
+                                        ? html`<p class="text-xs text-muted">
+                                              ${this.proxyLoading ? '加载中…' : '暂无代理，请先在代理管理中新增'}
+                                          </p>`
+                                        : ''}`
+                              : ''}
+                      </div>`
+                    : ''}
+                .footer=${html`<ui-button
+                        label="取消"
+                        .disabled=${!!this.workingEmail}
+                        @button-click=${() => this.closeProxy()}
+                    ></ui-button>
+                    <ui-button
+                        label="保存"
+                        variant="primary"
+                        .disabled=${this.proxyLoading || !!this.workingEmail}
+                        @button-click=${() => this.saveProxy()}
+                    ></ui-button>`}
+            ></ui-dialog>
+            <ui-dialog
+                .open=${this.dialog}
+                heading="导入账号"
+                size="xl"
+                .closeOnBackdrop=${true}
+                @dialog-close=${() => (this.dialog = false)}
+                .content=${this.dialog
+                    ? html`
+                          <p class="text-xs leading-5 text-muted">粘贴单个账号 JSON 或账号 JSON 数组，按 user.email 更新账号。</p>
+                          <label for="account-json" class="mt-5 block text-xs font-medium">账号 JSON</label>
+                          <textarea
+                              id="account-json"
+                              class="mt-2 h-64 w-full resize-y rounded-lg border border-line bg-slate-50 p-4 font-mono text-xs leading-5 outline-none focus:border-brand focus:bg-white max-[700px]:text-base"
+                              .value=${this.source}
+                              @input=${e => (this.source = e.target.value)}
+                              placeholder='[{"tag":"主账号","user":{"email":"name@example.com"},"access_token":"rca_...","refresh_token":"..."}]'
+                          ></textarea>
+                      `
+                    : ''}
+                .footer=${html`
+                    <ui-button class="inline-flex" label="取消" @button-click=${() => (this.dialog = false)}></ui-button>
+                    <ui-button
+                        class="inline-flex"
+                        variant="primary"
+                        .label=${this.importing ? '导入中…' : '确定导入'}
+                        .disabled=${this.importing}
+                        @button-click=${() => this.importAccounts()}
+                    ></ui-button>
+                `}
+            ></ui-dialog>`;
     }
 }
 customElements.define('accounts-panel', AccountsPanel);
+

@@ -162,7 +162,8 @@ class ModelsPanel extends LitElement {
             input.select();
             try {
                 copied = document.execCommand('copy');
-            } catch {} finally {
+            } catch {
+            } finally {
                 input.remove();
             }
         }
@@ -363,7 +364,10 @@ class ModelsPanel extends LitElement {
             .subtitle=${model?.id || ''}
             size="4xl"
             @dialog-close=${this.closeConfig}
-            .toolbar=${html`<form class="flex shrink-0 items-center gap-2 border-b border-line px-5 py-3" @submit=${event => this.addAlias(event)}>
+            .toolbar=${html`<form
+                class="flex shrink-0 items-center gap-2 border-b border-line px-5 py-3"
+                @submit=${event => this.addAlias(event)}
+            >
                 <label for="model-alias-input" class="sr-only">映射名称</label>
                 <input
                     id="model-alias-input"
@@ -379,31 +383,31 @@ class ModelsPanel extends LitElement {
                 </button>
             </form>`}
             .content=${html`<ui-table
-                    class="max-h-[50dvh]"
-                    caption="模型映射列表"
-                    .columns=${[
-                        ...mappingColumns(id => this.copyId(id)),
-                        {
-                            label: html`<span class="sr-only">操作</span>`,
-                            class: 'text-right',
-                            render: ({ alias }) =>
-                                html`<button
-                                    class="rounded-md border border-red-200 px-2 py-1 text-red-600 hover:bg-red-50 disabled:opacity-40"
-                                    ?disabled=${this.aliasBusy}
-                                    @click=${() => this.removeAlias(alias)}
-                                >
-                                    删除
-                                </button>`
-                        }
-                    ]}
-                    .rows=${aliases.map(({ alias, created_at }) => ({
-                        alias,
-                        created_at,
-                        model_id: model?.id,
-                        model_name: model?.name
-                    }))}
-                    empty="暂无映射"
-                ></ui-table>`}
+                class="max-h-[50dvh]"
+                caption="模型映射列表"
+                .columns=${[
+                    ...mappingColumns(id => this.copyId(id)),
+                    {
+                        label: html`<span class="sr-only">操作</span>`,
+                        class: 'text-right',
+                        render: ({ alias }) =>
+                            html`<button
+                                class="rounded-md border border-red-200 px-2 py-1 text-red-600 hover:bg-red-50 disabled:opacity-40"
+                                ?disabled=${this.aliasBusy}
+                                @click=${() => this.removeAlias(alias)}
+                            >
+                                删除
+                            </button>`
+                    }
+                ]}
+                .rows=${aliases.map(({ alias, created_at }) => ({
+                    alias,
+                    created_at,
+                    model_id: model?.id,
+                    model_name: model?.name
+                }))}
+                empty="暂无映射"
+            ></ui-table>`}
         ></ui-dialog>`;
     }
     renderDetail() {

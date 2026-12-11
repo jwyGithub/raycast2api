@@ -154,7 +154,8 @@ class LogsPanel extends LitElement {
                 input.select();
                 input.setSelectionRange(0, text.length);
                 copied = document.execCommand('copy');
-            } catch {} finally {
+            } catch {
+            } finally {
                 input.remove();
                 focus?.focus();
             }
@@ -183,13 +184,18 @@ class LogsPanel extends LitElement {
                 ['推理强度', effort]
             );
         }
-        return html`<dl class="grid shrink-0 gap-x-4 overflow-x-auto px-5 py-3 text-left text-xs leading-5 ${this.detail
-            ? 'grid-cols-[minmax(9rem,1.35fr)_minmax(9rem,1.1fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_minmax(6rem,0.65fr)]'
-            : ''}">
-            ${fields.map(([label, value]) => html`<div class="flex min-w-0 items-baseline gap-1.5">
-                <dt class="shrink-0 whitespace-nowrap text-muted">${label}</dt>
-                <dd class="min-w-0 flex-1 font-mono"><ui-tooltip .content=${value || '—'}></ui-tooltip></dd>
-            </div>`)}
+        return html`<dl
+            class="grid shrink-0 gap-x-4 overflow-x-auto px-5 py-3 text-left text-xs leading-5 ${this.detail
+                ? 'grid-cols-[minmax(9rem,1.35fr)_minmax(9rem,1.1fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_minmax(6rem,0.65fr)]'
+                : ''}"
+        >
+            ${fields.map(
+                ([label, value]) =>
+                    html`<div class="flex min-w-0 items-baseline gap-1.5">
+                        <dt class="shrink-0 whitespace-nowrap text-muted">${label}</dt>
+                        <dd class="min-w-0 flex-1 font-mono"><ui-tooltip .content=${value || '—'}></ui-tooltip></dd>
+                    </div>`
+            )}
         </dl>`;
     }
     renderDetailContent() {
@@ -204,16 +210,37 @@ class LogsPanel extends LitElement {
     }
     renderDetailRegion(kind, label, content, copyText) {
         return html`<section data-kind=${kind} class="log-region relative flex min-h-0 min-w-0 flex-col rounded-lg border">
-            <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">${label}</h3>
-            <button type="button" class="log-region-copy absolute right-2 top-1.5 grid size-7 place-items-center rounded-md disabled:opacity-35"
-                aria-label=${'复制' + label} title=${'复制' + label} ?disabled=${!copyText} @click=${() => this.copyDetail(copyText)}>
-                <svg viewBox="0 0 16 16" class="size-4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">
+                ${label}
+            </h3>
+            <button
+                type="button"
+                class="log-region-copy absolute right-2 top-1.5 grid size-7 place-items-center rounded-md disabled:opacity-35"
+                aria-label=${'复制' + label}
+                title=${'复制' + label}
+                ?disabled=${!copyText}
+                @click=${() => this.copyDetail(copyText)}
+            >
+                <svg
+                    viewBox="0 0 16 16"
+                    class="size-4"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                >
                     <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect>
                     <path d="M3 10.5H2.5V4A1.5 1.5 0 0 1 4 2.5h6.5V3"></path>
                 </svg>
             </button>
-            <pre class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain rounded-lg whitespace-pre-wrap pb-2.5 pl-3 pr-11 pt-3 font-mono text-xs leading-5 [overflow-wrap:anywhere] focus-visible:outline-offset-[-3px]"
-                tabindex="0" aria-label=${label}>${content}</pre>
+            <pre
+                class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain rounded-lg whitespace-pre-wrap pb-2.5 pl-3 pr-11 pt-3 font-mono text-xs leading-5 [overflow-wrap:anywhere] focus-visible:outline-offset-[-3px]"
+                tabindex="0"
+                aria-label=${label}
+            >
+${content}</pre
+            >
         </section>`;
     }
     bytes(value) {
@@ -232,13 +259,14 @@ class LogsPanel extends LitElement {
         return [
             {
                 label: '请求 ID',
-                render: item => html`<button
-                    class="max-w-64 truncate text-left font-mono hover:underline"
-                    title=${item.request_id}
-                    @click=${() => this.openDetail(item.request_id)}
-                >
-                    ${item.request_id}
-                </button>`
+                render: item =>
+                    html`<button
+                        class="max-w-64 truncate text-left font-mono hover:underline"
+                        title=${item.request_id}
+                        @click=${() => this.openDetail(item.request_id)}
+                    >
+                        ${item.request_id}
+                    </button>`
             },
             { label: '创建时间', class: 'tabular-nums', render: item => formatDate(item.created_at) },
             {
@@ -254,12 +282,13 @@ class LogsPanel extends LitElement {
             { label: '响应大小', ...size('response_bytes') },
             {
                 label: '操作',
-                render: item => html`<button
-                    class="rounded-md border border-line px-2 py-1 hover:bg-slate-100"
-                    @click=${() => this.openDetail(item.request_id)}
-                >
-                    详情
-                </button>`
+                render: item =>
+                    html`<button
+                        class="rounded-md border border-line px-2 py-1 hover:bg-slate-100"
+                        @click=${() => this.openDetail(item.request_id)}
+                    >
+                        详情
+                    </button>`
             }
         ];
     }
@@ -283,10 +312,7 @@ class LogsPanel extends LitElement {
                     .disabled=${this.loading}
                     @date-change=${e => (this.createdAt = e.detail.value)}
                 ></ui-date-picker>
-                <button
-                    class="h-9 rounded-lg bg-brand px-4 text-[13px] text-white disabled:opacity-40"
-                    ?disabled=${this.loading}
-                >
+                <button class="h-9 rounded-lg bg-brand px-4 text-[13px] text-white disabled:opacity-40" ?disabled=${this.loading}>
                     查询
                 </button>
                 <ui-button class="inline-flex" label="重置" .disabled=${this.loading} @button-click=${this.reset}></ui-button>
@@ -342,8 +368,7 @@ class LogsPanel extends LitElement {
                     : this.detailError
                       ? html`<div role="alert" class="flex items-center justify-between gap-3 text-xs text-red-700">
                             <span>详情加载失败</span>
-                            <ui-button class="inline-flex" label="重试"
-                                @button-click=${() => this.openDetail(this.detailId)}></ui-button>
+                            <ui-button class="inline-flex" label="重试" @button-click=${() => this.openDetail(this.detailId)}></ui-button>
                         </div>`
                       : this.renderDetailContent()}
             ></ui-dialog>
@@ -351,3 +376,4 @@ class LogsPanel extends LitElement {
     }
 }
 customElements.define('logs-panel', LogsPanel);
+

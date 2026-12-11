@@ -94,7 +94,11 @@ class UiTable extends LitElement {
                 aria-busy=${this.loading ? 'true' : 'false'}
             >
                 <table class="w-full whitespace-nowrap text-left text-xs">
-                    ${this.caption ? html`<caption class="sr-only">${this.caption}</caption>` : nothing}
+                    ${this.caption
+                        ? html`<caption class="sr-only">
+                              ${this.caption}
+                          </caption>`
+                        : nothing}
                     <thead class="text-muted">
                         <tr>
                             ${this.columns.map(
@@ -115,19 +119,14 @@ class UiTable extends LitElement {
                                       html`<tr class="hover:bg-slate-50/70">
                                           ${this.columns.map(
                                               col =>
-                                                  html`<td
-                                                      class="px-3 py-2 ${col.class || ''}"
-                                                      title=${col.title?.(row) ?? nothing}
-                                                  >
+                                                  html`<td class="px-3 py-2 ${col.class || ''}" title=${col.title?.(row) ?? nothing}>
                                                       ${col.render ? col.render(row, i) : (row[col.key] ?? '—')}
                                                   </td>`
                                           )}
                                       </tr>`
                               )
                             : html`<tr>
-                                  <td colspan=${this.columns.length} class="py-12 text-center text-muted" role="status">
-                                      ${this.empty}
-                                  </td>
+                                  <td colspan=${this.columns.length} class="py-12 text-center text-muted" role="status">${this.empty}</td>
                               </tr>`}
                     </tbody>
                 </table>
@@ -136,3 +135,4 @@ class UiTable extends LitElement {
     }
 }
 customElements.define('ui-table', UiTable);
+

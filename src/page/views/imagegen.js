@@ -183,20 +183,29 @@ class ImageGenPanel extends LitElement {
         const result = this.result;
         return html`<section aria-labelledby="imagegen-preview" class="flex min-w-0 flex-col rounded-lg border border-line bg-white p-4">
             <h2 id="imagegen-preview" class="text-xs font-semibold">图片预览</h2>
-            ${result ? html`
-                <dl aria-label="生成信息" tabindex="0" class="mt-3 flex shrink-0 gap-4 overflow-x-auto text-xs leading-5 whitespace-nowrap">
-                    ${[
-                        ['端点', endpointLabels[result.endpoint] || result.endpoint],
-                        ['模型', result.model],
-                        ['账号', this.accountLabel(result.account || '')],
-                        ['请求 ID', result.request_id],
-                        ['本地花费', this.usd(result.total_cost_usd)]
-                    ].map(([label, value]) => html`<div class="flex shrink-0 items-baseline gap-1.5">
-                        <dt class="text-muted">${label}</dt>
-                        <dd class="font-mono">${value}</dd>
-                    </div>`)}
-                </dl>
-            ` : ''}
+            ${result
+                ? html`
+                      <dl
+                          aria-label="生成信息"
+                          tabindex="0"
+                          class="mt-3 flex shrink-0 gap-4 overflow-x-auto text-xs leading-5 whitespace-nowrap"
+                      >
+                          ${[
+                              ['端点', endpointLabels[result.endpoint] || result.endpoint],
+                              ['模型', result.model],
+                              ['账号', this.accountLabel(result.account || '')],
+                              ['请求 ID', result.request_id],
+                              ['本地花费', this.usd(result.total_cost_usd)]
+                          ].map(
+                              ([label, value]) =>
+                                  html`<div class="flex shrink-0 items-baseline gap-1.5">
+                                      <dt class="text-muted">${label}</dt>
+                                      <dd class="font-mono">${value}</dd>
+                                  </div>`
+                          )}
+                      </dl>
+                  `
+                : ''}
             <div class="relative mt-3 grid min-h-64 flex-1 place-items-center rounded-lg border border-line bg-slate-50">
                 ${result
                     ? html`<img src=${result.image_data_url} alt="生成的图片" class="absolute inset-0 h-full w-full object-contain p-3" />`
@@ -206,3 +215,4 @@ class ImageGenPanel extends LitElement {
     }
 }
 customElements.define('imagegen-panel', ImageGenPanel);
+

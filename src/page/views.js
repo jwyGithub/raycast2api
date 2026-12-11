@@ -112,8 +112,7 @@ class AccountConsole extends LitElement {
             const result = await response.json().catch(() => ({}));
             if (this.loginAttempt !== attempt) return;
             if (!response.ok || result.code >= 400) throw new Error(result.message || '登录失败，请稍后重试。');
-            if (!result.data || typeof result.data.expires_in !== 'number')
-                throw new Error('登录响应无效，请重试。');
+            if (!result.data || typeof result.data.expires_in !== 'number') throw new Error('登录响应无效，请重试。');
             this.dashboardPassword = '';
             this.authenticated = true;
             await this.updateComplete;
@@ -225,9 +224,7 @@ class AccountConsole extends LitElement {
                     class="mx-auto grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] min-h-14 items-center gap-3 px-8 py-2 max-[700px]:grid-cols-1 max-[700px]:px-5"
                 >
                     <div class="flex items-center gap-3 text-[15px] font-[650] tracking-[-.3px]">
-                        <span
-                            class="grid size-8 place-items-center rounded-lg bg-blue-600 text-[19px] text-white"
-                            aria-hidden="true"
+                        <span class="grid size-8 place-items-center rounded-lg bg-blue-600 text-[19px] text-white" aria-hidden="true"
                             >R</span
                         ><span>Raycast<span class="text-muted">2API</span></span>
                     </div>
@@ -273,14 +270,18 @@ class AccountConsole extends LitElement {
                 ?inert=${this.panel !== 'models'}
                 .request=${(path, body) => this.request(path, body, 'models')}
             ></models-panel>
-            ${this.panel === 'proxies' ? html`<proxies-panel
-                class="block min-h-0 flex-1 overflow-hidden"
-                .request=${(path, body) => this.request(path, body, 'proxies')}
-            ></proxies-panel>` : ''}
-            ${this.panel === 'api-keys' ? html`<api-keys-panel
-                class="block min-h-0 flex-1 overflow-hidden"
-                .request=${(path, body) => this.request(path, body, 'api-keys')}
-            ></api-keys-panel>` : ''}
+            ${this.panel === 'proxies'
+                ? html`<proxies-panel
+                      class="block min-h-0 flex-1 overflow-hidden"
+                      .request=${(path, body) => this.request(path, body, 'proxies')}
+                  ></proxies-panel>`
+                : ''}
+            ${this.panel === 'api-keys'
+                ? html`<api-keys-panel
+                      class="block min-h-0 flex-1 overflow-hidden"
+                      .request=${(path, body) => this.request(path, body, 'api-keys')}
+                  ></api-keys-panel>`
+                : ''}
             <statistics-panel
                 class="min-h-0 flex-1 overflow-hidden ${this.panel === 'statistics' ? 'block' : 'hidden'}"
                 ?inert=${this.panel !== 'statistics'}
@@ -300,3 +301,4 @@ class AccountConsole extends LitElement {
     }
 }
 customElements.define('account-console', AccountConsole);
+

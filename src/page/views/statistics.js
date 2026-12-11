@@ -99,21 +99,13 @@ class StatisticsPanel extends LitElement {
             if (!filters[key]) continue;
             const value = filters[key].length === 16 ? filters[key] + ':00' : filters[key];
             const seconds = Date.parse(value + '+08:00') / 1000;
-            if (
-                !Number.isFinite(seconds) ||
-                seconds < 0 ||
-                new Date((seconds + 8 * 3600) * 1000).toISOString().slice(0, 19) !== value
-            ) {
+            if (!Number.isFinite(seconds) || seconds < 0 || new Date((seconds + 8 * 3600) * 1000).toISOString().slice(0, 19) !== value) {
                 message('请选择有效的请求时间（北京时间）。');
                 return;
             }
             filters[key] = seconds;
         }
-        if (
-            filters.requested_at_from != null &&
-            filters.requested_at_to != null &&
-            filters.requested_at_from > filters.requested_at_to
-        ) {
+        if (filters.requested_at_from != null && filters.requested_at_to != null && filters.requested_at_from > filters.requested_at_to) {
             message('开始时间不能晚于结束时间。');
             return;
         }
@@ -164,16 +156,10 @@ class StatisticsPanel extends LitElement {
         super.disconnectedCallback();
     }
     number(value, maximumFractionDigits = 0) {
-        return typeof value === 'number' && Number.isFinite(value)
-            ? value.toLocaleString('zh-CN', { maximumFractionDigits })
-            : '—';
+        return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('zh-CN', { maximumFractionDigits }) : '—';
     }
     statusBadge(value) {
-        const [, label, color] = statisticStatuses.find(([status]) => status === value) || [
-            '',
-            value,
-            'bg-slate-100 text-slate-600'
-        ];
+        const [, label, color] = statisticStatuses.find(([status]) => status === value) || ['', value, 'bg-slate-100 text-slate-600'];
         return html`<span class="inline-flex rounded-md px-2 py-1 font-medium ${color}">${label || '—'}</span>`;
     }
     columns() {
@@ -197,13 +183,13 @@ class StatisticsPanel extends LitElement {
             {
                 label: '请求模型 / 上游模型',
                 class: 'max-w-64 font-mono',
-                render: item => html`<p class="truncate" title=${item.requested_model}>${item.requested_model}</p>
-                    <p class="mt-1 truncate text-muted" title=${item.upstream_model}>${item.upstream_model}</p>`
+                render: item =>
+                    html`<p class="truncate" title=${item.requested_model}>${item.requested_model}</p>
+                        <p class="mt-1 truncate text-muted" title=${item.upstream_model}>${item.upstream_model}</p>`
             },
             {
                 label: '类型',
-                render: item =>
-                    item.call_type === 'inference' ? '正式推理' : item.call_type === 'compact' ? '压缩摘要' : item.call_type
+                render: item => (item.call_type === 'inference' ? '正式推理' : item.call_type === 'compact' ? '压缩摘要' : item.call_type)
             },
             { label: '状态', render: item => this.statusBadge(item.status) },
             { label: 'HTTP', class: 'font-mono', render: item => item.http_status ?? '—' },
@@ -217,12 +203,13 @@ class StatisticsPanel extends LitElement {
             { label: 'Credits', class: 'tabular-nums', render: item => this.number(item.usage_json?.total_credits, 4) },
             {
                 label: '操作',
-                render: item => html`<button
-                    class="rounded-md border border-line px-2 py-1 hover:bg-slate-100"
-                    @click=${() => this.openDetail(item.id)}
-                >
-                    详情
-                </button>`
+                render: item =>
+                    html`<button
+                        class="rounded-md border border-line px-2 py-1 hover:bg-slate-100"
+                        @click=${() => this.openDetail(item.id)}
+                    >
+                        详情
+                    </button>`
             }
         ];
     }
@@ -234,18 +221,13 @@ class StatisticsPanel extends LitElement {
         ]
             .filter(Boolean)
             .join(' · ');
-        return html`<section
-            class="mx-auto flex h-full min-h-0 w-full flex-col px-4 pt-4 max-[700px]:px-5"
-            aria-label="上游调用统计"
-        >
+        return html`<section class="mx-auto flex h-full min-h-0 w-full flex-col px-4 pt-4 max-[700px]:px-5" aria-label="上游调用统计">
             <form class="mb-4 shrink-0 rounded-xl border border-line bg-white p-4" @submit=${this.search}>
                 <div class="grid grid-cols-4 gap-3 max-[1100px]:grid-cols-2 max-[500px]:grid-cols-1">
                     ${statisticFields.map(
                         ([key, label]) =>
                             html`<div class="flex min-w-0 items-center gap-3">
-                                <label for=${'statistic-' + key} class="shrink-0 whitespace-nowrap text-xs text-muted"
-                                    >${label}</label
-                                >
+                                <label for=${'statistic-' + key} class="shrink-0 whitespace-nowrap text-xs text-muted">${label}</label>
                                 <input
                                     id=${'statistic-' + key}
                                     type=${key === 'api_key' ? 'password' : 'text'}
@@ -259,11 +241,7 @@ class StatisticsPanel extends LitElement {
                             </div>`
                     )}
                     ${[
-                        [
-                            'status',
-                            '调用状态',
-                            [['', '全部状态'], ...statisticStatuses.map(([value, label]) => [value, label])]
-                        ],
+                        ['status', '调用状态', [['', '全部状态'], ...statisticStatuses.map(([value, label]) => [value, label])]],
                         [
                             'call_type',
                             '调用类型',
@@ -301,18 +279,10 @@ class StatisticsPanel extends LitElement {
                             ></ui-date-picker>`
                     )}
                     <div class="col-span-2 flex flex-wrap items-center justify-end gap-2 max-[500px]:col-span-1">
-                        <button
-                            class="h-9 rounded-lg bg-brand px-4 text-[13px] text-white disabled:opacity-40"
-                            ?disabled=${this.loading}
-                        >
+                        <button class="h-9 rounded-lg bg-brand px-4 text-[13px] text-white disabled:opacity-40" ?disabled=${this.loading}>
                             查询
                         </button>
-                        <ui-button
-                            class="inline-flex"
-                            label="重置"
-                            .disabled=${this.loading}
-                            @button-click=${this.reset}
-                        ></ui-button>
+                        <ui-button class="inline-flex" label="重置" .disabled=${this.loading} @button-click=${this.reset}></ui-button>
                         <ui-button
                             class="inline-flex"
                             .label=${this.loading ? '刷新中…' : '刷新列表'}
@@ -322,9 +292,7 @@ class StatisticsPanel extends LitElement {
                     </div>
                 </div>
             </form>
-            ${this.error
-                ? html`<p role="alert" class="mb-3 shrink-0 text-xs text-red-700">${this.error}，请刷新列表重试。</p>`
-                : ''}
+            ${this.error ? html`<p role="alert" class="mb-3 shrink-0 text-xs text-red-700">${this.error}，请刷新列表重试。</p>` : ''}
             <ui-table
                 class="min-h-0 flex-1"
                 caption="上游调用尝试，按开始时间倒序显示"
@@ -355,11 +323,7 @@ class StatisticsPanel extends LitElement {
                     : this.detailError
                       ? html`<div role="alert" class="flex items-center justify-between gap-3 text-xs text-red-700">
                             <span>${this.detailError}</span
-                            ><ui-button
-                                class="inline-flex"
-                                label="重试"
-                                @button-click=${() => this.openDetail(this.detailId)}
-                            ></ui-button>
+                            ><ui-button class="inline-flex" label="重试" @button-click=${() => this.openDetail(this.detailId)}></ui-button>
                         </div>`
                       : detail
                         ? html`<div class="text-xs">
@@ -417,9 +381,7 @@ class StatisticsPanel extends LitElement {
                                                       ([label, value]) =>
                                                           html`<div class="min-w-0">
                                                               <dt class="text-muted">${label}</dt>
-                                                              <dd class="mt-1 break-all font-mono leading-5">
-                                                                  ${value ?? '—'}
-                                                              </dd>
+                                                              <dd class="mt-1 break-all font-mono leading-5">${value ?? '—'}</dd>
                                                           </div>`
                                                   )}
                                               </dl>
@@ -447,3 +409,4 @@ ${detail.usage_json == null ? '暂无记录' : JSON.stringify(detail.usage_json,
     }
 }
 customElements.define('statistics-panel', StatisticsPanel);
+

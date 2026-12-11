@@ -145,11 +145,7 @@ class UiMessage extends LitElement {
             if (node.dataset.entered) continue;
             node.dataset.entered = 'true';
             if (motionEnabled())
-                window.gsap.fromTo(
-                    node,
-                    { opacity: 0, x: 24 },
-                    { opacity: 1, x: 0, duration: 0.24, ease: 'power2.out', overwrite: true }
-                );
+                window.gsap.fromTo(node, { opacity: 0, x: 24 }, { opacity: 1, x: 0, duration: 0.24, ease: 'power2.out', overwrite: true });
         }
     }
     disconnectedCallback() {
@@ -171,8 +167,7 @@ class UiMessage extends LitElement {
                     @focusin=${() => this.pause(item)}
                     @focusout=${() => this.resume(item)}
                 >
-                    <span class="icon" aria-hidden="true">${item.type === 'success' ? '✓' : '!'}</span
-                    ><span class="text">${item.text}</span
+                    <span class="icon" aria-hidden="true">${item.type === 'success' ? '✓' : '!'}</span><span class="text">${item.text}</span
                     ><button type="button" aria-label="关闭提示" @click=${() => this.close(item.id)}>×</button>
                 </div>`
         )}`;
@@ -182,3 +177,4 @@ customElements.define('ui-message', UiMessage);
 const messageHost = document.createElement('ui-message');
 document.body.append(messageHost);
 export const message = (text, type = 'error') => messageHost.show(text, type);
+

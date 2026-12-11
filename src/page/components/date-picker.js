@@ -61,9 +61,7 @@ class UiDatePicker extends LitElement {
                 },
                 onChange: dates => {
                     this.value = dates.length ? dayjs(dates[0]).format('YYYY-MM-DDTHH:mm:ss') : '';
-                    this.dispatchEvent(
-                        new CustomEvent('date-change', { detail: { value: this.value }, bubbles: true, composed: true })
-                    );
+                    this.dispatchEvent(new CustomEvent('date-change', { detail: { value: this.value }, bubbles: true, composed: true }));
                 },
                 onOpen: (_, __, picker) => this.startPositioning(picker),
                 onClose: () => this.stopPositioning()
@@ -141,3 +139,4 @@ class UiDatePicker extends LitElement {
     }
 }
 customElements.define('ui-date-picker', UiDatePicker);
+

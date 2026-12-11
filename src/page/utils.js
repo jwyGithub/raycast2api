@@ -12,3 +12,4 @@ export function formatDate(value) {
     const date = timestamp ? dayjs.unix(Number(value)) : dayjs(value);
     return date.isValid() ? date.format('YYYY-MM-DD HH:mm:ss') : String(value);
 }
+

@@ -6,3 +6,4 @@ import './components/table.js';
 import './components/dialog.js';
 
 export { message } from './components/message.js';
+

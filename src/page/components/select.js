@@ -137,13 +137,7 @@ class UiSelect extends LitElement {
                     fill="none"
                     aria-hidden="true"
                 >
-                    <path
-                        d="m4 6 4 4 4-4"
-                        stroke="currentColor"
-                        stroke-width="1.5"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                    ></path>
+                    <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>
                 </svg>
             </button>
             <div
@@ -189,3 +183,4 @@ class UiSelect extends LitElement {
     }
 }
 customElements.define('ui-select', UiSelect);
+

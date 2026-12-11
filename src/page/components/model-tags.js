@@ -8,8 +8,7 @@ const abilityTags = [
     ['生图', abilities => abilities.image_generation]
 ];
 
-export const modelTag = (classes, text, title) =>
-    html`<span class="rounded px-1.5 py-0.5 ${classes}" title=${title ?? ''}>${text}</span>`;
+export const modelTag = (classes, text, title) => html`<span class="rounded px-1.5 py-0.5 ${classes}" title=${title ?? ''}>${text}</span>`;
 
 export const modelAbilityColumn = {
     label: '能力',
@@ -38,3 +37,4 @@ export const modelCapabilityColumns = [
         }
     }
 ];
+
