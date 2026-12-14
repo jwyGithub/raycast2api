@@ -231,8 +231,7 @@ class VisionPanel extends LitElement {
                     html`<div class="flex min-w-0 items-baseline gap-1.5">
                         <dt class="shrink-0 whitespace-nowrap text-muted">${label}</dt>
                         <dd
-                            class="min-w-0 flex-1 truncate font-mono ${copyable ? 'cursor-pointer hover:underline' : ''}"
-                            title=${value ?? ''}
+                            class="min-w-0 flex-1 font-mono ${copyable ? 'cursor-pointer hover:underline' : ''}"
                             @click=${copyable
                                 ? () =>
                                       navigator.clipboard
@@ -241,7 +240,7 @@ class VisionPanel extends LitElement {
                                           .catch(() => {})
                                 : undefined}
                         >
-                            ${value ?? '—'}
+                            <ui-tooltip .content=${value ?? '—'}></ui-tooltip>
                         </dd>
                     </div>`
             )}
@@ -249,7 +248,7 @@ class VisionPanel extends LitElement {
     }
     renderDetailContent() {
         const detail = this.detail;
-        return html`<div class="log-detail-content grid h-[min(44rem,74dvh)] min-h-52 grid-rows-[auto_minmax(0,2fr)_minmax(0,1fr)] gap-4">
+        return html`<div class="log-detail-content grid h-[min(54rem,82dvh)] min-h-52 grid-rows-[auto_minmax(0,2fr)_minmax(0,1fr)] gap-4">
             ${detail ? this.renderDetailSummary(detail) : ''}
             <section
                 data-kind="headers"
@@ -372,7 +371,7 @@ ${this.formatArguments(detail?.kind === 'vision' ? detail?.answer_preview : deta
             <ui-dialog
                 .open=${!!this.detailHash}
                 heading="图片详情"
-                size="5xl"
+                size="7xl"
                 @dialog-close=${this.closeDetail}
                 .content=${this.detailLoading
                     ? html`<p class="text-xs text-muted" role="status">正在加载详情…</p>`
