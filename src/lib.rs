@@ -4,7 +4,7 @@
 //! The crate is organized into layers so it stays easy to extend:
 //!
 //! * [`account`]   — the Raycast account domain (store, import, refresh).
-//! * [`config`]    — static endpoints and runtime [`config::Settings`].
+//! * [`config`]    — runtime [`config::Settings`] loaded from the gateway configuration file.
 //! * [`core`]      — the canonical, protocol- and provider-agnostic model.
 //! * [`storage`]   — shared persistence infrastructure (SQLite connection,
 //!   diesel schema, Redis connection).
@@ -16,7 +16,7 @@
 //! * [`proxies`]   — database-backed account proxies and upstream transport.
 //! * [`raycast`]   — the upstream provider (async client, wire types, SSE).
 //! * [`protocol`]  — the client-protocol adapters (OpenAI Chat Completions,
-//!   Anthropic Messages, OpenAI Responses).
+//!   Anthropic Messages, OpenAI Responses and OpenAI Images).
 //! * [`server`]    — the HTTP layer (state, middleware, handlers, router).
 //! * [`util`]      — small shared helpers.
 
@@ -37,3 +37,14 @@ pub mod statistics;
 pub mod storage;
 pub mod util;
 pub mod vision;
+
+#[cfg(test)]
+#[path = "../tests/support/redis.rs"]
+mod test_redis;
+#[cfg(test)]
+#[path = "../tests/support/upstream.rs"]
+mod test_upstream;
+
+#[cfg(test)]
+#[path = "../tests/support/image_generation.rs"]
+mod test_images;

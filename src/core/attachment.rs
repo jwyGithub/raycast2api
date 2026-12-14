@@ -2,12 +2,9 @@
 //!
 //! Clients send images as either inline `data:` URLs (OpenAI `image_url`,
 //! Responses `input_image`) or base64/url sources (Anthropic `image.source`).
-//! Everything funnels into [`resolve_data_url`] / [`resolve_url_part`], which
-//! produce canonical [`Attachment`]s with raw bytes. Remote `https://` URLs are
-//! fetched after account selection through that account's configured exit.
-//! A failed fetch drops the attachment
-//! (with a log line) rather than failing the request, mirroring how the real
-//! client degrades images it cannot attach.
+//! [`from_url_reference`] and [`from_base64`] produce canonical [`Attachment`]s.
+//! The dispatcher downloads remote images after account selection and adds an
+//! omission placeholder when an image cannot be attached.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -38,7 +35,7 @@ pub const VISION_FORMATS: [&str; 4] = ["image/png", "image/jpeg", "image/webp", 
 
 /// Hard cap for a single fetched remote image (16 MiB body limit already
 /// bounds inline base64; remote fetches need their own bound).
-const MAX_FETCH_BYTES: usize = 20 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
 /// Decode an inline `data:<mime>;base64,<payload>` URL into an attachment.
 /// Returns `None` for non-data URLs (callers handle those separately) and for
@@ -99,12 +96,12 @@ pub async fn fetch_url(clients: &[reqwest::Client], url: &str) -> Option<Attachm
                 .unwrap_or_default()
                 .trim()
                 .to_string();
-            let bytes = response.bytes().await?;
+            let bytes = read_image_bytes(response, Some(MAX_IMAGE_BYTES)).await?;
             Ok::<_, reqwest::Error>((content_type, bytes))
         }
         .await;
         match result {
-            Ok((content_type, bytes)) if bytes.len() <= MAX_FETCH_BYTES => {
+            Ok((content_type, Some(bytes))) => {
                 // Sniff the type when the server sends a generic/missing one; the
                 // magic-byte check doubles as validation that it is actually an image.
                 let media_type = sniff(&content_type, &bytes)?;
@@ -116,14 +113,14 @@ pub async fn fetch_url(clients: &[reqwest::Client], url: &str) -> Option<Attachm
                 );
                 return Some(Attachment::Inline {
                     media_type,
-                    data: bytes.to_vec(),
+                    data: bytes,
                 });
             }
-            Ok((_, bytes)) => {
+            Ok((_, None)) => {
                 crate::trace_warn!(
                     "attachment",
-                    "remote image exceeds fetch cap, dropped bytes={}",
-                    bytes.len()
+                    "remote image exceeds the {} byte fetch limit",
+                    MAX_IMAGE_BYTES
                 );
                 return None;
             }
@@ -137,6 +134,24 @@ pub async fn fetch_url(clients: &[reqwest::Client], url: &str) -> Option<Attachm
         }
     }
     None
+}
+
+/// Return None as soon as a decoded image body exceeds the consumer's byte limit.
+pub(crate) async fn read_image_bytes(
+    response: reqwest::Response,
+    limit: Option<usize>,
+) -> reqwest::Result<Option<Vec<u8>>> {
+    use futures_util::StreamExt;
+    let mut bytes = Vec::new();
+    let mut chunks = response.bytes_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk?;
+        if limit.is_some_and(|max| chunk.len() > max - bytes.len()) {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(bytes))
 }
 
 /// Resolve the media type from a Content-Type header with byte-sniffing
@@ -185,72 +200,5 @@ pub fn upload_checksum(data: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // 1x1 PNG, base64 of the canonical 67-byte pixel.
-    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-
-    #[test]
-    fn data_url_decodes_media_type_and_bytes() {
-        let url = format!("data:image/png;base64,{PNG_B64}");
-        let attachment = resolve_data_url(&url).unwrap();
-        let Attachment::Inline { media_type, data } = attachment else {
-            panic!("expected inline attachment");
-        };
-        assert_eq!(media_type, "image/png");
-        assert!(data.starts_with(&[0x89, b'P', b'N', b'G']));
-    }
-
-    #[test]
-    fn data_url_rejects_non_image_and_bad_base64() {
-        assert!(resolve_data_url("data:text/plain;base64,aGk=").is_none());
-        assert!(resolve_data_url("data:image/png;base64,%%%").is_none());
-        assert!(resolve_data_url("https://example.com/x.png").is_none());
-    }
-
-    #[test]
-    fn url_reference_splits_inline_from_remote() {
-        let inline = from_url_reference(&format!("data:image/png;base64,{PNG_B64}")).unwrap();
-        assert!(matches!(inline, Attachment::Inline { .. }));
-        let remote = from_url_reference("https://example.com/x.png").unwrap();
-        assert!(matches!(remote, Attachment::Remote { .. }));
-        // http:// (no TLS) is unsupported — the real client only ever
-        // references https attachments.
-        assert!(from_url_reference("http://example.com/x.png").is_none());
-        assert!(from_url_reference("ftp://example.com/x.png").is_none());
-    }
-
-    #[test]
-    fn explicit_base64_source_validates_media_type() {
-        let a = from_base64("image/jpeg", PNG_B64).unwrap();
-        assert!(matches!(&a, Attachment::Inline { media_type, .. } if media_type == "image/jpeg"));
-        assert!(from_base64("application/pdf", PNG_B64).is_none());
-    }
-
-    #[test]
-    fn sniff_recognizes_magic_bytes() {
-        let png = BASE64.decode(PNG_B64).unwrap();
-        assert_eq!(sniff("", &png).as_deref(), Some("image/png"));
-        assert_eq!(
-            sniff("application/octet-stream", &png).as_deref(),
-            Some("image/png")
-        );
-        assert_eq!(
-            sniff("binary", b"\xFF\xD8\xFFrest").as_deref(),
-            Some("image/jpeg")
-        );
-        assert_eq!(sniff("", b"GIF89a..."), Some("image/gif".to_string()));
-        assert_eq!(sniff("", b"RIFF1234WEBP"), Some("image/webp".to_string()));
-        assert_eq!(sniff("", b"plain text"), None);
-    }
-
-    #[test]
-    fn upload_helpers_produce_stable_shapes() {
-        let data = b"hello";
-        // md5("hello") = 5d41402abc4b2a76b9719d911017c592 → base64
-        assert_eq!(upload_checksum(data), "XUFAKrxLKna5cZ2REBfFkg==");
-        let name = upload_filename("image/png", data);
-        assert!(name.starts_with("image-") && name.ends_with(".png"));
-    }
-}
+#[path = "../../tests/unit/core/attachment.rs"]
+mod tests;

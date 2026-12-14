@@ -20,7 +20,7 @@
 
 ## 核心功能
 
-* **协议兼容**：支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages，提供文本、工具调用、流式与非流式响应。
+* **协议兼容**：OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages 支持文本、工具调用及流式输出。OpenAI Images 支持单张 PNG 生图。
 * **模型与上下文**：查询可用模型、配置模型别名，支持为 Responses 请求自动压缩长对话。
 * **多账号池**：在可用账号之间轮询，支持令牌续期、限额冷却与换号重试。
 * **管理控制台**：在网页中导入和管理账号，查看模型并配置模型别名，查看请求日志与调用统计。请求日志保留 7 天。
@@ -123,7 +123,22 @@ curl http://localhost:8787/v1/responses \
     }'
 ```
 
-三个推理接口均可设置 `"stream": true` 获取流式响应，请求体上限为 16 MiB。部署时可用 `GET /health` 检查服务是否存活，用 `GET /ready` 检查是否就绪；两者均无需鉴权。
+以上三个对话接口可设置 `"stream": true`。所有推理接口的请求体上限为 16 MiB。部署时可用 `GET /health` 检查服务是否存活，用 `GET /ready` 检查是否就绪。
+
+### OpenAI Images
+
+从 `GET /v1/models` 返回的 `data[].abilities.image_generation.model` 选择已启用的 GPT Image 引擎，或使用指向该对话模型的网关别名。托管 Key 需要拥有对应对话模型的权限。
+
+```bash
+curl http://localhost:8787/v1/images/generations \
+    -H 'Authorization: Bearer <api_key>' \
+    -H 'Content-Type: application/json' \
+    -d '{"model":"<生图引擎或别名>","prompt":"一只橘猫趴在窗边晒太阳"}'
+```
+
+成功响应含有秒级时间戳 `created` 和纯 Base64 的 `data[0].b64_json`，解码后即可保存为 PNG。当前支持单图非流式，`size`、`quality`、`background` 和 `moderation` 可省略或设为 `auto`。显式请求多图、流式预览、指定分辨率或其他输出格式会收到 HTTP 400，`error.param` 指出字段。图像专属 token 用量暂无上游来源。
+
+工作台调用现已迁到 `POST /v1/images/workbench/generations`。该接口只返回 SSE(`started`、`image`、`completed`、`error`),不再提供 JSON 与 `image_data_url`。使用 `endpoint`、`account`、`effort` 的旧调用方请更新路径。控制台已使用新路径。
 
 ## 配置说明
 
@@ -157,7 +172,7 @@ curl http://localhost:8787/v1/responses \
 
 ## 项目架构
 
-HTTP 层将推理接口与管理接口分开。推理请求先由协议适配器转换为统一请求，再交给共享流程解析模型、调度账号和发起调用。返回的数据转换为统一事件，由对应的协议适配器输出流式响应或聚合后的 JSON。
+HTTP 层分别处理推理 Key 和管理会话。对话协议将上游事件转换成 SSE 或聚合 JSON。Images 与工作台共用生图执行和图片转存，对话、生图和工作台共用上游请求构建、账号连接池、SSE 分帧和图片下载。
 
 ```mermaid
 flowchart LR
@@ -167,6 +182,9 @@ flowchart LR
     HTTP --> Management["管理入口"]
     Inference --> Protocol["协议适配与统一数据模型"]
     Protocol --> Pipeline["共享推理流程"]
+    Protocol --> Images["生图执行与转存"]
+    Management --> Images
+    Images --> Raycast
     Pipeline --> Raycast["Raycast 客户端"]
     Raycast --> Service["Raycast AI"]
     Raycast -.-> SQLite[("SQLite：账号、日志、统计")]
@@ -183,7 +201,7 @@ src/
     config.rs                     运行配置
     storage/                      共享存储基础设施(SQLite 连接、diesel 表定义、Redis 连接)
     core/                         统一请求、响应与事件类型
-    protocol/                     三种客户端协议的输入与输出适配
+    protocol/                     三个对话协议与 OpenAI Images 的输入与输出适配
     raycast/                      Raycast 客户端与模型解析
     account/                      账号存储、续期与额度刷新
     model/                        模型别名存储

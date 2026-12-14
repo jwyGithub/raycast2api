@@ -1,10 +1,10 @@
 use axum::extract::{Request, State};
-use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
 
 use crate::error::GatewayError;
 use crate::key::invalid_key;
+use crate::server::handlers::inference::InferenceRoute;
 
 use super::super::state::SharedState;
 
@@ -42,7 +42,15 @@ pub async fn auth(
     ]
     .iter()
     .any(|prefix| path.starts_with(prefix));
-    if is_management {
+    if let Some(route) = InferenceRoute::from_path(path) {
+        if request.method() != route.method() {
+            return Err(invalid_key());
+        }
+        let id = state
+            .api_keys
+            .verify(key.as_deref().ok_or_else(invalid_key)?)?;
+        request.extensions_mut().insert(id);
+    } else if is_management {
         if key
             .as_deref()
             .is_some_and(|key| state.api_keys.contains(key))
@@ -51,17 +59,6 @@ pub async fn auth(
         }
         // Keep the session's own "登录已失效/已过期，请重新登录" message.
         crate::server::session::verify(&state, request.headers()).await?;
-    } else if matches!(
-        (request.method(), path),
-        (
-            &Method::POST,
-            "/v1/chat/completions" | "/v1/responses" | "/v1/messages" | "/v1/messages/count_tokens"
-        ) | (&Method::GET, "/v1/models")
-    ) {
-        let id = state
-            .api_keys
-            .verify(key.as_deref().ok_or_else(invalid_key)?)?;
-        request.extensions_mut().insert(id);
     } else {
         return Err(invalid_key());
     }
@@ -99,54 +96,5 @@ pub(super) fn extract_api_key(headers: &axum::http::HeaderMap) -> Option<String>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn key_from(pairs: &[(&str, &str)]) -> Option<String> {
-        let mut headers = axum::http::HeaderMap::new();
-        for (name, value) in pairs {
-            headers.insert(
-                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
-                axum::http::HeaderValue::from_str(value).unwrap(),
-            );
-        }
-        extract_api_key(&headers)
-    }
-
-    #[test]
-    fn bearer_header_is_recognized() {
-        assert_eq!(
-            key_from(&[("authorization", "Bearer sk-123")]),
-            Some("sk-123".into())
-        );
-    }
-
-    #[test]
-    fn anthropic_x_api_key_is_recognized() {
-        assert_eq!(key_from(&[("x-api-key", "sk-123")]), Some("sk-123".into()));
-    }
-
-    #[test]
-    fn bearer_wins_over_x_api_key() {
-        assert_eq!(
-            key_from(&[
-                ("authorization", "Bearer openai-key"),
-                ("x-api-key", "anthropic-key")
-            ]),
-            Some("openai-key".into())
-        );
-    }
-
-    #[test]
-    fn missing_or_non_bearer_authorization_falls_through() {
-        // 无头
-        assert_eq!(key_from(&[]), None);
-        // Authorization 存在但不是 Bearer 形式 → 落到 x-api-key(缺失) → None
-        assert_eq!(key_from(&[("authorization", "Basic abc")]), None);
-        // 非 Bearer + x-api-key → 用 x-api-key
-        assert_eq!(
-            key_from(&[("authorization", "Basic abc"), ("x-api-key", "k")]),
-            Some("k".into())
-        );
-    }
-}
+#[path = "../../../tests/unit/server/middleware/auth.rs"]
+mod tests;

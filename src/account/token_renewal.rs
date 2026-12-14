@@ -7,8 +7,7 @@
 //! `refresh_token` 一词保留专指 oauth 凭据本身,不与"刷新"动词混用。
 //!
 //! 协议要点(2026-09-14 真账号实测):
-//!   - POST https://backend.raycast.com/oauth/token,JSON body
-//!     `{grant_type:"refresh_token", refresh_token, client_id}`
+//!   - 请求编码和传输由 `RaycastClient::oauth_token` 负责，本模块处理续期结果。
 //!   - refresh_token 一次一换(rotation):响应带新 refresh_token,旧的立即作废
 //!   - 换新同时会作废旧 access_token —— 所以调用方必须原子写回,否则账号即死
 //!   - `invalid_grant` = refresh_token 已作废(被重新授权过/太久没用),不可恢复
@@ -16,7 +15,7 @@
 use serde::Deserialize;
 
 use crate::account::store::{AccountRow, AccountStore};
-use crate::config::OAUTH_CLIENT_ID;
+use crate::raycast::endpoints::OAUTH_CLIENT_ID;
 
 /// 一次换新的结果。
 #[derive(Debug)]
@@ -156,62 +155,5 @@ async fn renew_token_call(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn renewal_preserves_error_kinds_and_requires_persistence() {
-        use crate::error::GatewayError;
-        let store = AccountStore::new(crate::storage::db::Db::open(":memory:").unwrap());
-        assert!(matches!(
-            persist_outcome(&store, "missing", TokenRenewalOutcome::InvalidGrant),
-            Err(GatewayError::TokenInvalid { .. })
-        ));
-        assert!(matches!(
-            persist_outcome(
-                &store,
-                "missing",
-                TokenRenewalOutcome::Failed("network".into())
-            ),
-            Err(GatewayError::Upstream { status: 502, .. })
-        ));
-        assert!(matches!(
-            persist_outcome(
-                &store,
-                "missing",
-                TokenRenewalOutcome::Renewed {
-                    access_token: "rca_new".into(),
-                    refresh_token: Some("new".into())
-                }
-            ),
-            Err(GatewayError::Internal(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn concurrent_stale_snapshots_reuse_rotated_credentials() {
-        let state = crate::server::state::compact_test_state();
-        let record: crate::account::wire::AccountRecord = serde_json::from_value(serde_json::json!({"user":{"email":"renew@test"},"device_id":"1111111111111111111111111111111111111111111111111111111111111111","access_token":"rca_old","refresh_token":"old"})).unwrap();
-        state.accounts.upsert(&record).unwrap();
-        let old = state.accounts.get("renew@test").unwrap().unwrap();
-        let lock = state.accounts.renewal_lock("renew@test");
-        let guard = lock.lock().await;
-        let a = auto_renew(&state.accounts, &state.dispatcher.client, &old);
-        let b = auto_renew(&state.accounts, &state.dispatcher.client, &old);
-        state
-            .accounts
-            .update_tokens("renew@test", "rca_new", Some("new"))
-            .unwrap();
-        drop(guard);
-        let (a, b) = tokio::join!(a, b);
-        assert_eq!(a.unwrap(), "rca_new");
-        assert_eq!(b.unwrap(), "rca_new");
-    }
-
-    #[test]
-    fn outcome_is_debug() {
-        // 简单保证枚举可打印(日志用)。
-        let o = TokenRenewalOutcome::Failed("x".into());
-        assert!(format!("{o:?}").contains("x"));
-    }
-}
+#[path = "../../tests/unit/account/token_renewal.rs"]
+mod tests;

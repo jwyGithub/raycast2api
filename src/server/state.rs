@@ -109,7 +109,7 @@ impl AppState {
             statistics,
             vision,
             settings,
-            regions: regions.clone(),
+            regions,
             redis: None,
             dispatcher,
             health: BackendHealth::default(),
@@ -133,12 +133,6 @@ impl AppState {
         self.compact = std::mem::take(&mut self.compact).with_redis(redis.clone());
         self.redis = redis;
         self
-    }
-
-    /// 本机地理身份:locale / `<user-preferences>` 在选号前的占位来源。
-    /// dispatcher 选号后会按账号出口探测并幂等改写([`crate::raycast::builder::apply_region`])。
-    pub(crate) fn machine_identity(&self) -> crate::geo::Region {
-        self.regions.machine_identity()
     }
 
     fn models_redis_key(&self) -> Option<(&RedisKv, String)> {
@@ -281,174 +275,15 @@ impl AppState {
 }
 
 #[cfg(test)]
-pub fn test_regions() -> Arc<crate::geo::EgressResolver> {
-    Arc::new(crate::geo::EgressResolver::new(
-        reqwest::Client::new(),
-        crate::geo::machine_region(),
-    ))
-}
+#[path = "../../tests/support/state.rs"]
+mod test_support;
+#[cfg(test)]
+pub(crate) use test_support::{compact_test_state, test_regions};
 
 #[cfg(test)]
-pub(crate) fn compact_test_state() -> SharedState {
-    let db = crate::storage::db::Db::open(":memory:").unwrap();
-    let accounts = Arc::new(AccountStore::new(db.clone()));
-    let statistics = Arc::new(crate::statistics::store::StatisticsStore::new(db.clone()));
-    let log = Arc::new(RequestLogStore::new(db.clone()));
-    let settings = Arc::new(Settings {
-        raycast_signature_secret: "secret".into(),
-        api_key: "test-key".into(),
-        dashboard_password: None,
-        dashboard_session_secret: None,
-        bind_addr: "127.0.0.1:0".parse().unwrap(),
-        bind_addr_dual: None,
-        upstream_timeout_secs: 20,
-        accounts_db: ":memory:".into(),
-    });
-    let client = RaycastClient::new(settings.clone(), statistics.clone());
-    let vision = Arc::new(
-        crate::vision::VisionStore::new(
-            db.clone(),
-            std::env::temp_dir().join(format!("r2a-vision-state-{}", std::process::id())),
-        )
-        .unwrap(),
-    );
-    let mut state = AppState::new(AppDeps {
-        settings,
-        client,
-        accounts,
-        log,
-        statistics,
-        db,
-        regions: test_regions(),
-        vision,
-    })
-    .unwrap();
-    state.models_cache = RwLock::new(Some(ModelsCache {
-        fetched_at: Instant::now(),
-        models: vec![
-            serde_json::from_value(serde_json::json!({
-                "id": "test-model", "model": "test", "provider": "openai", "context": 32,
-                "abilities": {
-                    "tools": {"supported": true},
-                    "reasoning_effort": {"supported": true, "options": ["low", "high"], "default": "high"}
-                }
-            }))
-            .unwrap(),
-        ],
-    }));
-    Arc::new(state)
-}
+#[path = "../../tests/unit/server/state.rs"]
+mod tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn model_aliases_resolve_and_unknown_models_are_rejected() {
-        let state = compact_test_state();
-        state.aliases.create("alias", "test-model").unwrap();
-        state.aliases.create("bad-alias", "missing").unwrap();
-        let model = state.resolve_model("alias").await.unwrap();
-        assert_eq!(
-            (
-                model.id.as_str(),
-                model.provider.as_str(),
-                model.model.as_str()
-            ),
-            ("test-model", "openai", "test")
-        );
-        for model in ["missing", "bad-alias"] {
-            let error = state.resolve_model(model).await.unwrap_err();
-            assert_eq!(
-                error.status_and_message().0,
-                axum::http::StatusCode::NOT_FOUND
-            );
-            assert!(error.to_string().contains(model));
-        }
-    }
-
-    #[tokio::test]
-    async fn model_alias_can_override_an_existing_model_id() {
-        use axum::{
-            Json,
-            body::{Body, to_bytes},
-            extract::State,
-            http::{Request, StatusCode},
-        };
-        use tower::ServiceExt;
-
-        use crate::server::handlers::management::models::{DeleteAliasParams, delete_alias};
-
-        let state = compact_test_state();
-        let opus = "claude-opus-5-5";
-        let sonnet = "claude-sonnet-5-5";
-        let haiku = "claude-haiku-5-5";
-        *state.models_cache.write().await = Some(ModelsCache {
-            fetched_at: Instant::now(),
-            models: [opus, sonnet, haiku]
-                .into_iter()
-                .map(|id| {
-                    serde_json::from_value(serde_json::json!({
-                        "id": id, "model": id, "provider": "anthropic",
-                        "owned_id": format!("anthropic-{id}")
-                    }))
-                    .unwrap()
-                })
-                .collect(),
-        });
-        assert_eq!(state.resolve_model(opus).await.unwrap().model, opus);
-        let app = crate::server::build_router(state.clone());
-        let create = |target| {
-            app.clone().oneshot(
-                Request::post("/v1/models/alias/create")
-                    .header("authorization", "Bearer test-key")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        serde_json::json!({"alias": opus, "model_id": target}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-        };
-        assert_eq!(create(sonnet).await.unwrap().status(), StatusCode::OK);
-        let conflict = create(haiku).await.unwrap();
-        assert_eq!(conflict.status(), StatusCode::BAD_REQUEST);
-        let body = to_bytes(conflict.into_body(), 4096).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            body["message"],
-            format!("映射「{opus}」已指向「{sonnet}」,请先删除原映射,再重新添加")
-        );
-        assert_eq!(state.resolve_model(opus).await.unwrap().model, sonnet);
-        let reopened = ModelAliasStore::new(state.db.clone());
-        assert_eq!(reopened.resolve(opus).as_deref(), Some(sonnet));
-        delete_alias(
-            State(state.clone()),
-            Json(DeleteAliasParams { alias: opus.into() }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(state.resolve_model(opus).await.unwrap().model, opus);
-
-        state
-            .aliases
-            .create(opus, "anthropic-claude-sonnet-5-5")
-            .unwrap();
-        let response = create(sonnet).await.unwrap();
-        assert!(response.status().is_success());
-        assert_eq!(state.resolve_model(opus).await.unwrap().model, sonnet);
-        let reopened = ModelAliasStore::new(state.db.clone());
-        assert_eq!(reopened.resolve(opus).as_deref(), Some(sonnet));
-    }
-
-    #[tokio::test]
-    async fn failed_model_refresh_keeps_known_model_instead_of_default() {
-        let mut state = compact_test_state();
-        let inner = Arc::get_mut(&mut state).unwrap();
-        inner.expire_models_l1();
-        let model = state.resolve_model("test-model").await.unwrap();
-        assert_eq!(
-            (model.provider.as_str(), model.model.as_str()),
-            ("openai", "test")
-        );
-    }
-}
+#[path = "../../tests/unit/server/model_cache_redis.rs"]
+mod redis_tests;

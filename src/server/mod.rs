@@ -4,6 +4,7 @@
 pub mod compact;
 pub mod handlers;
 pub mod health;
+mod image_generation;
 pub mod middleware;
 pub mod page;
 pub mod pipeline;

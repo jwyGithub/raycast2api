@@ -116,24 +116,9 @@ macro_rules! emit_inner {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn background_id_is_dash() {
-        // 不在请求作用域内 → current_request_id 返回 "-"。
-        assert_eq!(current_request_id(), BACKGROUND_REQUEST_ID);
-        assert!(!in_request_scope());
-    }
-}
+#[path = "../../tests/unit/log/trace.rs"]
+mod tests;
 
 #[cfg(test)]
-mod macro_tests {
-    /// 编译期验证宏在 crate 内可用 + 消息格式正确。
-    #[test]
-    fn macros_compile_and_format() {
-        // 后台作用域:不该 panic,只发日志。
-        crate::trace_info!("trace-test", "hello {} = {}", 1 + 1, "world");
-        crate::trace_warn!("trace-test", "warning {}", 42);
-    }
-}
+#[path = "../../tests/unit/log/trace_macros.rs"]
+mod macro_tests;

@@ -3,33 +3,9 @@ use super::plan::*;
 use super::*;
 use crate::core::message::{Message, Role};
 use crate::core::request::CanonicalRequest;
-use crate::server::state::SharedState;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-async fn plan_for_test(state: &SharedState, request: &CanonicalRequest) -> Compaction {
-    match state.resolve_model(&request.model).await {
-        Ok(model) => plan(&state.compact, request, &model).await,
-        Err(_) => Compaction::NotNeeded,
-    }
-}
-
-/// Inspect an incoming request and, when the conversation has outgrown the
-/// model's context window, rewrite it into the compacted form. `send` runs a
-/// model completion (used for the summarization call itself).
-async fn maybe_compact(
-    state: &SharedState,
-    request: CanonicalRequest,
-    send: impl FnOnce(
-        CanonicalRequest,
-    ) -> futures_util::future::BoxFuture<
-        'static,
-        Result<String, crate::error::GatewayError>,
-    >,
-) -> Result<CanonicalRequest, crate::error::GatewayError> {
-    let plan = plan_for_test(state, &request).await;
-    apply(&state.compact, request, plan, send).await
-}
-
+use super::test_support::*;
 use crate::core::protocol::Protocol;
 use crate::core::tools::ToolDef;
 
@@ -559,6 +535,3 @@ async fn failed_or_empty_summary_does_not_poison_cache() {
         assert!(state.compact.cached_summary(&original).await.is_none());
     }
 }
-
-#[path = "../../../tests/unit/compact_redis.rs"]
-mod redis_tests;

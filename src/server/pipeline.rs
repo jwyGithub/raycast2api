@@ -1,19 +1,9 @@
-//! The protocol-agnostic request pipeline — component ① orchestration.
-//!
-//! Every entry handler funnels through [`run`], which owns the flow that is the
-//! same for every client protocol: resolve the client-facing model to a Raycast
-//! `provider`/`model`, build the upstream request (④), send it, and turn the
-//! response into canonical events (⑦). From there the route's chosen
-//! [`OutboundAdapter`] (⑤) serializes the result in the caller's protocol —
-//! streaming the events directly, or folding them into a [`CanonicalResponse`]
-//! for the non-streaming path.
-//!
-//! `run` is generic over the outbound adapter and names no protocol itself, so
-//! adding a protocol is just a new handler that selects its adapters; this glue
-//! stays untouched.
+//! Admit canonical requests, prepare the shared upstream event stream, and render client responses.
+//! Responses streaming can open before compaction and uses the same `events` path for inference.
 
 use axum::response::Response;
 use futures_util::{Stream, StreamExt};
+use std::sync::Arc;
 
 use crate::core::event::CanonicalEvent;
 use crate::core::request::CanonicalRequest;
@@ -21,9 +11,10 @@ use crate::core::response::CanonicalResponse;
 use crate::error::GatewayError;
 use crate::key::{Accounting, Permit};
 use crate::protocol::OutboundAdapter;
-use crate::raycast::builder::{build_chat_request, model_supports_image_generation};
+use crate::raycast::builder::build_chat_request;
+use crate::raycast::capabilities::{model_supports_image_generation, model_vision_formats};
 use crate::raycast::wire::RaycastRawModel;
-use crate::statistics::{Attempt, CallContext, REQUEST_CONTEXT};
+use crate::statistics::{Attempt, CallContext, CallType, REQUEST_CONTEXT};
 
 use super::compact::UsageKey;
 use super::state::SharedState;
@@ -32,47 +23,19 @@ use super::state::SharedState;
 /// protocol selected by outbound adapter `O`.
 pub(crate) async fn run<O: OutboundAdapter>(
     state: &SharedState,
-    request: CanonicalRequest,
+    mut request: CanonicalRequest,
     model: &RaycastRawModel,
     accounting: Option<Accounting>,
 ) -> Result<Response, GatewayError> {
-    // 先按模型能力筛选图片；远程 URL 留到选号后，使用该账号的出口下载。
-    let mut request = request;
-    // Vision gating mirrors the real client: a model without `abilities.vision`
-    // gets every image attachment stripped and an omission placeholder in its
-    // place — no upload is attempted (B1 in doc/multimodal-images-2026-11-21.md).
-    let vision = model_vision_formats(model);
-    for message in &mut request.messages {
-        if message.attachments.is_empty() {
-            continue;
-        }
-        let kept: Vec<_> = message
-            .attachments
-            .iter()
-            .filter(|a| match a {
-                crate::core::message::Attachment::Inline { media_type, .. } => {
-                    vision.contains(&media_type.as_str())
-                }
-                crate::core::message::Attachment::Remote { .. } => !vision.is_empty(),
-            })
-            .cloned()
-            .collect();
-        let dropped = message.attachments.len() - kept.len();
-        message.attachments = kept;
-        if dropped > 0 {
-            for _ in 0..dropped {
-                message.text.push(' ');
-                message
-                    .text
-                    .push_str(crate::core::message::IMAGE_OMITTED_PLACEHOLDER);
-            }
-            crate::trace_info!(
-                "inference",
-                "image attachments dropped: model lacks vision support (dropped={dropped})"
-            );
-        }
-    }
-    let events = events(state, &request, model, "inference", accounting, None, None).await?;
+    let events = events(
+        state,
+        &mut request,
+        model,
+        CallType::Inference,
+        accounting,
+        None,
+    )
+    .await?;
     let client_model = request.model.clone();
 
     if request.stream {
@@ -96,24 +59,35 @@ pub(crate) async fn admit(
     requested: &str,
 ) -> Result<(RaycastRawModel, Option<(Permit, Accounting)>), GatewayError> {
     let model = state.resolve_model(requested).await?;
-    let key = REQUEST_CONTEXT
+    let admission = admit_model(state, &model, requested, managed_key())?;
+    Ok((model, admission))
+}
+
+pub(super) fn managed_key() -> Option<crate::key::KeyId> {
+    REQUEST_CONTEXT
         .try_with(|context| context.managed_key_id.clone())
         .ok()
-        .flatten();
-    let admission = key
-        .map(|id| -> Result<_, GatewayError> {
-            let (permit, required) = state.api_keys.admit(&id, &model.id, requested)?;
-            Ok((
-                permit,
-                Accounting {
-                    store: state.api_keys.clone(),
-                    id,
-                    required,
-                },
-            ))
-        })
-        .transpose()?;
-    Ok((model, admission))
+        .flatten()
+}
+
+pub(super) fn admit_model(
+    state: &SharedState,
+    model: &RaycastRawModel,
+    requested: &str,
+    key: Option<crate::key::KeyId>,
+) -> Result<Option<(Permit, Accounting)>, GatewayError> {
+    key.map(|id| -> Result<_, GatewayError> {
+        let (permit, required) = state.api_keys.admit(&id, &model.id, requested)?;
+        Ok((
+            permit,
+            Accounting {
+                store: state.api_keys.clone(),
+                id,
+                required,
+            },
+        ))
+    })
+    .transpose()
 }
 
 pub(crate) fn hold_permit(response: Response, permit: Option<Permit>) -> Response {
@@ -127,32 +101,6 @@ pub(crate) fn hold_permit(response: Response, permit: Option<Permit>) -> Respons
         while let Some(chunk) = chunks.next().await { yield chunk; }
     };
     Response::from_parts(parts, axum::body::Body::from_stream(stream))
-}
-
-/// The selected model's accepted image formats (`abilities.vision.formats` in
-/// the raw model extra). Empty when the model has no vision support.
-fn model_vision_formats(model: &RaycastRawModel) -> Vec<&'static str> {
-    const SUPPORTED: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
-    let Some(formats) = model.extra.get("abilities").and_then(|a| a.get("vision")) else {
-        return Vec::new();
-    };
-    // Two shapes exist in the wild: `vision: {formats: [...]}` (backend
-    // catalog) and `vision: {supported: true}` (BYOK mapping). Treat a bare
-    // `supported: true` as accepting every format we know.
-    if formats.get("supported").and_then(|s| s.as_bool()) == Some(true) {
-        return SUPPORTED.to_vec();
-    }
-    formats
-        .get("formats")
-        .and_then(|f| f.as_array())
-        .map(|array| {
-            array
-                .iter()
-                .filter_map(|f| f.as_str())
-                .filter_map(|f| SUPPORTED.iter().find(|s| s == &&f).copied())
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 pub(crate) async fn run_admitted<O: OutboundAdapter>(
@@ -172,29 +120,26 @@ pub(crate) fn reserve_attempt(
     request: &CanonicalRequest,
     model: &RaycastRawModel,
     accounting: Option<&Accounting>,
-) -> Result<Option<Attempt>, GatewayError> {
+) -> Result<Option<Arc<Attempt>>, GatewayError> {
     let Some(key) = accounting.filter(|key| key.required && !request.compaction_trigger) else {
         return Ok(None);
     };
-    let mut call = CallContext::new(request, &model.provider, &model.model, "inference");
+    let mut call = CallContext::new(request, &model.provider, &model.model, CallType::Inference);
     call.accounting = Some(key.clone());
-    Attempt::reserve(state.statistics.clone(), &call)
+    Attempt::start(state.statistics.clone(), &call, None)
         .map(Some)
         .ok_or(GatewayError::UsageTrackingUnavailable)
 }
 
 /// Open the shared upstream path without choosing a client response renderer.
-/// `force_image_endpoint` pins the image-generation tool set to one endpoint
-/// (dashboard 生图管理); `None` keeps the default full set.
 pub(crate) async fn events(
     state: &SharedState,
-    request: &CanonicalRequest,
+    request: &mut CanonicalRequest,
     target: &RaycastRawModel,
-    call_type: &'static str,
+    call_type: CallType,
     accounting: Option<Accounting>,
-    reserved: Option<Attempt>,
-    force_image_endpoint: Option<&str>,
-) -> Result<impl Stream<Item = CanonicalEvent> + Send + 'static, GatewayError> {
+    reserved: Option<Arc<Attempt>>,
+) -> Result<impl Stream<Item = CanonicalEvent> + Send + 'static + use<>, GatewayError> {
     let (provider, model) = (&target.provider, &target.model);
     crate::trace_info!(
         "inference",
@@ -211,19 +156,31 @@ pub(crate) async fn events(
     // Image-generation tool injection is an inference-time mirror of the
     // client preset; the compaction/summarize call is a deliberately plain
     // completion and must not carry the remote tool.
-    let image_gen = (call_type == "inference") && model_supports_image_generation(target);
+    let image_gen = (call_type == CallType::Inference) && model_supports_image_generation(target);
     // locale/timezone 先用本机身份占位;dev 网关按账号选代理,真实出口在
     // dispatcher 选号后才知道——send_chat 会按账号出口探测并幂等改写
     // (builder::apply_region),此处不探测。
-    let region = state.machine_identity();
-    let mut raycast_request = build_chat_request(request, provider, model, &region, image_gen);
-    raycast_request.image_formats = model_vision_formats(target)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    if let Some(endpoint) = force_image_endpoint {
-        crate::raycast::builder::pin_image_tool(&mut raycast_request.tools, endpoint);
+    let formats = model_vision_formats(target);
+    if call_type == CallType::Inference {
+        for message in &mut request.messages {
+            let before = message.attachments.len();
+            message.attachments.retain(|attachment| match attachment {
+                crate::core::message::Attachment::Inline { media_type, .. } => {
+                    formats.contains(&media_type.as_str())
+                }
+                crate::core::message::Attachment::Remote { .. } => !formats.is_empty(),
+            });
+            for _ in message.attachments.len()..before {
+                message.text.push(' ');
+                message
+                    .text
+                    .push_str(crate::core::message::IMAGE_OMITTED_PLACEHOLDER);
+            }
+        }
     }
+    let region = state.regions.machine_identity();
+    let mut raycast_request = build_chat_request(request, provider, model, &region, image_gen);
+    raycast_request.image_formats = formats.into_iter().map(str::to_owned).collect();
     let mut call = CallContext::new(request, provider, model, call_type);
     call.accounting = accounting;
     let usage_key = UsageKey::new(request);
@@ -257,12 +214,8 @@ pub(crate) async fn events(
     ))
 }
 
-/// Public wrapper for the dashboard's 生图管理 (model + endpoint pickers):
-/// same ability check as [`model_supports_image_generation`], exposed for
-/// the management handler.
-pub fn model_supports_image_generation_public(model: &RaycastRawModel) -> bool {
-    model_supports_image_generation(model)
-}
+// Compatibility with the previously exported dashboard helper.
+pub use crate::raycast::capabilities::model_supports_image_generation as model_supports_image_generation_public;
 
 fn track_usage(
     state: SharedState,
@@ -295,18 +248,16 @@ async fn aggregate(
     let mut response = CanonicalResponse::default();
 
     while let Some(event) = events.next().await {
-        match event {
+        match crate::protocol::chat_content(event) {
             CanonicalEvent::TextDelta(text) => response.text.push_str(&text),
             CanonicalEvent::ReasoningDelta(text) => response.reasoning.push_str(&text),
             CanonicalEvent::ThoughtSignature(signature) => {
                 response.thought_signature = Some(signature)
             }
             CanonicalEvent::ToolCall(call) => response.tool_calls.push(call),
-            // Unreachable: decode_events converts ImageGenerated to a
-            // markdown TextDelta before the adapter sees it. Start marker
-            // carries nothing to aggregate.
+            // chat_content renders image results as text. The start marker carries no content.
             CanonicalEvent::ImageGenerationStarted { .. } => {}
-            CanonicalEvent::ImageGenerated { .. } => {}
+            CanonicalEvent::ImageGenerated { .. } | CanonicalEvent::ImageFetched { .. } => {}
             CanonicalEvent::Finish { reason, usage } => {
                 response.finish_reason = reason;
                 response.usage = usage;
@@ -321,77 +272,5 @@ async fn aggregate(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::core::{
-        message::{Message, Role},
-        protocol::Protocol,
-        response::FinishReason,
-        usage::Usage,
-    };
-
-    #[tokio::test]
-    async fn finish_records_input_usage_and_preserves_client_usage_for_both_paths() {
-        for streaming in [false, true] {
-            let state = super::super::state::compact_test_state();
-            let mut request = CanonicalRequest::new(Protocol::Responses, "test-model");
-            request.stream = streaming;
-            request.messages = vec![Message::text(Role::User, "seed")];
-            let usage = Usage {
-                input_tokens: 46_690,
-                output_tokens: 1411,
-                cached_tokens: 42_122,
-            };
-            let source = vec![
-                CanonicalEvent::TextDelta("done".into()),
-                CanonicalEvent::Finish {
-                    reason: FinishReason::Stop,
-                    usage,
-                },
-            ];
-            let events = track_usage(
-                state.clone(),
-                UsageKey::new(&request),
-                futures_util::stream::iter(source.clone()),
-            );
-            if streaming {
-                assert_eq!(events.collect::<Vec<_>>().await, source);
-            } else {
-                let response = aggregate(events).await.unwrap();
-                assert_eq!(response.text, "done");
-                assert_eq!(response.usage, usage);
-            }
-            request.messages.extend([
-                Message::text(Role::Assistant, "done"),
-                Message::text(Role::User, "next"),
-            ]);
-            assert_eq!(state.compact.estimate_tokens(&request).await, Some(46_692));
-        }
-    }
-
-    #[tokio::test]
-    async fn errors_and_missing_usage_do_not_create_measurements() {
-        for terminal in [
-            None,
-            Some(CanonicalEvent::Error {
-                status: 502,
-                message: "failed".into(),
-            }),
-            Some(CanonicalEvent::Finish {
-                reason: FinishReason::Stop,
-                usage: Usage::default(),
-            }),
-        ] {
-            let state = super::super::state::compact_test_state();
-            let mut request = CanonicalRequest::new(Protocol::Responses, "test-model");
-            request.messages = vec![Message::text(Role::User, "seed")];
-            let events = track_usage(
-                state.clone(),
-                UsageKey::new(&request),
-                futures_util::stream::iter(terminal),
-            );
-            let _: Vec<_> = events.collect().await;
-            assert_eq!(state.compact.estimate_tokens(&request).await, None);
-        }
-    }
-}
+#[path = "../../tests/unit/server/pipeline.rs"]
+mod tests;

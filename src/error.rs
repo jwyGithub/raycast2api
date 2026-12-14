@@ -11,6 +11,10 @@ use serde::Serialize;
 pub enum GatewayError {
     /// The client sent an invalid request (400).
     BadRequest(String),
+    InvalidParameter {
+        param: String,
+        message: String,
+    },
     /// Missing or invalid gateway API key (401).
     Unauthorized(String),
     /// Unknown route (404).
@@ -72,7 +76,7 @@ impl GatewayError {
     /// Map the error to an HTTP status, an OpenAI error `type`, and a message.
     fn parts(&self) -> (StatusCode, &'static str, String) {
         match self {
-            GatewayError::BadRequest(m) => {
+            GatewayError::BadRequest(m) | GatewayError::InvalidParameter { message: m, .. } => {
                 (StatusCode::BAD_REQUEST, "invalid_request_error", m.clone())
             }
             GatewayError::Unauthorized(m) => {
@@ -171,6 +175,8 @@ struct ErrorDetail {
     #[serde(rename = "type")]
     kind: &'static str,
     code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    param: Option<String>,
 }
 
 impl IntoResponse for GatewayError {
@@ -189,7 +195,12 @@ impl IntoResponse for GatewayError {
             error: ErrorDetail {
                 message,
                 kind,
+                param: match &self {
+                    GatewayError::InvalidParameter { param, .. } => Some(param.clone()),
+                    _ => None,
+                },
                 code: match &self {
+                    GatewayError::InvalidParameter { .. } => Some("invalid_value"),
                     GatewayError::Admission { code, .. } => Some(code),
                     GatewayError::UsageTrackingUnavailable => Some("usage_tracking_unavailable"),
                     _ => None,
@@ -280,39 +291,5 @@ impl From<serde_json::Error> for GatewayError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::GatewayError;
-
-    #[tokio::test]
-    async fn reqwest_error_keeps_source_chain() {
-        let e = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .get("http://127.0.0.1:1/")
-            .send()
-            .await
-            .unwrap_err();
-        let head = format!("upstream request error: {e}");
-        let error = GatewayError::from(e);
-        let GatewayError::Upstream {
-            status: 502,
-            message,
-        } = &error
-        else {
-            panic!("expected Upstream 502, got {error:?}");
-        };
-        assert!(message.len() > head.len(), "chain missing: {message}");
-        println!("{message}");
-        assert_eq!(
-            axum::response::IntoResponse::into_response(error).status(),
-            axum::http::StatusCode::BAD_GATEWAY
-        );
-    }
-
-    #[test]
-    fn reqwest_builder_error_stays_internal() {
-        let e = reqwest::Client::new().get("not a url").build().unwrap_err();
-        assert!(matches!(GatewayError::from(e), GatewayError::Internal(_)));
-    }
-}
+#[path = "../tests/unit/error.rs"]
+mod tests;

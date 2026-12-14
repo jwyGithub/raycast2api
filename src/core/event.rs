@@ -28,10 +28,13 @@ pub enum CanonicalEvent {
         size: Option<String>,
         count: Option<u32>,
     },
-    /// A generated image is ready at `url`. The stream layer resolves this
-    /// into a client-renderable form (markdown with a data URL after fetching
-    /// the bytes) — parser stays synchronous, the fetch lives in the stream.
+    /// Upstream image location, also usable as a fallback when the download fails.
     ImageGenerated { url: String },
+    /// Downloaded image and its original location, before protocol presentation.
+    ImageFetched {
+        url: String,
+        image: super::image::ImageData,
+    },
     /// The terminating event carrying the finish reason and usage.
     Finish { reason: FinishReason, usage: Usage },
     /// An upstream failure delivered *inside* a 200 SSE stream (e.g. a

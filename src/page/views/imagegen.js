@@ -10,6 +10,46 @@ const endpointLabels = {
     nano_banana_lite: 'nano_banana_lite'
 };
 
+// A network chunk may end in the middle of a UTF-8 character, a line or a CRLF pair.
+async function* generationEvents(body) {
+    if (!body) throw new Error('生图响应没有事件流。');
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let event = '';
+    let data = [];
+    let ended = false;
+    try {
+        while (!ended) {
+            const { value, done } = await reader.read();
+            ended = done;
+            buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+            const endings = /\r\n|\r|\n/g;
+            let start = 0;
+            for (let end; (end = endings.exec(buffer)); ) {
+                if (!done && end[0] === '\r' && endings.lastIndex === buffer.length) break;
+                const line = buffer.slice(start, end.index);
+                start = endings.lastIndex;
+                if (line === '') {
+                    if (data.length) yield { event: event || 'message', payload: JSON.parse(data.join('\n')) };
+                    event = '';
+                    data = [];
+                } else {
+                    const colon = line.indexOf(':');
+                    const name = colon < 0 ? line : line.slice(0, colon);
+                    const field = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
+                    if (name === 'event') event = field;
+                    if (name === 'data') data.push(field);
+                }
+            }
+            buffer = buffer.slice(start);
+        }
+    } finally {
+        if (!ended) await reader.cancel().catch(() => {});
+        reader.releaseLock();
+    }
+}
+
 class ImageGenPanel extends LitElement {
     static properties = {
         request: { attribute: false },
@@ -22,7 +62,9 @@ class ImageGenPanel extends LitElement {
         account: { state: true },
         prompt: { state: true },
         generating: { state: true },
-        result: { state: true }
+        result: { state: true },
+        preview: { state: true },
+        failure: { state: true }
     };
     constructor() {
         super();
@@ -36,7 +78,9 @@ class ImageGenPanel extends LitElement {
             account: '',
             prompt: '',
             generating: false,
-            result: null
+            result: null,
+            preview: '',
+            failure: ''
         });
     }
     createRenderRoot() {
@@ -78,27 +122,68 @@ class ImageGenPanel extends LitElement {
         if (!found) return email;
         return found.proxy === 'direct' ? email : `${email}（${found.proxy}）`;
     }
+    clear() {
+        this.controller?.abort();
+        this.controller = null;
+        if (this.preview) URL.revokeObjectURL(this.preview);
+        this.preview = '';
+        this.result = null;
+        this.failure = '';
+        this.generating = false;
+    }
+    disconnectedCallback() {
+        super.disconnectedCallback();
+        this.clear();
+    }
     async generate() {
         if (this.generating) return;
         if (!this.prompt.trim()) {
             message('请输入生图提示词。');
             return;
         }
+        this.clear();
+        const controller = this.controller = new AbortController();
+        const { signal } = controller;
         this.generating = true;
         try {
-            const result = await this.request('generations', {
+            const response = await this.request('workbench/generations', {
                 endpoint: this.endpoint,
                 prompt: this.prompt.trim(),
                 ...(this.model ? { model: this.model } : {}),
                 ...(this.effort ? { effort: this.effort } : {}),
                 ...(this.account ? { account: this.account } : {})
-            });
-            this.result = result;
-            message('生成成功', 'success');
+            }, { accept: 'text/event-stream', signal });
+            for await (const { event, payload } of generationEvents(response.body)) {
+                if (signal.aborted) return;
+                if (event === 'error') throw new Error(payload.message || '生成失败');
+                if (event === 'started') {
+                    this.result = payload;
+                } else if (event === 'image') {
+                    if (!/^\/v1\/vision\/images\/[0-9a-f]{32}$/.test(payload.image_url)) throw new Error('工作台返回了无效的图片地址。');
+                    const blob = await this.request(payload.image_url, undefined, { accept: 'image/*', method: 'GET', signal });
+                    if (signal.aborted) return;
+                    const previous = this.preview;
+                    this.preview = URL.createObjectURL(blob);
+                    if (previous) URL.revokeObjectURL(previous);
+                    this.result = { ...this.result, ...payload };
+                } else if (event === 'completed') {
+                    if (!this.preview || this.result.image_url !== payload.image_url) throw new Error('生成结束，但没有收到对应的图片。');
+                    this.result = { ...this.result, ...payload };
+                    message('生成成功', 'success');
+                    return;
+                }
+            }
+            throw new Error('生图连接在完成前中断。');
         } catch (error) {
-            message(error.message || '生成失败');
+            if (!signal.aborted) {
+                this.failure = error.message || '生成失败';
+                message(this.failure);
+            }
         } finally {
-            this.generating = false;
+            if (this.controller === controller) {
+                this.controller = null;
+                this.generating = false;
+            }
         }
     }
     usd(value) {
@@ -207,10 +292,11 @@ class ImageGenPanel extends LitElement {
                   `
                 : ''}
             <div class="relative mt-3 grid min-h-64 flex-1 place-items-center rounded-lg border border-line bg-slate-50">
-                ${result
-                    ? html`<img src=${result.image_data_url} alt="生成的图片" class="absolute inset-0 h-full w-full object-contain p-3" />`
-                    : html`<p class="text-xs text-muted" role="status">${this.generating ? '正在生成图片…' : '生成的图片会显示在这里'}</p>`}
+                ${this.preview
+                    ? html`<img src=${this.preview} alt="生成的图片" class="absolute inset-0 h-full w-full object-contain p-3" />`
+                    : html`<p class="text-xs text-muted" role="status">${this.failure || (this.generating ? '正在生成图片…' : '生成的图片会显示在这里')}</p>`}
             </div>
+            ${this.failure && this.preview ? html`<p role="alert" class="mt-2 text-xs text-muted">${this.failure}</p>` : ''}
         </section>`;
     }
 }

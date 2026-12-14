@@ -24,9 +24,11 @@
 | --- | --- |
 | 全局 Key | 必须在 `config.json` 中配置。可访问管理和推理接口，绕过托管 Key 的有效期、额度、模型白名单和单 Key 并发限制；网关原有的全局并发保护仍生效 |
 | 控制台 Session | 可访问管理接口，沿用现有 Cookie 和 `X-Dashboard-Request: 1` 校验；不能作为推理凭证 |
-| 托管 Key | 仅允许 `POST /v1/chat/completions`、`POST /v1/responses`、`POST /v1/messages`、`GET /v1/models` |
+| 托管 Key | 仅允许 `POST /v1/chat/completions`、`POST /v1/responses`、`POST /v1/messages`、`POST /v1/messages/count_tokens`、`POST /v1/images/generations` 和 `GET /v1/models` |
 
 API Key 继续接受 `Authorization: Bearer <key>` 和 `x-api-key: <key>`；同时存在时沿用 Bearer 优先。托管 Key 按方法与路径精确匹配，不能访问 `/v1/models/list`、`/v1/models/alias/*`、账号导出或 `/v1/api-keys/*`。`HEAD /v1/models` 虽会被路由层当作 `GET` 处理，但方法不是精确的 `GET`，托管 Key 同样拒绝（全局 Key 行为不变）。公开探针、登录和会话生命周期接口沿用原有规则。
+
+Images 以执行图像工具的对话模型 ID 校验模型白名单。同一引擎有多个执行模型时选择当前 Key 有权使用的模型。工作台路径 `/v1/images/workbench/generations` 使用管理鉴权。
 
 ### 准入顺序与并发槽
 

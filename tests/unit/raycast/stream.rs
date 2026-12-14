@@ -1,0 +1,570 @@
+use super::*;
+use crate::{core::message::ToolCall, storage::db::Db};
+use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[tokio::test]
+async fn large_output_is_preserved_without_retry() {
+    let text = "x".repeat(2 * 1024 * 1024 + 1);
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[json!({"text":text})]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || panic!("oversized output must not be replayed"),
+    )
+    .collect()
+    .await;
+    assert_eq!(events[0], CanonicalEvent::TextDelta(text));
+    assert!(matches!(
+        events.last(),
+        Some(CanonicalEvent::Error { status: 502, .. })
+    ));
+}
+
+fn log() -> Arc<RequestLogStore> {
+    Arc::new(RequestLogStore::new(Db::open(":memory:").unwrap()))
+}
+
+fn response(payloads: &[serde_json::Value]) -> reqwest::Response {
+    let body: String = payloads.iter().map(|p| format!("data: {p}\n\n")).collect();
+    reqwest::Response::from(
+        axum::http::Response::builder()
+            .status(200)
+            .body(reqwest::Body::from(body))
+            .unwrap(),
+    )
+}
+
+fn finish() -> serde_json::Value {
+    json!({"finish_reason":"stop","usage":{"input_tokens":1,"output_tokens":2}})
+}
+
+/// gemini 收尾形状(2026-12-07 抓包):finish 帧不带 usage,token 数挂在
+/// `{"complete":true}` 哨兵帧上。Finish 必须合并到迟到 usage 才下发。
+#[tokio::test]
+async fn finish_without_usage_waits_for_late_usage_on_sentinel() {
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[
+            json!({"text":"calling tool"}),
+            json!({"finish_reason":"tool_calls","text":"","tool_calls":[
+                {"id":"call_1","name":"Bash","arguments":"{}"}
+            ]}),
+            json!({"complete":true,"usage":{"input_tokens":5041,"output_tokens":996}}),
+        ]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || panic!("a held finish must not be misread as truncation"),
+    )
+    .collect()
+    .await;
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(events[0], text("calling tool"));
+    assert!(matches!(&events[1], CanonicalEvent::ToolCall(c) if c.id == "call_1"));
+    assert!(
+        matches!(&events[2], CanonicalEvent::Finish { reason: FinishReason::ToolCalls, usage }
+                if usage.input_tokens == 5041 && usage.output_tokens == 996),
+        "{events:?}"
+    );
+}
+
+/// 迟到 usage 成独立帧(非哨兵):同样要合并。
+#[tokio::test]
+async fn finish_without_usage_waits_for_late_usage_on_dedicated_frame() {
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[
+            json!({"text":"hi"}),
+            json!({"finish_reason":"stop"}),
+            json!({"usage":{"input_tokens":100,"output_tokens":50,"cached_tokens":10}}),
+        ]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || panic!("a held finish must not be misread as truncation"),
+    )
+    .collect()
+    .await;
+    assert!(
+        matches!(&events.last(), Some(CanonicalEvent::Finish { usage, .. })
+                if usage.input_tokens == 100 && usage.output_tokens == 50 && usage.cached_tokens == 10),
+        "{events:?}"
+    );
+}
+
+/// 流尾也没等来 usage 帧:挂起的 Finish 原样下发(零 usage),不断流。
+#[tokio::test]
+async fn held_finish_flushes_at_stream_end_without_usage() {
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[json!({"text":"done"}), json!({"finish_reason":"stop"})]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || panic!("a held finish must not be misread as truncation"),
+    )
+    .collect()
+    .await;
+    assert!(
+        matches!(events.last(), Some(CanonicalEvent::Finish { reason: FinishReason::Stop, usage })
+                if usage.is_empty()),
+        "{events:?}"
+    );
+}
+
+/// 哨兵帧自带 usage(gemini 无 finish_reason 的生图收尾变体):Finish 带 usage 下发。
+#[tokio::test]
+async fn complete_sentinel_with_usage_yields_nonempty_finish() {
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[json!({"complete":true,"usage":{"input_tokens":9,"output_tokens":4}})]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || panic!("a held finish must not be misread as truncation"),
+    )
+    .collect()
+    .await;
+    assert!(
+        matches!(events.last(), Some(CanonicalEvent::Finish { usage, .. })
+                if usage.input_tokens == 9 && usage.output_tokens == 4),
+        "{events:?}"
+    );
+}
+
+/// 挂起 Finish 后,后续无 usage 的哨兵帧(如 `{"complete":true}`)不得
+/// 穿透:它若成为适配器看到的第一个 Finish,流会以错误的 reason(Stop)
+/// 结束,且挂起帧携带的真实 reason(如 tool_calls)丢失。空 Finish
+/// 必须被丢弃,由 EOF 处刷新挂起帧。
+#[tokio::test]
+async fn empty_usage_finish_after_held_finish_does_not_penetrate() {
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[
+            json!({"text":"calling tool"}),
+            json!({"finish_reason":"tool_calls","text":"","tool_calls":[
+                {"id":"call_1","name":"Bash","arguments":"{}"}
+            ]}),
+            json!({"complete":true}),
+        ]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || panic!("a held finish must not be misread as truncation"),
+    )
+    .collect()
+    .await;
+    assert!(
+        matches!(events.last(), Some(CanonicalEvent::Finish { reason: FinishReason::ToolCalls, usage })
+                if usage.is_empty()),
+        "held frame's reason must survive a trailing empty finish: {events:?}"
+    );
+}
+
+fn text(s: &str) -> CanonicalEvent {
+    CanonicalEvent::TextDelta(s.into())
+}
+
+#[tokio::test]
+async fn statistics_keep_truncated_attempt_separate_from_successful_retry() {
+    let state = crate::server::state::compact_test_state();
+    let request = crate::core::request::CanonicalRequest::new(
+        crate::core::protocol::Protocol::Responses,
+        "client",
+    );
+    let call = crate::statistics::CallContext::new(
+        &request,
+        "openai",
+        "upstream",
+        crate::statistics::CallType::Compact,
+    );
+    let first = crate::statistics::Attempt::start(
+        state.statistics.clone(),
+        &call,
+        Some("first@example.com"),
+    )
+    .unwrap();
+    let mut first_response = response(&[]);
+    first.set_http_status(200);
+    first_response.extensions_mut().insert(first);
+    let second = crate::statistics::Attempt::start(
+        state.statistics.clone(),
+        &call,
+        Some("retry@example.com"),
+    )
+    .unwrap();
+    let mut second_response = response(&[json!({"text":"partial done"}), finish()]);
+    second.set_http_status(200);
+    second_response.extensions_mut().insert(second);
+    let events: Vec<_> = canonical_events_with_retry(
+        first_response,
+        state.log.clone(),
+        std::time::Duration::from_secs(1),
+        move || Box::pin(async move { Ok(second_response) }),
+    )
+    .collect()
+    .await;
+    assert!(matches!(events.last(), Some(CanonicalEvent::Finish { .. })));
+    let page = state.statistics.list(&Default::default()).unwrap();
+    assert_eq!(page.total, 2);
+    let interrupted = page
+        .items
+        .iter()
+        .find(|row| row.account_email == "first@example.com")
+        .unwrap();
+    assert_eq!(interrupted.status, "interrupted");
+    assert!(
+        interrupted
+            .error_message
+            .as_deref()
+            .unwrap()
+            .contains("EOF"),
+        "{:?}",
+        interrupted.error_message
+    );
+    assert!(interrupted.usage_json.is_none());
+    let completed = page
+        .items
+        .iter()
+        .find(|row| row.account_email == "retry@example.com")
+        .unwrap();
+    assert_eq!(completed.status, "completed");
+    assert!(completed.usage_json.is_some());
+    assert_eq!(interrupted.request_id, completed.request_id);
+    assert_eq!(completed.call_type, "compact");
+}
+
+#[tokio::test]
+async fn read_timeout_is_reported_as_exit_reason() {
+    let state = crate::server::state::compact_test_state();
+    let request = crate::core::request::CanonicalRequest::new(
+        crate::core::protocol::Protocol::Responses,
+        "client",
+    );
+    let call = crate::statistics::CallContext::new(
+        &request,
+        "openai",
+        "upstream",
+        crate::statistics::CallType::Inference,
+    );
+    let attempt = crate::statistics::Attempt::start(
+        state.statistics.clone(),
+        &call,
+        Some("slow@example.com"),
+    )
+    .unwrap();
+    let mut stalled = reqwest::Response::from(
+        axum::http::Response::builder()
+            .status(200)
+            .body(reqwest::Body::wrap_stream(futures_util::stream::pending::<
+                Result<axum::body::Bytes, std::io::Error>,
+            >()))
+            .unwrap(),
+    );
+    attempt.set_http_status(200);
+    stalled.extensions_mut().insert(attempt);
+    // 超时后会重发一次;让重发返回 Err,保持测试只关心首个 attempt。
+    let events: Vec<_> = canonical_events_with_retry(
+        stalled,
+        state.log.clone(),
+        std::time::Duration::from_millis(50),
+        || Box::pin(async { Err(GatewayError::Internal("no retry".into())) }),
+    )
+    .collect()
+    .await;
+    assert!(matches!(events.last(), Some(CanonicalEvent::Error { .. })));
+    let page = state.statistics.list(&Default::default()).unwrap();
+    let message = page.items[0].error_message.as_deref().unwrap();
+    assert!(message.contains("read timeout"), "{message}");
+}
+
+#[tokio::test]
+async fn retries_truncation_before_output_once_ignoring_empty_payloads_and_pings() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let retried = attempts.clone();
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[
+            json!({"reasoning":"", "text":""}),
+            json!({"notification_type":"ping", "text":""}),
+        ]),
+        log(),
+        std::time::Duration::from_secs(20),
+        move || {
+            Box::pin(async move {
+                retried.fetch_add(1, Ordering::SeqCst);
+                Ok(response(&[
+                    json!({"reasoning":"思"}),
+                    json!({"reasoning":"考"}),
+                    json!({"text":"你"}),
+                    json!({"text":"好世界！"}),
+                    finish(),
+                ]))
+            })
+        },
+    )
+    .collect()
+    .await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        &events[..4],
+        &[
+            CanonicalEvent::ReasoningDelta("思".into()),
+            CanonicalEvent::ReasoningDelta("考".into()),
+            text("你"),
+            text("好世界！")
+        ]
+    );
+    assert!(
+        matches!(events.last(), Some(CanonicalEvent::Finish { usage, .. }) if usage.input_tokens == 1 && usage.output_tokens == 2)
+    );
+}
+
+#[tokio::test]
+async fn normal_finish_and_explicit_upstream_error_never_retry() {
+    for payloads in [
+        vec![json!({"text":"ok"}), finish()],
+        vec![json!({"error":{"http_status":502,"message":"explicit error"}})],
+    ] {
+        let events: Vec<_> = canonical_events_with_retry(
+            response(&payloads),
+            log(),
+            std::time::Duration::from_secs(20),
+            || panic!("must not retry explicit terminal events"),
+        )
+        .collect()
+        .await;
+        assert!(matches!(
+            events.last(),
+            Some(CanonicalEvent::Finish { .. } | CanonicalEvent::Error { .. })
+        ));
+    }
+}
+
+#[tokio::test]
+async fn second_truncation_is_failure_without_third_attempt() {
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || Box::pin(async { Ok(response(&[json!({"text":"AB"})])) }),
+    )
+    .collect()
+    .await;
+    assert_eq!(events[0], text("AB"));
+    assert!(
+        matches!(events.last(), Some(CanonicalEvent::Error { status: 502, message }) if message.contains("prematurely"))
+    );
+    assert_eq!(events.len(), 2);
+}
+
+#[tokio::test]
+async fn any_delivered_content_prevents_retry_and_preserves_partial_output() {
+    for (payload, expected) in [
+        (json!({"text":"半截代码"}), text("半截代码")),
+        (
+            json!({"reasoning":"thinking"}),
+            CanonicalEvent::ReasoningDelta("thinking".into()),
+        ),
+        (
+            json!({"extra_content":{"anthropic":{"thought_signature":"sig"}}}),
+            CanonicalEvent::ThoughtSignature("sig".into()),
+        ),
+        (
+            json!({"tool_calls":[{"id":"call_1","name":"edit","arguments":"{}"}]}),
+            CanonicalEvent::ToolCall(ToolCall {
+                id: "call_1".into(),
+                name: "edit".into(),
+                arguments: "{}".into(),
+            }),
+        ),
+    ] {
+        let events: Vec<_> = canonical_events_with_retry(
+            response(&[payload]),
+            log(),
+            std::time::Duration::from_secs(20),
+            || panic!("delivered content must never be replayed"),
+        )
+        .collect()
+        .await;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], expected);
+        assert!(
+            matches!(&events[1], CanonicalEvent::Error { status: 502, message } if message.contains("prematurely") && message.contains("continue"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn retry_connection_failure_or_business_error_is_terminal() {
+    for connection_error in [true, false] {
+        let events: Vec<_> = canonical_events_with_retry(
+            response(&[]),
+            log(),
+            std::time::Duration::from_secs(20),
+            move || {
+                Box::pin(async move {
+                    if connection_error {
+                        Err(GatewayError::NoAccount("no account".into()))
+                    } else {
+                        Ok(response(&[
+                            json!({"error":{"http_status":429,"message":"limited"}}),
+                        ]))
+                    }
+                })
+            },
+        )
+        .collect()
+        .await;
+        assert!(matches!(events.as_slice(), [CanonicalEvent::Error { .. }]));
+    }
+}
+
+#[tokio::test]
+async fn transport_error_after_output_preserves_partial_log_and_request_id_without_retry() {
+    let bytes = futures_util::stream::iter(vec![
+        Ok(axum::body::Bytes::from_static(
+            b"data: {\"text\":\"A\"}\n\n",
+        )),
+        Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "reset",
+        )),
+    ]);
+    let first = reqwest::Response::from(
+        axum::http::Response::builder()
+            .status(200)
+            .body(reqwest::Body::wrap_stream(bytes))
+            .unwrap(),
+    );
+    let store = log();
+    store.insert_request("retry-id", "POST", "/v1/responses", &json!({}));
+    let events = debug::REQUEST_ID
+        .scope("retry-id".into(), async {
+            canonical_events_with_retry(
+                first,
+                store.clone(),
+                std::time::Duration::from_secs(20),
+                || panic!("transport errors after output must not replay the request"),
+            )
+        })
+        .await;
+    let events: Vec<_> = events.collect().await;
+    assert_eq!(events, vec![text("A"), premature_error()]);
+    let detail = store.detail("retry-id").unwrap();
+    assert_eq!(detail.response_text.unwrap(), r#"{"text":"A"}"#);
+}
+
+#[tokio::test]
+async fn read_timeout_retries_only_before_output_and_preserves_request_id() {
+    for partial in [false, true] {
+        let chunk = if partial {
+            "data: {\"text\":\"A\"}\n\n"
+        } else {
+            "data: {\"notification_type\":\"ping\"}\n\n"
+        };
+        let bytes =
+            futures_util::stream::iter([Ok::<_, std::io::Error>(axum::body::Bytes::from(chunk))])
+                .chain(futures_util::stream::pending());
+        let first = reqwest::Response::from(
+            axum::http::Response::builder()
+                .status(200)
+                .body(reqwest::Body::wrap_stream(bytes))
+                .unwrap(),
+        );
+        let store = log();
+        store.insert_request("timeout-id", "POST", "/v1/responses", &json!({}));
+        let events = debug::REQUEST_ID
+            .scope("timeout-id".into(), async {
+                canonical_events_with_retry(
+                    first,
+                    store.clone(),
+                    std::time::Duration::from_millis(5),
+                    move || {
+                        Box::pin(async move {
+                            assert!(!partial, "read timeout after output must not retry");
+                            Ok(response(&[json!({"text":"recovered"}), finish()]))
+                        })
+                    },
+                )
+            })
+            .await;
+        let events: Vec<_> = events.collect().await;
+        if partial {
+            assert_eq!(events, vec![text("A"), premature_error()]);
+            assert_eq!(
+                store.detail("timeout-id").unwrap().response_text.unwrap(),
+                r#"{"text":"A"}"#
+            );
+        } else {
+            assert_eq!(events[0], text("recovered"));
+            assert!(matches!(events.last(), Some(CanonicalEvent::Finish { .. })));
+            assert!(
+                store
+                    .detail("timeout-id")
+                    .unwrap()
+                    .response_text
+                    .unwrap()
+                    .contains("recovered")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn dropping_first_stream_never_starts_retry() {
+    let events = canonical_events_with_retry(
+        response(&[json!({"text":"A"})]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || panic!("cancelled stream must not retry"),
+    );
+    let mut events = Box::pin(events);
+    assert_eq!(events.next().await, Some(text("A")));
+    drop(events);
+}
+
+#[tokio::test]
+async fn responses_adapter_completes_retry_before_output_and_reports_partial_stream_failure() {
+    use crate::protocol::{OutboundAdapter, responses::ResponsesOutbound};
+    for partial in [false, true] {
+        let events = canonical_events_with_retry(
+            response(&if partial {
+                vec![json!({"text":"A"})]
+            } else {
+                vec![]
+            }),
+            log(),
+            std::time::Duration::from_secs(20),
+            move || {
+                Box::pin(async move {
+                    assert!(!partial, "partial output must not be replayed");
+                    Ok(response(&[json!({"text":"AB"}), finish()]))
+                })
+            },
+        );
+        let rendered = ResponsesOutbound::stream("model", events);
+        let bytes = axum::body::to_bytes(rendered.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let frames: Vec<serde_json::Value> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        let terminal = frames.last().unwrap();
+        if partial {
+            assert_eq!(terminal["type"], "response.failed");
+            assert!(!frames.iter().any(|f| f["type"] == "response.completed"));
+            assert!(
+                frames
+                    .iter()
+                    .any(|f| f["type"] == "response.output_text.delta" && f["delta"] == "A")
+            );
+            assert!(
+                terminal["response"]["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("continue")
+            );
+        } else {
+            assert_eq!(terminal["type"], "response.completed");
+            assert_eq!(
+                terminal["response"]["output"][0]["content"][0]["text"],
+                "AB"
+            );
+            assert_eq!(terminal["response"]["usage"]["output_tokens"], 2);
+        }
+    }
+}

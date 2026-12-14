@@ -45,3 +45,7 @@ pub(crate) fn model_not_found(id: &str) -> GatewayError {
         message: format!("Model '{id}' was not found"),
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/key/store.rs"]
+mod tests;

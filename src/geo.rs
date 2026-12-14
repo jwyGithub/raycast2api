@@ -8,7 +8,7 @@
 //! dev 网关是**账号级代理**:选号发生在请求体构建之后,所以解析挂在
 //! dispatcher 的 `for_account` 之后——direct 账号经直连探测,代理账号经
 //! 该账号自己的代理探测(`ip-api.com/json`,免费无 key,响应自带 IANA
-//! timezone),结果按**账号代理 id** 缓存 [`EGRESS_CACHE_TTL`]:
+//! timezone),结果按**账号代理 id** 缓存 `EGRESS_CACHE_TTL`:
 //!
 //! 1. 经当前账号的出口实测;结果按代理 id(或 `direct`)缓存——
 //!    mihomo 切节点后出口 IP 变化,缓存自然失效;同节点复用期内零开销。
@@ -29,8 +29,8 @@ const PROBE_FAILURE_TTL: Duration = Duration::from_secs(60);
 /// 单次探测超时(请求路径上,必须小)。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// [`PROBE_TIMEOUT`] 的秒数,供启动时构造探测客户端(connect/read 超时)
-/// 使用;请求级超时仍以 [`PROBE_TIMEOUT`] 为准。
+/// `PROBE_TIMEOUT` 的秒数,供启动时构造探测客户端(connect/read 超时)
+/// 使用;请求级超时仍以 `PROBE_TIMEOUT` 为准。
 pub const PROBE_TIMEOUT_SECS: u64 = 3;
 
 /// 一次探测得到的地区身份。
@@ -80,7 +80,7 @@ impl EgressResolver {
 
     /// 解析**当前账号出口**的地区身份。`cache_key` 是账号代理 id(或
     /// `"direct"`),各出口缓存互不污染。`proxy_client` 为代理账号的代理
-    /// 客户端;探测最多 [`PROBE_TIMEOUT`]。
+    /// 客户端;探测最多 `PROBE_TIMEOUT`。
     pub async fn resolve_for(
         &self,
         cache_key: &str,
@@ -94,7 +94,7 @@ impl EgressResolver {
                     return region.clone();
                 }
                 Some(CacheEntry::Miss { at }) if at.elapsed() < PROBE_FAILURE_TTL => {
-                    return self.fallback();
+                    return self.machine_identity();
                 }
                 _ => {}
             }
@@ -110,7 +110,7 @@ impl EgressResolver {
                     return region.clone();
                 }
                 Some(CacheEntry::Miss { at }) if at.elapsed() < PROBE_FAILURE_TTL => {
-                    return self.fallback();
+                    return self.machine_identity();
                 }
                 _ => {}
             }
@@ -148,14 +148,9 @@ impl EgressResolver {
                     cache_key,
                     started.elapsed().as_millis(),
                 );
-                self.fallback()
+                self.machine_identity()
             }
         }
-    }
-
-    /// 兜底身份:本机身份。
-    fn fallback(&self) -> Region {
-        self.machine.clone()
     }
 
     /// 锁中毒视为可恢复:guard 区不可能 panic,直接取回内部数据继续,
@@ -286,44 +281,5 @@ pub fn test_region_en() -> Region {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn country_identity_covers_common_proxies() {
-        assert_eq!(country_identity("US").locale, "en-US");
-        assert_eq!(country_identity("US").timezone, "America/New_York");
-        assert_eq!(country_identity("JP").locale, "ja-JP");
-        assert_eq!(country_identity("CN").timezone, "Asia/Shanghai");
-        // 未收录国家回落 en-US/UTC。
-        assert_eq!(country_identity("ZZ").locale, "en-US");
-        assert_eq!(country_identity("ZZ").timezone, "UTC");
-    }
-
-    #[tokio::test]
-    async fn unreachable_probe_falls_back_without_blocking() {
-        // 探测必败 → 负缓存 → 兜底;两次调用第二次免查。
-        let resolver = EgressResolver::new(
-            reqwest::Client::builder()
-                .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
-                .timeout(Duration::from_millis(500))
-                .build()
-                .unwrap(),
-            Region {
-                locale: "zh-CN".into(),
-                timezone: "Asia/Shanghai".into(),
-            },
-        );
-        let first = resolver.resolve_for("proxy0", None).await;
-        assert_eq!(first.locale, "zh-CN");
-        let second = resolver.resolve_for("proxy0", None).await;
-        assert_eq!(second.timezone, "Asia/Shanghai");
-    }
-
-    #[test]
-    fn machine_region_is_well_formed() {
-        let region = machine_region();
-        assert!(region.locale.contains('-'));
-        assert!(region.timezone.contains('/'));
-    }
-}
+#[path = "../tests/unit/geo.rs"]
+mod tests;

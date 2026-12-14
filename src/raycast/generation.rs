@@ -1,0 +1,187 @@
+//! Consume a single image-tool invocation, retaining image references and the original usage.
+use std::{sync::Arc, time::Duration};
+
+use futures_util::{Stream, StreamExt};
+use serde_json::Value;
+use tokio::time::{Instant, timeout_at};
+
+use super::client::{RaycastClient, Transport};
+use super::image::{ImageConsumer, fetch_upstream_image};
+use super::transport::SendContext;
+use super::{parser::parse_frame, sse::SseDecoder};
+use crate::core::event::CanonicalEvent;
+use crate::core::image::ImageData;
+use crate::error::GatewayError;
+use crate::log::store::RequestLogStore;
+use crate::statistics::{Attempt, CallContext};
+
+pub(crate) enum ImageUpdate {
+    Available(String),
+    Complete(Generation),
+}
+
+#[derive(Default)]
+pub(crate) struct Generation {
+    urls: Vec<String>,
+    pub created: u64,
+    pub text: String,
+    pub usage: Option<Value>,
+    pub arguments: Option<String>,
+    pub finished: bool,
+    pub attempt: Option<Arc<Attempt>>,
+}
+
+impl Generation {
+    pub(crate) async fn download(
+        &self,
+        client: &RaycastClient,
+        consumer: ImageConsumer,
+    ) -> Result<(String, ImageData), GatewayError> {
+        let url = self.urls.last().ok_or_else(|| GatewayError::Upstream {
+            status: 502,
+            message: "Image backend returned no image.".into(),
+        })?;
+        // Workbench previews the last result. Public single-image requests require a terminal frame and one distinct image.
+        if matches!(consumer, ImageConsumer::OpenAiImages)
+            && (!self.finished || self.urls.iter().any(|other| other != url))
+        {
+            return Err(GatewayError::Upstream {
+                status: 502,
+                message: "Image backend did not complete a single-image result.".into(),
+            });
+        }
+        let channels = client.fetch_clients(Transport::ChatFetch)?;
+        let image = fetch_upstream_image(&channels, url, consumer).await?;
+        Ok((url.clone(), image))
+    }
+
+    fn observe_usage(&mut self, usage: Value, attempt: Option<&Attempt>) {
+        // Cost, credits and token counts can arrive on separate frames.
+        match (&mut self.usage, usage) {
+            (Some(Value::Object(previous)), Value::Object(fields)) => previous.extend(fields),
+            (slot, usage) => *slot = Some(usage),
+        }
+        if let (Some(attempt), Some(usage)) = (attempt, &self.usage) {
+            attempt.observe_usage(usage.clone());
+        }
+    }
+}
+
+impl RaycastClient {
+    pub(crate) async fn generate_image<'a>(
+        &self,
+        token: &str,
+        body: &str,
+        log: &'a RequestLogStore,
+        request_id: &'a str,
+        inference: Option<(&CallContext, &str)>,
+    ) -> Result<impl Stream<Item = Result<ImageUpdate, GatewayError>> + Send + use<'a>, GatewayError>
+    {
+        let context = match inference {
+            Some((call, email)) => SendContext::Inference {
+                call,
+                email,
+                reserved: None,
+            },
+            None => SendContext::Dashboard {
+                log,
+                id: request_id,
+            },
+        };
+        let request = self
+            .build_chat_post(token, &crate::util::new_device_id(), body)
+            .build()?;
+        let mut response = self
+            .send(request, Transport::ChatFetch, context)
+            .await
+            .map_err(|error| match error {
+                GatewayError::Upstream { status: 504, .. } if inference.is_none() => {
+                    GatewayError::Upstream {
+                        status: 504,
+                        message: "等待上游响应头超时".into(),
+                    }
+                }
+                error => error,
+            })?;
+        let attempt = response.extensions_mut().remove::<Arc<Attempt>>();
+        let budget = Duration::from_secs(150).max(self.settings.upstream_timeout());
+        Ok(read_generation(response, log, request_id, attempt, budget))
+    }
+}
+
+fn read_generation<'a>(
+    response: reqwest::Response,
+    log: &'a RequestLogStore,
+    request_id: &'a str,
+    attempt: Option<Arc<Attempt>>,
+    budget: Duration,
+) -> impl Stream<Item = Result<ImageUpdate, GatewayError>> + Send + 'a {
+    async_stream::stream! {
+        let status = response.status();
+        let mut chunks = response.bytes_stream();
+        let mut decoder = SseDecoder::new();
+        let mut notifications = Vec::new();
+        let mut raw = Vec::new();
+        let mut result = Generation::default();
+        let mut failure = None;
+        let deadline = Instant::now() + budget;
+        loop {
+            let chunk = match timeout_at(deadline, chunks.next()).await {
+                Ok(Some(Ok(bytes))) => Some(bytes),
+                Ok(None) => None,
+                Ok(Some(Err(error))) => {
+                    failure = Some(GatewayError::Upstream { status: 502, message: format!("读取上游响应失败: {error}") });
+                    break;
+                }
+                Err(_) => {
+                    failure = Some(GatewayError::Upstream { status: 504, message: format!("读取上游响应超时(生图超过 {}s)", budget.as_secs()) });
+                    break;
+                }
+            };
+            // Flush the final data line even if the upstream omitted the newline.
+            let bytes = match &chunk {
+                Some(bytes) => { raw.extend_from_slice(bytes); bytes.as_ref() }
+                None => b"\n",
+            };
+            if status.is_success() {
+                for payload in decoder.push_bytes(bytes) {
+                    crate::trace_debug!("imagegen", "upstream SSE payload: {}", payload);
+                    let frame = parse_frame(&payload, &mut notifications);
+                    if let Some(usage) = frame.raw_usage { result.observe_usage(usage, attempt.as_deref()); }
+                    if let Some(args) = frame.image_arguments { result.arguments = Some(args); }
+                    for event in frame.events {
+                        match event {
+                            CanonicalEvent::TextDelta(delta) => result.text.push_str(&delta),
+                            CanonicalEvent::ImageGenerated { url } if failure.is_none() => {
+                                result.created = crate::util::unix_secs();
+                                result.urls.push(url.clone());
+                                yield Ok(ImageUpdate::Available(url));
+                            }
+                            CanonicalEvent::Finish { .. } => result.finished = true,
+                            CanonicalEvent::Error { status, message } => failure = Some(GatewayError::Upstream { status, message }),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if chunk.is_none() { break; }
+        }
+        let raw = String::from_utf8_lossy(&raw);
+        log.update_response(request_id, &raw);
+        if !status.is_success() {
+            failure = Some(GatewayError::Upstream { status: status.as_u16(), message: raw.chars().take(300).collect() });
+        } else if failure.is_none() && result.urls.is_empty() {
+            failure = Some(GatewayError::Upstream { status: 502, message: "上游未返回图片(工具未执行或被拒)".into() });
+        }
+        if let Some(error) = failure {
+            if let Some(attempt) = attempt { attempt.fail(&error); }
+            yield Err(error);
+        } else {
+            if result.usage.is_none() {
+                crate::trace_warn!("imagegen", "generation succeeded but no usage frame found in upstream response");
+            }
+            result.attempt = attempt;
+            yield Ok(ImageUpdate::Complete(result));
+        }
+    }
+}

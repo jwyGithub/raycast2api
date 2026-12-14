@@ -1,6 +1,6 @@
 //! Components ② & ⑤ — the **client-protocol adapters**.
 //!
-//! Each supported client protocol (OpenAI Chat Completions, Anthropic Messages,
+//! Each conversation protocol (OpenAI Chat Completions, Anthropic Messages,
 //! and OpenAI Responses) provides two adapters that meet the rest of the
 //! gateway at the [canonical model](crate::core):
 //!
@@ -9,6 +9,8 @@
 //! * an [`OutboundAdapter`] (⑤) that serializes a [`CanonicalResponse`] (or a
 //!   stream of [`CanonicalEvent`]s, or a [`GatewayError`]) back into the
 //!   protocol's wire shape.
+//!
+//! [OpenAI Images](images) accepts a single image prompt and encodes downloaded image bytes.
 //!
 //! Adapters are selected **per route at compile time** — a handler names the
 //! concrete adapter types it uses, so there is no dynamic dispatch and the
@@ -22,9 +24,23 @@ use crate::core::{CanonicalEvent, CanonicalRequest, CanonicalResponse};
 use crate::error::GatewayError;
 
 pub mod chat_completions;
+pub mod images;
 pub mod messages;
 pub mod responses;
 mod validate;
+
+/// Present structured image results using the Markdown shared by the three conversation APIs.
+pub(crate) fn chat_content(event: CanonicalEvent) -> CanonicalEvent {
+    match event {
+        CanonicalEvent::ImageFetched { image, .. } => {
+            CanonicalEvent::TextDelta(format!("\n\n![generated image]({})\n\n", image.data_url()))
+        }
+        CanonicalEvent::ImageGenerated { url } => {
+            CanonicalEvent::TextDelta(format!("\n\n![generated image](<{url}>)\n\n"))
+        }
+        event => event,
+    }
+}
 
 /// ② Normalizes one client protocol's request into a [`CanonicalRequest`].
 ///

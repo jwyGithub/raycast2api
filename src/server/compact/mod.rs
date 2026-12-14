@@ -14,17 +14,17 @@
 //!    history prefix plus bytes/4 for new messages; fall back to bytes/4 for
 //!    the full request when no prefix matches. Compare against the model's
 //!    `context` (in K tokens from Raycast `GET /models`), triggering at
-//!    [`AUTO_COMPACT_RATIO`] of the window minus [`TRIGGER_MARGIN_TOKENS`].
+//!    `AUTO_COMPACT_RATIO` of the window minus `TRIGGER_MARGIN_TOKENS`.
 //! 2. **Summarize**: the dropped prefix plus [`SUMMARIZATION_PROMPT`] (the
 //!    verbatim Codex template) goes through the upstream as one extra
 //!    completion; the final assistant text is the summary.
 //! 3. **Rewrite**: canonical history becomes *recent user messages (within the
-//!    [`RETAINED_USER_MESSAGE_BUDGET`] token budget, oldest-dropped-first like
+//!    `RETAINED_USER_MESSAGE_BUDGET` token budget, oldest-dropped-first like
 //!    Codex) + the prefixed summary + the trailing turn*.
 //!
 //! Summaries are cached by the hash of the dropped prefix, so on the next turn
 //! — whose history is a superset — only the not-yet-summarized suffix needs a
-//! second pass. Cache entries expire after [`SUMMARY_CACHE_TTL`].
+//! second pass. Cache entries expire after `SUMMARY_CACHE_TTL`.
 //! Redis shares both caches across restarts; bounded local caches remain the
 //! fallback, and each remote operation has its own short timeout.
 
@@ -37,4 +37,11 @@ pub(crate) use plan::{Compaction, apply, estimate_request_tokens, plan, summariz
 pub use plan::{SUMMARIZATION_PROMPT, SUMMARY_PREFIX};
 
 #[cfg(test)]
+#[path = "../../../tests/unit/server/compact/redis.rs"]
+mod redis_tests;
+#[cfg(test)]
+#[path = "../../../tests/support/compact.rs"]
+mod test_support;
+#[cfg(test)]
+#[path = "../../../tests/unit/server/compact/mod.rs"]
 mod tests;

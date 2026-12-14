@@ -16,4 +16,6 @@ pub enum Protocol {
     Responses,
     /// OpenAI Chat Completions API — `POST /v1/chat/completions`.
     ChatCompletions,
+    /// OpenAI Images API — `POST /v1/images/generations`.
+    Images,
 }

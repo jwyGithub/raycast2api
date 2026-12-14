@@ -20,7 +20,7 @@
 //! * multiple `text` blocks within one message are joined with `"\n"`.
 //! * `thinking.type` of `"enabled"` or `"adaptive"` without a `budget_tokens` →
 //!   [`ReasoningEffort::High`]; with a budget it is bucketed (see
-//!   [`reasoning_effort`]). `output_config.effort` takes priority over both.
+//!   `reasoning_effort`). `output_config.effort` takes priority over both.
 
 use std::collections::HashMap;
 

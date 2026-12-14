@@ -7,7 +7,9 @@
 //! confined to this module; `core` and the client protocols never see it.
 
 pub mod builder;
+pub(crate) mod capabilities;
 pub mod client;
+pub mod endpoints;
 pub mod parser;
 pub mod peek;
 pub mod sse;
@@ -16,3 +18,6 @@ pub mod title;
 pub mod wire;
 
 mod transport;
+
+pub(crate) mod generation;
+pub(crate) mod image;

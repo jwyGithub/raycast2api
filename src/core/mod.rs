@@ -11,6 +11,7 @@
 
 pub mod attachment;
 pub mod event;
+pub mod image;
 pub mod message;
 pub mod page;
 pub mod protocol;

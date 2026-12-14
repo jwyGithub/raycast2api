@@ -5,9 +5,10 @@ use diesel::{
     prelude::*,
     sql_types::{Bool, Text},
 };
+use serde_json::Value;
 
 use super::{
-    CallContext, Terminal,
+    CallContext,
     wire::{ListParams, Statistic},
 };
 use crate::{
@@ -17,6 +18,14 @@ use crate::{
     storage::{db::Db, schema::statistics as s},
     util::unix_secs,
 };
+
+pub(super) struct Terminal {
+    pub(super) status: String,
+    pub(super) error: Option<String>,
+    pub(super) usage: Option<Value>,
+    pub(super) http_status: Option<i32>,
+    pub(super) amounts: Option<(i64, i64)>,
+}
 
 // A reservation has no start time until an upstream attempt is about to run.
 const RESERVED_START: i64 = 0;
@@ -103,7 +112,7 @@ impl StatisticsStore {
                     s::upstream_locale.eq(region.map(|region| region.locale.as_str())),
                     s::client_session.eq(&call.request.client_session),
                     s::upstream_timezone.eq(region.map(|region| region.timezone.as_str())),
-                    s::call_type.eq(call.call_type),
+                    s::call_type.eq(call.call_type.as_str()),
                     s::status.eq("in_progress"),
                 ))
                 .execute(&mut *self.db.lock())

@@ -267,7 +267,7 @@ async fn root_serves_account_console_without_api_authentication() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let js = String::from_utf8(body.to_vec()).unwrap();
-    assert!(js.contains("async request(path, body, resource = 'accounts')"));
+    assert!(js.contains("async request(path, body, resource = 'accounts',"));
     assert!(js.contains("'/v1/' + resource + '/' + path"));
     for panel in ["accounts", "logs", "statistics"] {
         assert!(js.contains(&format!("import './views/{panel}.js'")));

@@ -238,7 +238,7 @@ impl StreamEncoder {
     /// records the stop reason and usage but emits no frames — call
     /// [`finalize`](Self::finalize) to close the message.
     pub fn push(&mut self, event: CanonicalEvent) -> Vec<SseFrame> {
-        match event {
+        match crate::protocol::chat_content(event) {
             CanonicalEvent::ReasoningDelta(text) => {
                 let mut frames = self.ensure_block("thinking");
                 frames.push(self.delta(json!({ "type": "thinking_delta", "thinking": text })));
@@ -287,11 +287,11 @@ impl StreamEncoder {
                 });
                 frames
             }
-            // Unreachable on these arms: decode_events converts
-            // ImageGenerated to a markdown TextDelta before the adapter sees
-            // it; the start marker carries no wire frame.
+            // chat_content renders completed images as text. Start notifications have no wire frame.
             CanonicalEvent::ImageGenerationStarted { .. } => Vec::new(),
-            CanonicalEvent::ImageGenerated { .. } => Vec::new(),
+            CanonicalEvent::ImageGenerated { .. } | CanonicalEvent::ImageFetched { .. } => {
+                Vec::new()
+            }
             CanonicalEvent::Finish { reason, usage } => {
                 if reason != FinishReason::Stop {
                     self.stop_reason = stop_reason(reason);

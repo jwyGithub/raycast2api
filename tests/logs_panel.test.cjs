@@ -32,7 +32,7 @@ test('each active tab copies headers and body from separate regions', async () =
         assert.equal(regions.length, 2);
         for (const region of regions) {
             assert.match(region.parts.join(''), /<svg/);
-            assert.match(region.parts.join(''), /<pre class="[^"]*overflow-auto/);
+            assert.match(region.parts.join(''), /<pre\s+class="[^"]*overflow-auto/);
             assert.ok(region.values.includes(false));
             await region.values.find(value => typeof value === 'function')();
         }

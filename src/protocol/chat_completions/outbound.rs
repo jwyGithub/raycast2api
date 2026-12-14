@@ -95,7 +95,7 @@ impl ChatCompletionsOutbound {
             let mut tool_index: u32 = 0;
 
             while let Some(event) = events.next().await {
-                match event {
+                match crate::protocol::chat_content(event) {
                     CanonicalEvent::TextDelta(text) => {
                         let role = (!role_sent).then_some("assistant");
                         role_sent = true;

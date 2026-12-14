@@ -23,3 +23,28 @@ pub struct VisionCapture {
     pub requested_model: String,
     pub upstream_model: String,
 }
+
+impl VisionCapture {
+    pub(crate) fn record_generation(
+        &self,
+        request_id: &str,
+        url: &str,
+        arguments: Option<&str>,
+        image: &crate::core::image::ImageData,
+    ) -> Option<String> {
+        self.store.record(NewVisionLog {
+            request_id,
+            account_email: &self.account_email,
+            requested_model: Some(&self.requested_model),
+            upstream_model: Some(&self.upstream_model),
+            kind: "generation",
+            arguments,
+            media_type: &image.media_type,
+            data: &image.bytes,
+            cache_hit: false,
+            upstream_url: Some(url),
+        })
+    }
+}
+
+pub(crate) const ANSWER_PREVIEW_CHARS: usize = 500;

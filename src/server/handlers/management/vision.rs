@@ -1,6 +1,6 @@
 //! `/v1/vision` — Vision 日志查询(列表 / 详情含图片 / 删除)。
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 
@@ -101,4 +101,35 @@ pub async fn delete(
         )));
     }
     Ok(Json(serde_json::json!({"deleted": true})).into_response())
+}
+
+/// A workbench preview is read from Vision through the same dashboard authentication as its metadata.
+pub async fn image(
+    State(state): State<SharedState>,
+    Path(hash): Path<String>,
+) -> Result<axum::response::Response, GatewayError> {
+    use axum::http::header::{
+        CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+    };
+    let image = state
+        .vision
+        .image_by_hash(&hash)
+        .map_err(GatewayError::Internal)?
+        .and_then(|(_, image)| image)
+        .ok_or_else(|| GatewayError::NotFound("图片已删除或文件不存在".into()))?;
+    let media_type = match image.media_type.as_str() {
+        "image/png" | "image/webp" | "image/gif" | "image/jpeg" | "image/jpg" | "image/avif"
+        | "image/svg+xml" => image.media_type.as_str(),
+        _ => "application/octet-stream",
+    };
+    Ok((
+        [
+            (CONTENT_TYPE, media_type),
+            (CACHE_CONTROL, "private, no-store"),
+            (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox"),
+        ],
+        image.bytes,
+    )
+        .into_response())
 }

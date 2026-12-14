@@ -1,4 +1,7 @@
 use super::*;
+use crate::core::request::CanonicalRequest;
+use crate::statistics::wire::ListParams;
+use crate::test_upstream::{upstream_fixture, usage};
 use crate::{
     core::{event::CanonicalEvent, protocol::Protocol},
     protocol::{InboundAdapter, messages::MessagesInbound, responses::ResponsesInbound},
@@ -15,9 +18,8 @@ use futures_util::StreamExt;
 use serde_json::json;
 use std::net::SocketAddr;
 use tower::ServiceExt;
-use wire::ListParams;
 
-fn call(request_id: &str, kind: &'static str) -> CallContext {
+fn call(request_id: &str, kind: CallType) -> CallContext {
     let mut request = CanonicalRequest::new(Protocol::Responses, "client-model");
     request.requested_effort = Some("max".into());
     let mut call = CallContext::new(&request, "openai", "upstream-model", kind);
@@ -26,7 +28,7 @@ fn call(request_id: &str, kind: &'static str) -> CallContext {
     call
 }
 
-fn response(attempt: Attempt, payloads: &[Value]) -> reqwest::Response {
+fn response(attempt: Arc<Attempt>, payloads: &[Value]) -> reqwest::Response {
     let body: String = payloads
         .iter()
         .map(|value| format!("data: {value}\n\n"))
@@ -42,20 +44,13 @@ fn response(attempt: Attempt, payloads: &[Value]) -> reqwest::Response {
     response
 }
 
-fn usage() -> Value {
-    json!({"input_tokens":116861,"output_tokens":680,"cached_tokens":116291,
-        "input_cost":0.0130526,"output_cost":0.0068,"input_credits":1.3053,
-        "output_credits":0.68,"total_cost":0.0198526,"total_credits":1.9853,
-        "future_field":{"preserved":true}})
-}
-
 #[test]
 fn idempotent_completion_retains_costs_and_is_independent_of_log_cleanup() {
     use diesel::{RunQueryDsl, connection::SimpleConnection};
     let db = Db::open(":memory:").unwrap();
     let log = crate::log::store::RequestLogStore::new(db.clone());
     let store = Arc::new(StatisticsStore::new(db.clone()));
-    let context = call("same-request", "compact");
+    let context = call("same-request", CallType::Compact);
     store
         .start("summary", &context, Some("summary@example.com"))
         .unwrap();
@@ -93,7 +88,7 @@ fn idempotent_completion_retains_costs_and_is_independent_of_log_cleanup() {
     store
         .start(
             "inference",
-            &call("same-request", "inference"),
+            &call("same-request", CallType::Inference),
             Some("main@example.com"),
         )
         .unwrap();
@@ -131,7 +126,7 @@ fn schema_migration_preserves_existing_statistics() {
     store
         .start(
             "legacy",
-            &call("request", "inference"),
+            &call("request", CallType::Inference),
             Some("a@example.com"),
         )
         .unwrap();
@@ -186,8 +181,9 @@ fn original_effort_and_thinking_survive_protocol_normalization() {
 #[tokio::test]
 async fn costs_settle_before_terminal_delta_and_survive_response_peeking() {
     let state = compact_test_state();
-    let context = call("finish", "inference");
-    let attempt = Attempt::start(state.statistics.clone(), &context, "a@example.com").unwrap();
+    let context = call("finish", CallType::Inference);
+    let attempt =
+        Attempt::start(state.statistics.clone(), &context, Some("a@example.com")).unwrap();
     let response = response(
         attempt,
         &[json!({"text":"done","finish_reason":"stop","usage":usage()})],
@@ -236,8 +232,9 @@ async fn costs_settle_before_terminal_delta_and_survive_response_peeking() {
 async fn cancellation_records_unknown_usage_before_and_during_stream_polling() {
     for poll in [false, true] {
         let state = compact_test_state();
-        let context = call("cancel", "inference");
-        let attempt = Attempt::start(state.statistics.clone(), &context, "a@example.com").unwrap();
+        let context = call("cancel", CallType::Inference);
+        let attempt =
+            Attempt::start(state.statistics.clone(), &context, Some("a@example.com")).unwrap();
         let upstream = build_chat_request(
             &CanonicalRequest::new(Protocol::Responses, "m"),
             "openai",
@@ -274,8 +271,9 @@ async fn cancellation_records_unknown_usage_before_and_during_stream_polling() {
 async fn successful_finish_without_usage_remains_null_and_partial_usage_survives_cancellation() {
     for terminal in [false, true] {
         let state = compact_test_state();
-        let context = call("unknown", "inference");
-        let attempt = Attempt::start(state.statistics.clone(), &context, "a@example.com").unwrap();
+        let context = call("unknown", CallType::Inference);
+        let attempt =
+            Attempt::start(state.statistics.clone(), &context, Some("a@example.com")).unwrap();
         let payload = if terminal {
             json!({"finish_reason":"stop"})
         } else {
@@ -321,9 +319,9 @@ async fn concurrent_attempts_keep_account_and_usage_together() {
     for n in 0..12 {
         let store = state.statistics.clone();
         tasks.push(tokio::spawn(async move {
-            let context = call(&format!("request-{n}"), "inference");
+            let context = call(&format!("request-{n}"), CallType::Inference);
             let attempt =
-                Attempt::start(store, &context, &format!("account-{n}@example.com")).unwrap();
+                Attempt::start(store, &context, Some(&format!("account-{n}@example.com"))).unwrap();
             tokio::task::yield_now().await;
             attempt.observe_payload(&json!({"usage":{"total_credits":n}}).to_string());
             attempt.finish("completed", None);
@@ -378,55 +376,6 @@ async fn query(
     let status = response.status();
     let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     (status, serde_json::from_slice(&body).unwrap())
-}
-
-async fn upstream_fixture() -> (
-    crate::server::state::SharedState,
-    tokio::task::JoinHandle<()>,
-) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            axum::Router::new().route(
-                "/",
-                axum::routing::post(|headers: axum::http::HeaderMap| async move {
-                    let mut response_headers = axum::http::HeaderMap::new();
-                    response_headers.insert("x-upstream-accept", headers["accept"].clone());
-                    response_headers.append("set-cookie", "a=secret-cookie".parse().unwrap());
-                    response_headers.append("set-cookie", "b=secret-cookie".parse().unwrap());
-                    (
-                        response_headers,
-                        format!(
-                            "data: {}\n\n",
-                            json!({"text":"summary or answer", "finish_reason":"stop","usage":usage()})
-                        ),
-                    )
-                }),
-            ),
-        )
-        .await
-        .unwrap();
-    });
-    let mut state = compact_test_state();
-    let inner = Arc::get_mut(&mut state).unwrap();
-    inner.dispatcher.client.http = reqwest::Client::builder().no_proxy().build().unwrap();
-    inner.dispatcher.client.chat_url = Some(format!("http://{address}/"));
-    inner
-        .accounts
-        .upsert(
-            &serde_json::from_value(
-                json!({"user":{"email":"actual@example.com"},"device_id":"1111111111111111111111111111111111111111111111111111111111111111","access_token":"fixture-token"}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    inner
-        .accounts
-        .set_use_status("actual@example.com", "enable")
-        .unwrap();
-    (state, server)
 }
 
 #[tokio::test]
@@ -614,7 +563,7 @@ async fn responses_summary_and_inference_share_request_but_keep_separate_usage()
 #[tokio::test]
 async fn authenticated_endpoints_paginate_filter_validate_and_return_details() {
     let state = compact_test_state();
-    let mut context = call("request", "inference");
+    let mut context = call("request", CallType::Inference);
     context.request.api_key = Some("fingerprint".into());
     state
         .statistics
@@ -636,7 +585,11 @@ async fn authenticated_endpoints_paginate_filter_validate_and_return_details() {
         .unwrap();
     state
         .statistics
-        .start("second", &call("other", "compact"), Some("b@example.com"))
+        .start(
+            "second",
+            &call("other", CallType::Compact),
+            Some("b@example.com"),
+        )
         .unwrap();
     let app = build_router(state.clone());
     let (status, page) = query(&app, "/v1/statistics/list", json!({}), true).await;
@@ -779,7 +732,7 @@ fn client_session_extraction_priorities_and_guards() {
 #[tokio::test]
 async fn session_filter_and_column_round_trip_through_the_api() {
     let state = compact_test_state();
-    let mut context = call("request", "inference");
+    let mut context = call("request", CallType::Inference);
     context.request.client_session = Some("sess-abc".into());
     state
         .statistics
@@ -821,5 +774,83 @@ async fn session_filter_and_column_round_trip_through_the_api() {
     assert_eq!(detail["data"]["client_session"], "sess-abc");
 }
 
-#[path = "api_keys.rs"]
-mod api_keys;
+#[test]
+fn settlement_retries_original_snapshot_and_cannot_charge_recreated_key() {
+    use crate::key::{ApiKeyStore, wire::Create};
+    use diesel::connection::SimpleConnection;
+    const KEY: &str = "sk-settlement-test";
+    const GLOBAL: &str = "test-key";
+    let state = compact_test_state();
+    let create = || {
+        state
+            .api_keys
+            .create(
+                serde_json::from_value::<Create>(json!({"mode":"custom","api_key":KEY})).unwrap(),
+                GLOBAL,
+            )
+            .unwrap()
+    };
+    let old = create();
+    let mut context = call("test", CallType::Inference);
+    context.accounting = Some(Accounting {
+        store: state.api_keys.clone(),
+        id: state.api_keys.verify(KEY).unwrap(),
+        required: false,
+    });
+    let start =
+        || Attempt::start(state.statistics.clone(), &context, Some("a@example.com")).unwrap();
+    let sample = json!({"usage":{"total_credits":1.25,"total_cost":0.0091105}}).to_string();
+    let attempt = start();
+    let id = attempt.id.clone();
+    attempt.observe_payload(&sample);
+    state.db.lock().batch_execute("CREATE TRIGGER fail_settle BEFORE UPDATE OF used_cost ON api_keys BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
+    attempt.finish("completed", None);
+    assert_eq!(
+        state.statistics.detail(&id).unwrap().unwrap().status,
+        "in_progress"
+    );
+    state
+        .db
+        .lock()
+        .batch_execute("DROP TRIGGER fail_settle;")
+        .unwrap();
+    attempt.observe_payload(r#"{"usage":{"total_credits":99,"total_cost":99}}"#);
+    drop(attempt);
+    assert_eq!(
+        state.statistics.detail(&id).unwrap().unwrap().status,
+        "completed"
+    );
+    let list = || {
+        state
+            .api_keys
+            .list(serde_json::from_value(json!({"api_key":KEY})).unwrap())
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    assert_eq!(list().used_cost, "0.0091105");
+    assert_eq!(list().used_credits, "1.25");
+    let reloaded = ApiKeyStore::new(state.db.clone(), GLOBAL).unwrap();
+    assert_eq!(
+        reloaded
+            .list(serde_json::from_value(json!({})).unwrap())
+            .unwrap()
+            .items[0]
+            .used_cost,
+        "0.0091105"
+    );
+
+    let attempt = start();
+    let id = attempt.id.clone();
+    state.api_keys.delete(&old.id).unwrap();
+    let recreated = create();
+    assert_ne!(recreated.id, old.id);
+    attempt.observe_payload(&sample);
+    attempt.finish("completed", None);
+    attempt.finish("completed", None);
+    assert_eq!(
+        state.statistics.detail(&id).unwrap().unwrap().status,
+        "completed"
+    );
+    assert_eq!(list().used_cost, "0");
+}

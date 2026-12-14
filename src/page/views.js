@@ -63,6 +63,7 @@ class AccountConsole extends LitElement {
         this.querySelector('models-panel')?.closeDetail();
         this.querySelector('statistics-panel')?.closeDetail();
         this.querySelector('vision-panel')?.closeDetail();
+        this.querySelector('imagegen-panel')?.clear();
         this.querySelectorAll('ui-date-picker').forEach(picker => picker.picker?.close());
         this.querySelectorAll('ui-tooltip').forEach(tooltip => tooltip.hide());
         this.loginError = error;
@@ -145,22 +146,36 @@ class AccountConsole extends LitElement {
             message(error.message || '退出失败，请检查网络。');
         }
     }
-    async request(path, body, resource = 'accounts') {
+    async request(path, body, resource = 'accounts', { accept, signal, method = 'POST' } = {}) {
         if (!this.authenticated) throw new Error('请先输入控制台密码登录。');
         const session = this.sessionEpoch;
-        const response = await fetch('/v1/' + resource + '/' + path, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Dashboard-Request': '1' },
+        const url = path.startsWith('/v1/') ? path : '/v1/' + resource + '/' + path;
+        const response = await fetch(url, {
+            method,
+            headers: { 'X-Dashboard-Request': '1', ...(body !== undefined && { 'Content-Type': 'application/json' }), ...(accept && { Accept: accept }) },
             credentials: 'same-origin',
             cache: 'no-store',
+            signal,
             body: JSON.stringify(body)
         });
-        const result = await response.json().catch(() => ({}));
         if (!this.authenticated || this.sessionEpoch !== session) throw new Error('会话已结束。');
         if (response.status === 401) {
             this.lockConsole('登录已失效，请重新输入控制台密码。');
             throw new Error('登录已失效，请重新输入控制台密码。');
         }
+        if (response.ok && accept === 'text/event-stream') {
+            if (response.headers.get('content-type')?.split(';')[0].trim() !== accept) {
+                throw new Error('工作台没有返回生图事件流。');
+            }
+            return response;
+        }
+        if (response.ok && accept === 'image/*') {
+            const blob = await response.blob();
+            if (!this.authenticated || this.sessionEpoch !== session) throw new Error('会话已结束。');
+            return blob;
+        }
+        const result = await response.json().catch(() => ({}));
+        if (!this.authenticated || this.sessionEpoch !== session) throw new Error('会话已结束。');
         if (!response.ok || result.code >= 400) throw new Error(result.message || '请求失败 (' + response.status + ')');
         return result.data;
     }
@@ -295,7 +310,7 @@ class AccountConsole extends LitElement {
             <imagegen-panel
                 class="min-h-0 flex-1 overflow-hidden ${this.panel === 'imagegen' ? 'block' : 'hidden'}"
                 ?inert=${this.panel !== 'imagegen'}
-                .request=${(path, body) => this.request(path, body, 'images')}
+                .request=${(path, body, options) => this.request(path, body, 'images', options)}
             ></imagegen-panel>
         </main>`;
     }

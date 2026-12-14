@@ -1,57 +1,19 @@
-use super::*;
-use crate::core::protocol::Protocol;
-use crate::server::state::compact_test_state;
-use crate::storage::redis_store::RedisKv;
+use super::{cache::*, plan::*, test_support::*};
+use crate::{
+    core::{
+        message::{Message, Role},
+        protocol::Protocol,
+        request::CanonicalRequest,
+    },
+    server::state::{SharedState, compact_test_state},
+    storage::redis_store::RedisKv,
+    test_redis::start_redis,
+};
 use redis::AsyncCommands;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
-
-struct RedisServer(Child, PathBuf);
-
-impl Drop for RedisServer {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-        let _ = std::fs::remove_file(&self.1);
-    }
-}
-
-async fn start_redis() -> (RedisServer, redis::aio::ConnectionManager) {
-    let socket = std::env::temp_dir().join(format!("r2a-cache-{}.sock", crate::util::new_uuid()));
-    let server = RedisServer(
-        Command::new("redis-server")
-            .args([
-                "--port",
-                "0",
-                "--save",
-                "",
-                "--appendonly",
-                "no",
-                "--unixsocketperm",
-                "700",
-                "--unixsocket",
-            ])
-            .arg(&socket)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        socket.clone(),
-    );
-    let client = redis::Client::open(format!("redis+unix://{}?db=1", socket.display())).unwrap();
-    let connection = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match client.get_connection_manager().await {
-                Ok(connection) => break connection,
-                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
-            }
-        }
-    })
-    .await
-    .unwrap();
-    (server, connection)
-}
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 fn state(connection: &redis::aio::ConnectionManager) -> SharedState {
     let mut state = compact_test_state();
@@ -390,95 +352,4 @@ async fn redis_caches_share_prefixes_expire_and_degrade() {
         rewritten.messages[rewritten.messages.len() - 2].text,
         summary("offline summary")
     );
-}
-
-// --- 模型列表 L2 缓存 -------------------------------------------------------
-
-fn models_state(connection: &redis::aio::ConnectionManager) -> SharedState {
-    let mut state = compact_test_state();
-    let inner = Arc::get_mut(&mut state).unwrap();
-    inner.redis = Some(RedisKv::new(connection.clone(), "raycast2api"));
-    inner.expire_models_l1();
-    state
-}
-
-async fn mock_models(body: &'static str) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let app = axum::Router::new().route("/", axum::routing::get(move || async move { body }));
-        axum::serve(listener, app).await.unwrap();
-    });
-    format!("http://{address}/")
-}
-
-fn model_ids(models: &[crate::raycast::wire::RaycastRawModel]) -> Vec<&str> {
-    models.iter().map(|m| m.id.as_str()).collect()
-}
-
-#[tokio::test]
-#[ignore = "requires redis-server on PATH; starts a private Unix-socket instance"]
-async fn model_list_is_shared_through_redis_for_a_day() {
-    let (server, mut connection) = start_redis().await;
-    let key = "raycast2api:models:v1";
-
-    // Hit: with no accounts upstream would fail, so the list must come from Redis.
-    let _: () = connection
-        .set(
-            key,
-            r#"[{"id":"from-redis","model":"m","provider":"openai"}]"#,
-        )
-        .await
-        .unwrap();
-    let state = models_state(&connection);
-    assert_eq!(model_ids(&state.models().await.unwrap()), ["from-redis"]);
-
-    // Empty or corrupt copies are misses: the known L1 list survives.
-    for bad in ["[]", "not json"] {
-        let _: () = connection.set(key, bad).await.unwrap();
-        let state = models_state(&connection);
-        assert_eq!(model_ids(&state.models().await.unwrap()), ["test-model"]);
-    }
-    let _: () = connection.del(key).await.unwrap();
-
-    // Upstream success is written with a one-day TTL and shared with a fresh process.
-    let mut writer = models_state(&connection);
-    {
-        let inner = Arc::get_mut(&mut writer).unwrap();
-        inner
-            .accounts
-            .upsert(
-                &serde_json::from_value(serde_json::json!({
-                    "user": {"email": "a@example.com"},
-                    "device_id": "1".repeat(64),
-                    "access_token": "tok"
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-        inner
-            .accounts
-            .set_use_status("a@example.com", "enable")
-            .unwrap();
-        inner.dispatcher.client.http = reqwest::Client::builder().no_proxy().build().unwrap();
-        inner.dispatcher.client.models_url =
-            Some(mock_models(r#"{"models":[{"id":"m","model":"m","provider":"openai"}]}"#).await);
-    }
-    assert_eq!(model_ids(&writer.models().await.unwrap()), ["m"]);
-    let ttl: i64 = connection.ttl(key).await.unwrap();
-    assert!((86_390..=86_400).contains(&ttl), "{ttl}");
-    let reader = models_state(&connection);
-    assert_eq!(model_ids(&reader.models().await.unwrap()), ["m"]);
-
-    // An empty upstream list is never pinned in Redis.
-    let _: () = connection.del(key).await.unwrap();
-    {
-        let inner = Arc::get_mut(&mut writer).unwrap();
-        inner.expire_models_l1();
-        inner.dispatcher.client.models_url = Some(mock_models(r#"{"models":[]}"#).await);
-    }
-    let _ = writer.models().await;
-    let exists: bool = connection.exists(key).await.unwrap();
-    assert!(!exists);
-    drop(server);
 }

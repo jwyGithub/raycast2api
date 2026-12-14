@@ -9,11 +9,11 @@ use std::sync::Arc;
 use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderValue};
 
-use crate::config::{
+use super::endpoints::{
     RAYCAST_AI_CREDITS_DETAILS_URL, RAYCAST_AI_CREDITS_URL, RAYCAST_API_URL, RAYCAST_FILES_URL,
-    RAYCAST_ME_URL, RAYCAST_MODELS_URL, RAYCAST_TRIAL_STATUS_URL, Settings, USER_AGENT,
-    USER_AGENT_POST,
+    RAYCAST_ME_URL, RAYCAST_MODELS_URL, RAYCAST_TRIAL_STATUS_URL, USER_AGENT, USER_AGENT_POST,
 };
+use crate::config::Settings;
 use crate::error::GatewayError;
 use crate::log::store::RequestLogStore;
 use crate::signature::calculate_signature_v2;
@@ -26,11 +26,12 @@ use super::wire::{
     RaycastRawModel, RaycastSseError, RaycastTrialStatus,
 };
 
+use super::transport::SendContext;
 pub use crate::proxies::Transport;
 
 /// 当前账号的单个代理及其回退选项，由数据库中的账号设置生成。
 #[derive(Clone)]
-pub(crate) struct AccountProxy {
+pub(super) struct AccountProxy {
     pub id: String,
     pub fallback_direct: bool,
     pub http: Client,
@@ -39,7 +40,7 @@ pub(crate) struct AccountProxy {
 
 /// 共享客户端尚未选号；只有 for_account 返回的客户端可以发起账号请求。
 #[derive(Clone)]
-pub(crate) enum AccountRoute {
+pub(super) enum AccountRoute {
     Unselected,
     Direct,
     Proxy(AccountProxy),
@@ -48,11 +49,11 @@ pub(crate) enum AccountRoute {
 /// Shared direct pools and per-account proxy clients for both upstream transports.
 #[derive(Clone)]
 pub struct RaycastClient {
-    pub(crate) http: Client,
-    pub(crate) account_route: AccountRoute,
+    pub(super) http: Client,
+    pub(super) account_route: AccountRoute,
     pub(crate) proxy_store: Option<Arc<crate::proxies::store::ProxyStore>>,
     /// chat 专用直连客户端(h2 能力,对齐 undici fetch)。
-    pub(crate) chat_http: Client,
+    pub(super) chat_http: Client,
     pub(crate) settings: Arc<Settings>,
     pub(crate) statistics: Arc<StatisticsStore>,
     pub(crate) log: Option<Arc<RequestLogStore>>,
@@ -117,7 +118,7 @@ impl RaycastClient {
 
     /// 当前账号的请求出口：直连，或指定代理；仅勾选回退时追加直连。
     /// 共享客户端未选号时拒绝请求，避免绕过账号设置。
-    pub(crate) fn request_channels(
+    pub(super) fn request_channels(
         &self,
         transport: Transport,
     ) -> Result<Vec<(&str, &Client)>, GatewayError> {
@@ -191,8 +192,7 @@ impl RaycastClient {
         &self,
         transport: Transport,
         bearer: &str,
-        device_id: Option<&str>,
-        signed: Option<(&str, &str)>,
+        signed_body: Option<(&str, &str)>,
     ) -> HeaderMap {
         let mut headers = HeaderMap::new();
         let bearer = format!("Bearer {bearer}");
@@ -218,8 +218,14 @@ impl RaycastClient {
             headers.insert("Accept-Language", HeaderValue::from_static("*"));
             headers.insert("Sec-Fetch-Mode", HeaderValue::from_static("cors"));
         }
-        if let Some((timestamp, signature)) = signed {
-            let device_id = device_id.expect("signed requests always carry a device id");
+        if let Some((device_id, body)) = signed_body {
+            let timestamp = unix_secs().to_string();
+            let signature = calculate_signature_v2(
+                &timestamp,
+                device_id,
+                body,
+                &self.settings.raycast_signature_secret,
+            );
             headers.insert(
                 "X-Raycast-DeviceId",
                 // Dispatcher-supplied device id (experiment 2026-12-08: a
@@ -229,11 +235,11 @@ impl RaycastClient {
             );
             headers.insert(
                 "X-Raycast-Timestamp",
-                HeaderValue::from_str(timestamp).expect("valid timestamp"),
+                HeaderValue::from_str(&timestamp).expect("valid timestamp"),
             );
             headers.insert(
                 "X-Raycast-Signature-v2",
-                HeaderValue::from_str(signature).expect("valid signature"),
+                HeaderValue::from_str(&signature).expect("valid signature"),
             );
             headers.insert(
                 "X-Raycast-Experimental",
@@ -241,6 +247,26 @@ impl RaycastClient {
             );
         }
         headers
+    }
+
+    /// Build the request from the exact body bytes that will be sent.
+    pub(super) fn build_chat_post(
+        &self,
+        token: &str,
+        device_id: &str,
+        body: &str,
+    ) -> reqwest::RequestBuilder {
+        let headers = self.base_headers(Transport::ChatFetch, token, Some((device_id, body)));
+        #[cfg(test)]
+        let url = self.chat_url.as_deref().unwrap_or(RAYCAST_API_URL);
+        #[cfg(not(test))]
+        let url = RAYCAST_API_URL;
+        self.chat_http
+            .post(url)
+            .headers(headers)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(body.to_owned())
     }
 
     /// One signed chat POST with an explicit account (`email` is only used to
@@ -257,44 +283,21 @@ impl RaycastClient {
         device_id: &str,
         body: &str,
         call: &CallContext,
-        reserved: Option<Attempt>,
+        reserved: Option<Arc<Attempt>>,
     ) -> Result<reqwest::Response, GatewayError> {
-        let timestamp = unix_secs().to_string();
-        let signature = calculate_signature_v2(
-            &timestamp,
-            device_id,
-            body,
-            &self.settings.raycast_signature_secret,
-        );
-
-        let mut headers = self.base_headers(
-            Transport::ChatFetch,
-            token,
-            Some(device_id),
-            Some((&timestamp, &signature)),
-        );
-        headers.insert("Content-Type", HeaderValue::from_static("application/json"));
-        // The real client sends `application/json` even though the response is
-        // SSE (capture 2026-11-20); `text/event-stream` is a fingerprint.
-        headers.insert("Accept", HeaderValue::from_static("application/json"));
-
-        #[cfg(test)]
-        let url = self.chat_url.as_deref().unwrap_or(RAYCAST_API_URL);
-        #[cfg(not(test))]
-        let url = RAYCAST_API_URL;
-        // Build and execute on the same (chat) pool: RequestBuilder::build()
-        // is pool-independent today, but pairing them keeps any future
-        // pool-level defaults from silently not applying.
-        let request = self
-            .chat_http
-            .post(url)
-            .headers(headers)
-            .body(body.to_owned())
-            .build()?;
+        let request = self.build_chat_post(token, device_id, body).build()?;
         let response = self
-            .send(request, Transport::ChatFetch, Some((call, email)), reserved)
+            .send(
+                request,
+                Transport::ChatFetch,
+                SendContext::Inference {
+                    call,
+                    email,
+                    reserved,
+                },
+            )
             .await?;
-        let attempt = response.extensions().get::<Attempt>().cloned();
+        let attempt = response.extensions().get::<Arc<Attempt>>().cloned();
         let result = ensure_success(
             response,
             self.log
@@ -322,31 +325,8 @@ impl RaycastClient {
         device_id: &str,
         body: &str,
     ) {
-        let timestamp = unix_secs().to_string();
-        let signature = calculate_signature_v2(
-            &timestamp,
-            device_id,
-            body,
-            &self.settings.raycast_signature_secret,
-        );
-        let mut headers = self.base_headers(
-            Transport::ChatFetch,
-            token,
-            Some(device_id),
-            Some((&timestamp, &signature)),
-        );
-        headers.insert("Content-Type", HeaderValue::from_static("application/json"));
-        headers.insert("Accept", HeaderValue::from_static("application/json"));
-
-        #[cfg(test)]
-        let url = self.chat_url.as_deref().unwrap_or(RAYCAST_API_URL);
-        #[cfg(not(test))]
-        let url = RAYCAST_API_URL;
         let request = match self
-            .chat_http
-            .post(url)
-            .headers(headers)
-            .body(body.to_owned())
+            .build_chat_post(token, device_id, body)
             .timeout(std::time::Duration::from_secs(15))
             .build()
         {
@@ -474,21 +454,7 @@ impl RaycastClient {
         })
         .to_string();
 
-        let timestamp = unix_secs().to_string();
-        let signature = calculate_signature_v2(
-            &timestamp,
-            device_id,
-            &body,
-            &self.settings.raycast_signature_secret,
-        );
-        // The real client registers uploads through the got instance (same
-        // pipeline as /me): amd64 UA variant, no Experimental flag.
-        let mut headers = self.base_headers(
-            Transport::Got,
-            token,
-            Some(device_id),
-            Some((&timestamp, &signature)),
-        );
+        let mut headers = self.base_headers(Transport::Got, token, Some((device_id, &body)));
         headers.insert("Content-Type", HeaderValue::from_static("application/json"));
         headers.insert("Accept", HeaderValue::from_static("application/json"));
 
@@ -509,7 +475,9 @@ impl RaycastClient {
         // attempts, so one started here would be dropped un-finished and
         // recorded as "cancelled / upstream attempt dropped before a terminal
         // event" on every image attachment.
-        let response = self.send_got(request, None, None).await?;
+        let response = self
+            .send(request, Transport::Got, SendContext::Untracked)
+            .await?;
         let registered: FileRegistration = ensure_success(response, None).await?.json().await?;
 
         // Raw PUT to the presigned URL with exactly the headers the server
@@ -530,7 +498,7 @@ impl RaycastClient {
             .body(bytes.to_vec())
             .timeout(self.settings.upstream_timeout())
             .build()?;
-        self.send_got(put_request, None, None)
+        self.send(put_request, Transport::Got, SendContext::Untracked)
             .await?
             .error_for_status()?;
 
@@ -580,7 +548,7 @@ impl RaycastClient {
         token: &str,
         experimental: Option<&str>,
     ) -> Result<T, GatewayError> {
-        let mut headers = self.base_headers(Transport::Got, token, None, None);
+        let mut headers = self.base_headers(Transport::Got, token, None);
         headers.insert("Accept", HeaderValue::from_static("application/json"));
         if let Some(flag) = experimental {
             headers.insert(
@@ -594,7 +562,9 @@ impl RaycastClient {
             .headers(headers)
             .timeout(self.settings.upstream_timeout())
             .build()?;
-        let response = self.send_got(request, None, None).await?;
+        let response = self
+            .send(request, Transport::Got, SendContext::Untracked)
+            .await?;
         let response = ensure_success(response, None).await?;
         Ok(response.json().await?)
     }
@@ -619,7 +589,7 @@ async fn ensure_success(
         return Ok(response);
     }
     let status = response.status().as_u16();
-    let attempt = response.extensions().get::<Attempt>().cloned();
+    let attempt = response.extensions().get::<Arc<Attempt>>().cloned();
     let mut message = response.text().await.unwrap_or_default();
     if let Some((log, id)) = log {
         log.update_response(id, &message);
@@ -671,114 +641,5 @@ fn encode_query_value(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod account_proxy_tests {
-    use super::*;
-    use axum::{Router, routing::get};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[tokio::test]
-    async fn both_transports_use_account_proxy_and_failure_never_reaches_direct() {
-        let state = crate::server::state::compact_test_state();
-        let record = serde_json::from_value(serde_json::json!({"user":{"email":"proxy@test"},"device_id":"1".repeat(64),"access_token":"fixture"})).unwrap();
-        state.accounts.upsert(&record).unwrap();
-        let hits = Arc::new(AtomicUsize::new(0));
-        let hit_count = hits.clone();
-        let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/test", direct.local_addr().unwrap());
-        let direct_server = tokio::spawn(async move {
-            axum::serve(
-                direct,
-                Router::new().route(
-                    "/test",
-                    get(move || {
-                        let hits = hit_count.clone();
-                        async move {
-                            hits.fetch_add(1, Ordering::SeqCst);
-                            "direct"
-                        }
-                    }),
-                ),
-            )
-            .await
-            .unwrap();
-        });
-        let account = state.accounts.get("proxy@test").unwrap().unwrap();
-        let root = state.dispatcher.client.clone();
-        let client = root.for_account(&account).unwrap();
-        let response = client
-            .send(
-                client.http.get(&url).build().unwrap(),
-                Transport::Got,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.text().await.unwrap(), "direct");
-        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = proxy.local_addr().unwrap().port();
-        let input = crate::proxies::store::ProxyInput {
-            kind: "http".into(),
-            host: "127.0.0.1".into(),
-            port,
-            user_name: String::new(),
-            password: String::new(),
-        };
-        let row = state.proxies.save(None, input.clone()).unwrap();
-        state
-            .proxies
-            .set_account_proxy("proxy@test", &row.id)
-            .unwrap();
-        let proxy_server = tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            for _ in 0..2 {
-                let (mut socket, _) = proxy.accept().await.unwrap();
-                let mut bytes = [0; 4096];
-                let n = socket.read(&mut bytes).await.unwrap();
-                assert!(String::from_utf8_lossy(&bytes[..n]).starts_with("GET http://127.0.0.1:"));
-                socket
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy",
-                    )
-                    .await
-                    .unwrap();
-            }
-        });
-        let account = state.accounts.get("proxy@test").unwrap().unwrap();
-        let client = root.for_account(&account).unwrap();
-        for transport in [Transport::Got, Transport::ChatFetch] {
-            let response = client
-                .send(
-                    client.http.get(&url).build().unwrap(),
-                    transport,
-                    None,
-                    None,
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.text().await.unwrap(), "proxy");
-        }
-        proxy_server.await.unwrap();
-        state
-            .proxies
-            .save(
-                Some(&row.id),
-                crate::proxies::store::ProxyInput { port: 1, ..input },
-            )
-            .unwrap();
-        let client = root.for_account(&account).unwrap();
-        assert!(
-            client
-                .send(
-                    client.http.get(&url).build().unwrap(),
-                    Transport::Got,
-                    None,
-                    None
-                )
-                .await
-                .is_err()
-        );
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
-        direct_server.abort();
-    }
-}
+#[path = "../../tests/unit/raycast/client.rs"]
+mod account_proxy_tests;

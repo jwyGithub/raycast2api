@@ -205,12 +205,26 @@ async fn redis_session_lifecycle_and_authentication_boundaries() {
             .0,
         StatusCode::UNAUTHORIZED
     );
-    for path in ["/v1/chat/completions", "/v1/messages", "/v1/responses"] {
+    for path in [
+        "/v1/chat/completions",
+        "/v1/messages",
+        "/v1/responses",
+        "/v1/images/generations",
+    ] {
         assert_eq!(
             send(&app, path, json!({}), &auth).await.0,
             StatusCode::UNAUTHORIZED
         );
     }
+    let (status, _, workbench) = send(
+        &app,
+        "/v1/images/workbench/generations",
+        json!({"endpoint":"gpt_image","prompt":""}),
+        &auth,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(workbench["code"], 400);
     let mut tampered = cookie.clone();
     tampered.pop();
     tampered.push('g');
@@ -386,7 +400,7 @@ async fn management_requires_auth_without_credentials() {
     for path in [
         "/v1/accounts/list",
         "/v1/images/endpoints",
-        "/v1/images/generations",
+        "/v1/images/workbench/generations",
         "/v1/logs/list",
         "/v1/statistics/list",
         "/v1/session",

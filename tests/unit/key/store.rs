@@ -1,7 +1,19 @@
-use super::*;
-use crate::key::{ApiKeyStore, wire::Create};
+use crate::key::ApiKeyStore;
+use crate::{
+    server::{build_router, state::compact_test_state},
+    statistics::wire::ListParams,
+    test_upstream::upstream_fixture,
+    util::unix_secs,
+};
 use axum::http::Method;
+use axum::{
+    body::{Body, to_bytes},
+    extract::Request,
+    http::StatusCode,
+};
 use diesel::connection::SimpleConnection;
+use serde_json::{Value, json};
+use tower::ServiceExt;
 
 const KEY: &str = "sk-managed-test-123456";
 const GLOBAL: &str = "test-key";
@@ -122,6 +134,9 @@ async fn management_crud_model_catalog_and_exact_route_authorization() {
         (Method::POST, "/v1/api-keys/list"),
         (Method::POST, "/v1/api-keys/unknown"),
         (Method::GET, "/v1/chat/completions"),
+        (Method::GET, "/v1/images/generations"),
+        (Method::POST, "/v1/images/endpoints"),
+        (Method::POST, "/v1/images/workbench/generations"),
     ] {
         let response = request(&app, method, path, Some(KEY), json!({})).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
@@ -547,80 +562,4 @@ async fn insert_failure_refuses_limited_keys_before_sse_across_protocols() {
         );
     }
     server.abort();
-}
-
-#[test]
-fn settlement_retries_original_snapshot_and_cannot_charge_recreated_key() {
-    let state = compact_test_state();
-    let create = || {
-        state
-            .api_keys
-            .create(
-                serde_json::from_value::<Create>(json!({"mode":"custom","api_key":KEY})).unwrap(),
-                GLOBAL,
-            )
-            .unwrap()
-    };
-    let old = create();
-    let mut context = call("test", "inference");
-    context.accounting = Some(Accounting {
-        store: state.api_keys.clone(),
-        id: state.api_keys.verify(KEY).unwrap(),
-        required: false,
-    });
-    let start = || Attempt::start(state.statistics.clone(), &context, "a@example.com").unwrap();
-    let sample = json!({"usage":{"total_credits":1.25,"total_cost":0.0091105}}).to_string();
-    let attempt = start();
-    let id = attempt.0.id.clone();
-    attempt.observe_payload(&sample);
-    state.db.lock().batch_execute("CREATE TRIGGER fail_settle BEFORE UPDATE OF used_cost ON api_keys BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
-    attempt.finish("completed", None);
-    assert_eq!(
-        state.statistics.detail(&id).unwrap().unwrap().status,
-        "in_progress"
-    );
-    state
-        .db
-        .lock()
-        .batch_execute("DROP TRIGGER fail_settle;")
-        .unwrap();
-    attempt.observe_payload(r#"{"usage":{"total_credits":99,"total_cost":99}}"#);
-    drop(attempt);
-    assert_eq!(
-        state.statistics.detail(&id).unwrap().unwrap().status,
-        "completed"
-    );
-    let list = || {
-        state
-            .api_keys
-            .list(serde_json::from_value(json!({"api_key":KEY})).unwrap())
-            .unwrap()
-            .items
-            .remove(0)
-    };
-    assert_eq!(list().used_cost, "0.0091105");
-    assert_eq!(list().used_credits, "1.25");
-    let reloaded = ApiKeyStore::new(state.db.clone(), GLOBAL).unwrap();
-    assert_eq!(
-        reloaded
-            .list(serde_json::from_value(json!({})).unwrap())
-            .unwrap()
-            .items[0]
-            .used_cost,
-        "0.0091105"
-    );
-
-    let attempt = start();
-    let id = attempt.0.id.clone();
-    state.api_keys.delete(&old.id).unwrap();
-    let recreated = create();
-    assert_ne!(recreated.id, old.id);
-    attempt.observe_payload(&sample);
-    attempt.finish("completed", None);
-    attempt.finish("completed", None);
-    assert_eq!(
-        state.statistics.detail(&id).unwrap().unwrap().status,
-        "completed"
-    );
-    assert_eq!(list().used_cost, "0");
 }
