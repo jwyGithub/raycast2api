@@ -87,8 +87,20 @@ impl ImageFixture {
                 .find_map(|tool| tool["name"].as_str())
                 .unwrap()
                 .to_owned();
-            requests.lock().unwrap().push(body);
+            let first = {
+                let mut posts = requests.lock().unwrap();
+                posts.push(body);
+                posts.len() == 1
+            };
             async move {
+                if prompt == "clarify" {
+                    return "data: {\"text\":\"想要什么风格？\"}\n\ndata: {\"complete\":true}"
+                        .to_owned();
+                }
+                if prompt == "busy" && first {
+                    return "data: {\"error\":{\"http_status\":429,\"message\":\"busy\"}}"
+                        .to_owned();
+                }
                 let path = match prompt.as_str() {
                     "missing" => "missing",
                     "waiting" => "wait",
@@ -99,8 +111,14 @@ impl ImageFixture {
                 let mut frames = vec![
                     json!({"text":"ready"}),
                     json!({"notification_type":"tool_calls","tool_calls":[{"name":tool,"arguments":json!({"size":1}).to_string()}]}),
+                    json!({"notification_type":"generating_image","image_size":"1024x1536","image_count":1}),
+                    json!({"notification_type":"ping"}),
                     json!({"image":format!("http://{origin}/{path}")}),
                 ];
+                if prompt == "interrupted" {
+                    frames.pop();
+                    frames.push(json!({"error":{"http_status":503,"message":"interrupted"}}));
+                }
                 if prompt == "multiple" {
                     frames.push(json!({"image":format!("http://{origin}/another")}));
                 }

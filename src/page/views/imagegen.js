@@ -10,6 +10,20 @@ const endpointLabels = {
     nano_banana_lite: 'nano_banana_lite'
 };
 
+const stages = {
+    submitting: '正在提交请求',
+    waiting: '等待模型响应',
+    preparing: '正在准备生图',
+    generating: '正在生成图片',
+    downloading: '正在下载图片',
+    loading: '正在加载预览',
+    finalizing: '图片已就绪，等待费用信息'
+};
+
+function duration(seconds) {
+    return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
+}
+
 // A network chunk may end in the middle of a UTF-8 character, a line or a CRLF pair.
 async function* generationEvents(body) {
     if (!body) throw new Error('生图响应没有事件流。');
@@ -62,12 +76,15 @@ class ImageGenPanel extends LitElement {
         account: { state: true },
         prompt: { state: true },
         generating: { state: true },
+        stage: { state: true },
+        elapsed: { state: true },
         result: { state: true },
         preview: { state: true },
         failure: { state: true }
     };
     constructor() {
         super();
+        this.durations = new Map();
         Object.assign(this, {
             endpoints: [],
             models: [],
@@ -78,6 +95,8 @@ class ImageGenPanel extends LitElement {
             account: '',
             prompt: '',
             generating: false,
+            stage: '',
+            elapsed: 0,
             result: null,
             preview: '',
             failure: ''
@@ -122,14 +141,27 @@ class ImageGenPanel extends LitElement {
         if (!found) return email;
         return found.proxy === 'direct' ? email : `${email}（${found.proxy}）`;
     }
+    stop() {
+        clearInterval(this.timer);
+        if (this.generating) this.elapsed = Math.floor((performance.now() - this.startTime) / 1000);
+        this.controller = null;
+        this.generating = false;
+    }
+    cancel() {
+        this.controller?.abort();
+        this.stop();
+        this.stage = 'cancelled';
+    }
     clear() {
         this.controller?.abort();
-        this.controller = null;
+        this.stop();
         if (this.preview) URL.revokeObjectURL(this.preview);
         this.preview = '';
         this.result = null;
         this.failure = '';
-        this.generating = false;
+        this.stage = '';
+        this.elapsed = 0;
+        this.lastPing = null;
     }
     disconnectedCallback() {
         super.disconnectedCallback();
@@ -144,7 +176,14 @@ class ImageGenPanel extends LitElement {
         this.clear();
         const controller = this.controller = new AbortController();
         const { signal } = controller;
+        const timingKey = JSON.stringify([this.endpoint, this.model, this.effort]);
+        this.previousDuration = this.durations.get(timingKey);
         this.generating = true;
+        this.stage = 'submitting';
+        this.startTime = performance.now();
+        this.timer = setInterval(() => {
+            this.elapsed = Math.floor((performance.now() - this.startTime) / 1000);
+        }, 1000);
         try {
             const response = await this.request('workbench/generations', {
                 endpoint: this.endpoint,
@@ -158,17 +197,29 @@ class ImageGenPanel extends LitElement {
                 if (event === 'error') throw new Error(payload.message || '生成失败');
                 if (event === 'started') {
                     this.result = payload;
+                    this.stage = 'waiting';
+                } else if (event === 'progress') {
+                    if (payload.stage === 'ping') {
+                        this.lastPing = this.elapsed;
+                    } else if (Object.hasOwn(stages, payload.stage)) {
+                        this.stage = payload.stage;
+                        if (this.stage === 'waiting') this.lastPing = null;
+                        this.result = { ...this.result, ...payload };
+                    }
                 } else if (event === 'image') {
+                    this.stage = 'loading';
                     if (!/^\/v1\/vision\/images\/[0-9a-f]{32}$/.test(payload.image_url)) throw new Error('工作台返回了无效的图片地址。');
                     const blob = await this.request(payload.image_url, undefined, { accept: 'image/*', method: 'GET', signal });
                     if (signal.aborted) return;
                     const previous = this.preview;
                     this.preview = URL.createObjectURL(blob);
+                    this.stage = 'finalizing';
                     if (previous) URL.revokeObjectURL(previous);
                     this.result = { ...this.result, ...payload };
                 } else if (event === 'completed') {
                     if (!this.preview || this.result.image_url !== payload.image_url) throw new Error('生成结束，但没有收到对应的图片。');
                     this.result = { ...this.result, ...payload };
+                    this.stage = 'completed';
                     message('生成成功', 'success');
                     return;
                 }
@@ -177,12 +228,15 @@ class ImageGenPanel extends LitElement {
         } catch (error) {
             if (!signal.aborted) {
                 this.failure = error.message || '生成失败';
-                message(this.failure);
+                this.stage = 'failed';
+                message('生图失败，请查看图片预览区。');
             }
         } finally {
             if (this.controller === controller) {
-                this.controller = null;
-                this.generating = false;
+                this.stop();
+                if (this.stage === 'completed' && this.elapsed && !(this.result.attempt > 1)) {
+                    this.durations.set(timingKey, this.elapsed);
+                }
             }
         }
     }
@@ -253,10 +307,9 @@ class ImageGenPanel extends LitElement {
                     <button
                         type="button"
                         class="h-9 shrink-0 rounded-lg bg-brand px-5 text-[13px] text-white disabled:opacity-40"
-                        ?disabled=${busy}
-                        @click=${this.generate}
+                        @click=${busy ? this.cancel : this.generate}
                     >
-                        ${busy ? '生成中…' : '生成图片'}
+                        ${busy ? '取消生成' : '生成图片'}
                     </button>
                 </section>
 
@@ -266,8 +319,20 @@ class ImageGenPanel extends LitElement {
     }
     renderPreview() {
         const result = this.result;
+        const cancelled = this.stage === 'cancelled';
+        const details = [result?.size?.replace('x', ' × '), result?.count && `${result.count} 张`];
+        const waiting = ['waiting', 'preparing', 'generating'].includes(this.stage);
+        if (waiting && this.lastPing != null) {
+            const age = this.elapsed - this.lastPing;
+            details.push(age < 2 ? '刚刚收到上游心跳' : `上游心跳 ${age} 秒前`);
+        }
         return html`<section aria-labelledby="imagegen-preview" class="flex min-w-0 flex-col rounded-lg border border-line bg-white p-4">
-            <h2 id="imagegen-preview" class="text-xs font-semibold">图片预览</h2>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <h2 id="imagegen-preview" class="font-semibold">图片预览</h2>
+                ${this.stage ? html`<span class="text-muted tabular-nums" role="timer">
+                    ${this.generating ? '已等待' : '用时'} ${duration(this.elapsed)}
+                </span>` : ''}
+            </div>
             ${result
                 ? html`
                       <dl
@@ -292,12 +357,25 @@ class ImageGenPanel extends LitElement {
                   `
                 : ''}
             <div class="relative mt-3 grid min-h-64 flex-1 place-items-center rounded-lg border border-line bg-slate-50">
-                ${this.preview
-                    ? html`<img src=${this.preview} alt="生成的图片" class="absolute inset-0 h-full w-full object-contain p-3" />`
-                    : html`<p class="text-xs text-muted" role="status">${this.failure || (this.generating ? '正在生成图片…' : '生成的图片会显示在这里')}</p>`}
+                ${this.preview ? html`<img src=${this.preview} alt="生成的图片" class="absolute inset-0 h-full w-full object-contain p-3" />` : ''}
+                ${this.generating && !this.preview ? html`<div class="grid justify-items-center gap-3 p-4 text-center">
+                    <span aria-hidden="true" class="size-7 animate-spin rounded-full border-2 border-line border-t-brand"></span>
+                    <p role="status" class="text-sm font-medium">
+                        ${result?.attempt > 1 ? `第 ${result.attempt} 次尝试 · ` : ''}${stages[this.stage]}
+                    </p>
+                    ${details.some(Boolean) ? html`<p class="text-xs text-muted tabular-nums">${details.filter(Boolean).join(' · ')}</p>` : ''}
+                    ${this.previousDuration ? html`<p class="text-xs text-muted tabular-nums">上次同配置用时 ${duration(this.previousDuration)}</p>` : ''}
+                </div>` : ''}
+                ${!this.stage ? html`<p class="text-xs text-muted">生成的图片会显示在这里</p>` : ''}
+                ${!this.preview && (this.failure || cancelled) ? this.renderNotice() : ''}
             </div>
-            ${this.failure && this.preview ? html`<p role="alert" class="mt-2 text-xs text-muted">${this.failure}</p>` : ''}
+            ${this.preview && (this.generating || this.failure || cancelled) ? this.renderNotice() : ''}
         </section>`;
+    }
+    renderNotice() {
+        return html`<p role=${this.failure ? 'alert' : 'status'} class="max-w-full p-3 text-[13px] leading-5 whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">${
+            this.failure || (this.stage === 'cancelled' ? '已停止等待，上游可能仍会完成生成并计费。' : stages[this.stage])
+        }</p>`;
     }
 }
 customElements.define('imagegen-panel', ImageGenPanel);

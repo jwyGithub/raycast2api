@@ -42,6 +42,7 @@ pub fn parse_events(payload: &str, notifications: &mut Vec<String>) -> Vec<Canon
 #[derive(Default)]
 pub(crate) struct Frame {
     pub events: Vec<CanonicalEvent>,
+    pub ping: bool,
     pub raw_usage: Option<Value>,
     pub image_arguments: Option<String>,
 }
@@ -52,11 +53,13 @@ pub(crate) fn parse_frame(payload: &str, notifications: &mut Vec<String>) -> Fra
     };
     let raw_usage = value.get("usage").filter(|v| v.is_object()).cloned();
     let image_arguments = image_arguments(&value);
+    let ping = value.get("notification_type").and_then(Value::as_str) == Some("ping");
     let events = serde_json::from_value(value)
         .map(|data| events_from_data(data, notifications))
         .unwrap_or_default();
     Frame {
         events,
+        ping,
         raw_usage,
         image_arguments,
     }

@@ -41,12 +41,24 @@ pub(super) struct ImageSummary {
 }
 
 pub(super) enum GenerationEvent {
+    Progress(Value),
     Preview {
         image_url: String,
         upstream_url: String,
         account: String,
     },
     Complete(ImageSummary, Option<ImageData>),
+}
+
+fn can_retry(error: &GatewayError) -> bool {
+    match error {
+        GatewayError::Upstream { status, message } => {
+            !message.contains(crate::raycast::parser::content_policy_hint())
+                && (error.is_account_dead() || matches!(status, 401 | 407 | 408 | 429 | 500..=599))
+        }
+        GatewayError::TokenInvalid { .. } | GatewayError::RateLimited { .. } => true,
+        _ => false,
+    }
 }
 
 /// A JSON response requires the downloaded bytes and complete usage data.
@@ -117,18 +129,24 @@ pub(super) fn generate(
     let request_id = crate::log::context::current_request_id();
     Ok(async_stream::try_stream! {
         let mut last_error = GatewayError::NoAccount("no available Raycast account".into());
-        'accounts: for account in accounts {
+        'accounts: for (index, account) in accounts.into_iter().enumerate() {
+            if stream {
+                yield GenerationEvent::Progress(json!({"stage":"waiting", "attempt":index+1, "account":account.email}));
+            }
             let client = match state.dispatcher.client.for_account(&account) {
                 Ok(client) => client, Err(error) => { last_error = error; continue; }
             };
             crate::trace_info!("imagegen", "generation attempt account={} endpoint={} model={} route={}", account.email, endpoint, target.model, account.proxy);
             let updates = match client.generate_image(&account.access_token, &body, &state.log, &request_id,
                     call.as_ref().map(|call| (call, account.email.as_str()))).await {
-                Ok(updates) => updates, Err(error) => { last_error = error; continue; }
+                Ok(updates) => updates,
+                Err(error) if stream && !can_retry(&error) => Err(error)?,
+                Err(error) => { last_error = error; continue; }
             };
             let mut updates = std::pin::pin!(updates);
             let mut previews = HashMap::new();
             let mut current_preview = None;
+            let mut tool_started = false;
             let capture = VisionCapture { store:state.vision.clone(), account_email:account.email.clone(),
                 requested_model:input.model.clone(), upstream_model:target.model.clone() };
             let mut arguments = json!({
@@ -138,14 +156,23 @@ pub(super) fn generate(
             });
             while let Some(update) = updates.next().await {
                 match update {
-                    Err(error) => {
-                        // A visible preview belongs to this invocation. A late error must not regenerate it.
-                        if current_preview.is_some() { Err(error)?; } else { last_error = error; continue 'accounts; }
+                    // Once the tool starts, a second attempt could bill for another image.
+                    Err(error) if stream && (tool_started || current_preview.is_some() || !can_retry(&error)) => Err(error)?,
+                    Err(error) => { last_error = error; continue 'accounts; }
+                    Ok(ImageUpdate::Ping) => yield GenerationEvent::Progress(json!({"stage":"ping"})),
+                    Ok(ImageUpdate::Preparing) => {
+                        tool_started = true;
+                        yield GenerationEvent::Progress(json!({"stage":"preparing"}));
+                    }
+                    Ok(ImageUpdate::Generating { size, count }) => {
+                        tool_started = true;
+                        yield GenerationEvent::Progress(json!({"stage":"generating", "size":size, "count":count}));
                     }
                     Ok(ImageUpdate::Available(url)) if stream => {
                         if current_preview.as_ref() == Some(&url) { continue; }
                         let preview = if let Some(hash) = previews.get(&url) { hash } else {
                             let channels = client.fetch_clients(crate::proxies::Transport::ChatFetch)?;
+                            yield GenerationEvent::Progress(json!({"stage":"downloading"}));
                             let image = fetch_upstream_image(&channels, &url, ImageConsumer::Dashboard).await?;
                             let hash = capture.record_generation(&request_id,&url,Some(&arguments.to_string()),&image)
                                 .ok_or_else(|| GatewayError::Internal("无法保存生成的图片供工作台预览".into()))?;
@@ -156,6 +183,15 @@ pub(super) fn generate(
                     }
                     Ok(ImageUpdate::Available(_)) => {}
                     Ok(ImageUpdate::Complete(generation)) => {
+                        if stream && current_preview.is_none() {
+                            let text = generation.text.trim();
+                            let message = if text.is_empty() {
+                                "上游已结束，但没有返回图片。".to_owned()
+                            } else {
+                                format!("模型未生成图片，回复如下\n{}", text.chars().take(1000).collect::<String>())
+                            };
+                            Err(GatewayError::Upstream { status:502, message })?;
+                        }
                         if stream && !generation.finished {
                             Err(GatewayError::Upstream { status:502, message:"上游生图流在完成前中断".into() })?;
                         }

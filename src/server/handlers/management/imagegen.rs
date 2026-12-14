@@ -169,6 +169,9 @@ pub async fn run(
         let mut events = std::pin::pin!(events);
         while let Some(event) = events.next().await {
             match event {
+                Ok(GenerationEvent::Progress(progress)) => {
+                    yield Ok(Event::default().event("progress").data(progress.to_string()));
+                }
                 Ok(GenerationEvent::Preview { image_url, upstream_url, account }) => {
                     yield Ok(Event::default().event("image").data(json!({ "image_url":image_url, "upstream_url":upstream_url, "account":account }).to_string()));
                 }

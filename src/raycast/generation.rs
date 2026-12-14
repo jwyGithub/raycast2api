@@ -16,6 +16,12 @@ use crate::log::store::RequestLogStore;
 use crate::statistics::{Attempt, CallContext};
 
 pub(crate) enum ImageUpdate {
+    Ping,
+    Preparing,
+    Generating {
+        size: Option<String>,
+        count: Option<u32>,
+    },
     Available(String),
     Complete(Generation),
 }
@@ -105,7 +111,14 @@ impl RaycastClient {
             })?;
         let attempt = response.extensions_mut().remove::<Arc<Attempt>>();
         let budget = Duration::from_secs(150).max(self.settings.upstream_timeout());
-        Ok(read_generation(response, log, request_id, attempt, budget))
+        Ok(read_generation(
+            response,
+            log,
+            request_id,
+            attempt,
+            budget,
+            inference.is_none(),
+        ))
     }
 }
 
@@ -115,6 +128,7 @@ fn read_generation<'a>(
     request_id: &'a str,
     attempt: Option<Arc<Attempt>>,
     budget: Duration,
+    workbench: bool,
 ) -> impl Stream<Item = Result<ImageUpdate, GatewayError>> + Send + 'a {
     async_stream::stream! {
         let status = response.status();
@@ -148,9 +162,16 @@ fn read_generation<'a>(
                     crate::trace_debug!("imagegen", "upstream SSE payload: {}", payload);
                     let frame = parse_frame(&payload, &mut notifications);
                     if let Some(usage) = frame.raw_usage { result.observe_usage(usage, attempt.as_deref()); }
-                    if let Some(args) = frame.image_arguments { result.arguments = Some(args); }
+                    if workbench && frame.ping { yield Ok(ImageUpdate::Ping); }
+                    if let Some(args) = frame.image_arguments {
+                        result.arguments = Some(args);
+                        if workbench { yield Ok(ImageUpdate::Preparing); }
+                    }
                     for event in frame.events {
                         match event {
+                            CanonicalEvent::ImageGenerationStarted { size, count } if workbench => {
+                                yield Ok(ImageUpdate::Generating { size, count });
+                            }
                             CanonicalEvent::TextDelta(delta) => result.text.push_str(&delta),
                             CanonicalEvent::ImageGenerated { url } if failure.is_none() => {
                                 result.created = crate::util::unix_secs();
@@ -170,14 +191,14 @@ fn read_generation<'a>(
         log.update_response(request_id, &raw);
         if !status.is_success() {
             failure = Some(GatewayError::Upstream { status: status.as_u16(), message: raw.chars().take(300).collect() });
-        } else if failure.is_none() && result.urls.is_empty() {
+        } else if failure.is_none() && result.urls.is_empty() && !(workbench && result.finished) {
             failure = Some(GatewayError::Upstream { status: 502, message: "上游未返回图片(工具未执行或被拒)".into() });
         }
         if let Some(error) = failure {
             if let Some(attempt) = attempt { attempt.fail(&error); }
             yield Err(error);
         } else {
-            if result.usage.is_none() {
+            if result.usage.is_none() && !result.urls.is_empty() {
                 crate::trace_warn!("imagegen", "generation succeeded but no usage frame found in upstream response");
             }
             result.attempt = attempt;
