@@ -147,7 +147,7 @@ async fn tools_round_trip_through_router_pipeline_and_local_upstream() {
 }
 
 #[tokio::test]
-async fn request_errors_use_json_and_preserve_body_limit_status() {
+async fn request_errors_use_json() {
     let app = crate::server::build_router(crate::server::state::compact_test_state());
     for (body, content_type, expected) in [
         ("{".to_owned(), Some("application/json"), 400),
@@ -167,11 +167,6 @@ async fn request_errors_use_json_and_preserve_body_limit_status() {
             404,
         ),
         ("{}".to_owned(), None, 415),
-        (
-            " ".repeat(16 * 1024 * 1024 + 1),
-            Some("application/json"),
-            413,
-        ),
     ] {
         let mut request = Request::post("/v1/chat/completions").header("x-api-key", "test-key");
         if let Some(content_type) = content_type {

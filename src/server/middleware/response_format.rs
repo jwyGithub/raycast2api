@@ -7,8 +7,6 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{StreamExt, TryStreamExt};
 use serde_json::json;
 
-const MAX_ERROR_RESPONSE_BYTES: usize = 1024 * 1024;
-
 /// Wrap JSON responses from gateway API routes in the shared REST envelope.
 /// Inference protocol routes and health probes keep their existing contracts.
 pub async fn response_format(request: Request, next: Next) -> Response {
@@ -66,15 +64,15 @@ async fn format_response(request: Request, next: Next, api_keys: bool) -> Respon
             Some("API Key 请求字段无效，请检查 JSON 参数。".to_owned()),
         )
     } else if status.is_client_error() || status.is_server_error() {
-        let bytes = match to_bytes(body, MAX_ERROR_RESPONSE_BYTES).await {
+        let bytes = match to_bytes(body, usize::MAX).await {
             Ok(bytes) => bytes,
             Err(error) => {
-                crate::trace_error!("http", "API error response exceeded size limit: {}", error);
+                crate::trace_error!("http", "failed to read API error response: {}", error);
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     axum::Json(json!({
                         "code": StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
-                        "message": "API error response exceeded size limit",
+                        "message": "failed to read API error response",
                         "data": null,
                     })),
                 )

@@ -154,17 +154,12 @@ async fn inference_body_below_limit_is_fully_captured_and_reaches_handler() {
 }
 
 #[tokio::test]
-async fn oversized_chunked_bodies_return_413_and_only_log_headers() {
-    use crate::server::handlers::{inference, management::imagegen};
+async fn oversized_workbench_bodies_return_413_and_only_log_headers() {
+    // 推理路由不设请求体上限;只有生图工作台保留 2 MiB 限制。
+    use crate::server::handlers::management::imagegen;
     let state = crate::server::state::compact_test_state();
     let app = crate::server::build_router(state.clone());
-    for (path, limit) in [
-        ("/v1/chat/completions", inference::MAX_BODY_BYTES),
-        ("/v1/messages", inference::MAX_BODY_BYTES),
-        ("/v1/responses", inference::MAX_BODY_BYTES),
-        ("/v1/images/generations", inference::MAX_BODY_BYTES),
-        ("/v1/images/workbench/generations", imagegen::MAX_BODY_BYTES),
-    ] {
+    for (path, limit) in [("/v1/images/workbench/generations", imagegen::MAX_BODY_BYTES)] {
         let chunks = futures_util::stream::iter([
             Ok::<_, axum::Error>(Bytes::from(vec![b' '; limit])),
             Ok(Bytes::from_static(b"x")),
@@ -189,13 +184,7 @@ async fn oversized_chunked_bodies_return_413_and_only_log_headers() {
             .await
             .unwrap();
         assert!(!body.is_empty());
-        if path == "/v1/images/workbench/generations" {
-            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["code"], 413);
-        }
-        if path == "/v1/images/generations" {
-            let error: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(error["error"]["type"], "invalid_request_error");
-        }
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["code"], 413);
         let rows = state.log.list((1, 10), None, None).unwrap();
         let row = rows
             .items

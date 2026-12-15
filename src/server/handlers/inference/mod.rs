@@ -14,8 +14,6 @@ use axum::{
 
 use crate::server::state::SharedState;
 
-pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InferenceRoute {
     Generate,
@@ -59,25 +57,12 @@ fn openai_json_error(error: axum::extract::rejection::JsonRejection) -> axum::re
 /// Client API routes, relative to `/v1`.
 pub(crate) fn routes() -> Router<SharedState> {
     Router::new()
-        .route(
-            "/chat/completions",
-            post(chat::chat_completions).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
-        )
-        .route(
-            "/messages",
-            post(messages::messages).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
-        )
-        .route(
-            "/messages/count_tokens",
-            post(messages::count_tokens).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
-        )
-        .route(
-            "/responses",
-            post(responses::responses).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
-        )
-        .route(
-            "/images/generations",
-            post(images::generate).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
-        )
+        .route("/chat/completions", post(chat::chat_completions))
+        .route("/messages", post(messages::messages))
+        .route("/messages/count_tokens", post(messages::count_tokens))
+        .route("/responses", post(responses::responses))
+        .route("/images/generations", post(images::generate))
         .route("/models", get(models::list_models))
+        // axum 默认只收 2 MiB;推理请求体(长历史/内联图片)不设上限。
+        .layer(DefaultBodyLimit::disable())
 }

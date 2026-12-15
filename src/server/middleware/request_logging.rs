@@ -70,14 +70,7 @@ pub async fn request_logging(
             return (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({"error":{"message":"gateway concurrency limit reached","type":"overloaded_error"}}))).into_response();
         }
     };
-    capture(
-        state,
-        request,
-        next,
-        crate::server::handlers::inference::MAX_BODY_BYTES,
-        Some(permit),
-    )
-    .await
+    capture(state, request, next, usize::MAX, Some(permit)).await
 }
 
 fn request_context(request: &Request) -> RequestContext {
