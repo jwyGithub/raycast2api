@@ -156,6 +156,30 @@ async fn unreachable_probe_falls_back_without_blocking() {
 #[test]
 fn machine_region_is_well_formed() {
     let region = machine_region();
-    assert!(region.locale.contains('-'));
-    assert!(region.timezone.contains('/'));
+    assert!(!region.locale.trim().is_empty());
+    assert!(!region.locale.contains(['_', '.', '@']));
+    assert!(!region.timezone.trim().is_empty());
+}
+
+#[test]
+fn system_region_normalizes_locale_and_preserves_utc() {
+    let region = region_from_system(Some("en_US.UTF-8".into()), Some("America/New_York".into()));
+    assert_eq!(region, test_region_en());
+
+    let region = region_from_system(Some("en".into()), Some("UTC".into()));
+    assert_eq!(region.locale, "en");
+    assert_eq!(region.timezone, "UTC");
+}
+
+#[test]
+fn system_region_falls_back_per_field() {
+    for raw in ["C", "C.UTF-8", "POSIX", " "] {
+        let region = region_from_system(Some(raw.into()), Some("UTC".into()));
+        assert_eq!(region.locale, "zh-CN", "locale input: {raw:?}");
+        assert_eq!(region.timezone, "UTC");
+    }
+    let region = region_from_system(Some("de_DE@euro".into()), Some(" ".into()));
+    assert_eq!(region.locale, "de-DE");
+    assert_eq!(region.timezone, "Asia/Shanghai");
+    assert_eq!(region_from_system(None, None), test_region());
 }

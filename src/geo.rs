@@ -224,12 +224,22 @@ pub fn country_identity(code: &str) -> Region {
 
 /// 启动时读本机身份(direct 模式主身份 + 探测失败兜底)。
 pub fn machine_region() -> Region {
-    let locale = sys_locale::get_locale()
-        .map(|raw| raw.split('.').next().unwrap_or(&raw).replace('_', "-"))
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "zh-CN".to_string());
-    let timezone = iana_time_zone::get_timezone()
-        .ok()
+    region_from_system(
+        sys_locale::get_locale(),
+        iana_time_zone::get_timezone().ok(),
+    )
+}
+
+fn region_from_system(locale: Option<String>, timezone: Option<String>) -> Region {
+    // C 和 POSIX 不提供语言偏好，沿用未设置 locale 时的默认值。
+    let locale = locale
+        .as_deref()
+        .and_then(|raw| raw.split(['.', '@']).next())
+        .map(str::trim)
+        .filter(|value| !matches!(*value, "" | "C" | "POSIX"))
+        .unwrap_or("zh-CN")
+        .replace('_', "-");
+    let timezone = timezone
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "Asia/Shanghai".to_string());
     Region { locale, timezone }
