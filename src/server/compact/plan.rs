@@ -100,6 +100,7 @@ pub(crate) async fn summarize_messages(
     >,
 ) -> Result<String, crate::error::GatewayError> {
     let summary_request = CanonicalRequest {
+        resolved_model: request.resolved_model.clone(),
         requested_effort: request.requested_effort.clone(),
         requested_thinking: request.requested_thinking.clone(),
         stream: false,
@@ -155,6 +156,9 @@ pub(crate) async fn plan(
         return Compaction::NotNeeded;
     }
 
+    if request.messages.len() < 2 {
+        return Compaction::NotNeeded;
+    }
     let measured_tokens = cache.estimate_input_tokens(request).await;
     let request_tokens = measured_tokens.unwrap_or_else(|| estimate_request_tokens(request) as u64);
     let threshold = (window as f64 * AUTO_COMPACT_RATIO) as u64 - TRIGGER_MARGIN_TOKENS;
@@ -215,6 +219,9 @@ pub(crate) async fn plan(
         .collect();
     if !previous_summary.is_empty() {
         messages.insert(0, Message::text(Role::User, previous_summary));
+    }
+    if messages.is_empty() {
+        return Compaction::NotNeeded;
     }
     Compaction::Summarize(messages)
 }

@@ -10,18 +10,58 @@ use diesel::{
     connection::SimpleConnection,
     dsl::sql,
     prelude::*,
-    sql_types::{Bool, Text},
+    sql_types::{BigInt, Bool, Nullable, Text},
 };
 
-use super::context::headers_to_text;
+use super::{
+    context::{body_to_value, headers_to_text},
+    queue::WriteQueue,
+};
 
 pub const RETENTION_SECS: i64 = 7 * 24 * 60 * 60;
+pub(super) const INLINE_LIMIT: usize = 16 * 1024;
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS request_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
     method TEXT, path TEXT, model TEXT, upstream_model TEXT, effort TEXT,
     inbound_headers TEXT, inbound_json TEXT, upstream_headers TEXT, upstream_json TEXT,
     response_headers TEXT, response_text TEXT
-); CREATE INDEX IF NOT EXISTS idx_request_logs_created ON request_logs(created_at);";
+); CREATE INDEX IF NOT EXISTS idx_request_logs_created ON request_logs(created_at);
+CREATE TABLE IF NOT EXISTS request_log_bodies (
+    request_id TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, body TEXT NOT NULL,
+    PRIMARY KEY (request_id, part)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS request_logs_delete_bodies AFTER DELETE ON request_logs
+BEGIN
+    DELETE FROM request_log_bodies WHERE request_id = OLD.request_id;
+END;
+CREATE TRIGGER IF NOT EXISTS request_logs_replace_upstream AFTER UPDATE OF upstream_json ON request_logs
+WHEN OLD.upstream_json IS NULL AND NEW.upstream_json IS NOT NULL
+BEGIN
+    DELETE FROM request_log_bodies WHERE request_id = OLD.request_id AND part = 'upstream';
+END;";
+
+/// 大正文单独写入，后续响应头和响应内容更新只重写主行。
+fn write_body(
+    conn: &mut SqliteConnection,
+    id: &str,
+    part: &str,
+    body: Option<&str>,
+    write_row: impl FnOnce(&mut SqliteConnection, Option<&str>) -> QueryResult<usize>,
+) -> QueryResult<usize> {
+    let Some(large) = body.filter(|text| text.len() > INLINE_LIMIT) else {
+        return write_row(conn, body);
+    };
+    conn.immediate_transaction(|conn| {
+        let written = write_row(conn, None)?;
+        if written != 0 {
+            diesel::sql_query("INSERT OR REPLACE INTO request_log_bodies (request_id, part, bytes, body) VALUES (?, ?, ?, ?)")
+                .bind::<Text,_>(id).bind::<Text,_>(part)
+                .bind::<BigInt,_>(large.len() as i64).bind::<Text,_>(large)
+                .execute(conn)?;
+        }
+        Ok(written)
+    })
+}
 
 /// 生图工作台使用顶层 `effort`，其余推理接口使用各自的请求字段。
 fn request_effort<'a>(path: &str, body: &'a serde_json::Value) -> Option<&'a str> {
@@ -46,8 +86,12 @@ struct StoredLog {
     upstream_model: Option<String>,
     effort: Option<String>,
     inbound_headers: Option<String>,
+    #[diesel(select_expression_type = diesel::expression::SqlLiteral<Nullable<Text>>)]
+    #[diesel(select_expression = sql::<Nullable<Text>>("coalesce(inbound_json, (SELECT body FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'inbound'))"))]
     inbound_json: Option<String>,
     upstream_headers: Option<String>,
+    #[diesel(select_expression_type = diesel::expression::SqlLiteral<Nullable<Text>>)]
+    #[diesel(select_expression = sql::<Nullable<Text>>("coalesce(upstream_json, (SELECT body FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'upstream'))"))]
     upstream_json: Option<String>,
     response_headers: Option<String>,
     response_text: Option<String>,
@@ -85,6 +129,7 @@ impl StoredLog {
 }
 pub struct RequestLogStore {
     db: Db,
+    queue: WriteQueue,
 }
 impl RequestLogStore {
     pub fn new(db: Db) -> Self {
@@ -118,16 +163,25 @@ impl RequestLogStore {
             if let Err(e) = migration {
                 crate::trace_error!("log-store", "request log schema: {}", e);
             }
-            let store = Self { db };
-            if store.cleanup_expired() > 0 {
-                store.vacuum();
-            }
+            let store = Self {
+                queue: WriteQueue::new(db.clone()),
+                db,
+            };
+            store.cleanup_expired();
             store
         })
     }
+    /// 等待已提交的写入，报告本次运行期间累计的写入失败数。
+    pub fn flush(&self) -> Result<(), String> {
+        match self.queue.flush() {
+            0 => Ok(()),
+            n => Err(format!("{n} request log writes failed since startup")),
+        }
+    }
     pub fn count(&self) -> Result<u64, String> {
+        self.queue.flush();
         crate::storage::db::blocking(|| {
-            let mut c = self.db.lock();
+            let mut c = self.db.read();
             request_logs::table
                 .count()
                 .get_result::<i64>(&mut *c)
@@ -149,30 +203,43 @@ impl RequestLogStore {
         headers: Option<&HeaderMap>,
         body: Option<&serde_json::Value>,
     ) {
-        crate::storage::db::blocking(|| {
-            let headers = headers.map(headers_to_text);
-            let json = body.and_then(|body| serde_json::to_string_pretty(body).ok());
-            let mut c = self.db.lock();
-            if let Err(e) = diesel::insert_into(request_logs::table)
-                .values(NewLog {
-                    request_id: id,
-                    created_at: unix_secs() as i64,
-                    method: Some(method),
-                    path: Some(path),
-                    model: body
-                        .and_then(|body| body.get("model"))
-                        .and_then(|m| m.as_str()),
-                    effort: body.and_then(|body| request_effort(path, body)),
-                    inbound_headers: headers.as_deref(),
-                    inbound_json: json.as_deref(),
-                })
-                .on_conflict(request_logs::request_id)
-                .do_nothing()
-                .execute(&mut *c)
-            {
-                crate::trace_warn!("log-store", "request log insert ({}): {}", id, e);
-            }
-        })
+        let created_at = unix_secs() as i64;
+        let headers = headers.map(headers_to_text);
+        let model = body
+            .and_then(|body| body.get("model"))
+            .and_then(|m| m.as_str())
+            .map(str::to_owned);
+        let effort = body
+            .and_then(|body| request_effort(path, body))
+            .map(str::to_owned);
+        let json = body.and_then(|value| serde_json::to_string_pretty(value).ok());
+        let bytes = method.len()
+            + path.len()
+            + [&headers, &model, &effort, &json]
+                .into_iter()
+                .flatten()
+                .map(String::capacity)
+                .sum::<usize>();
+        let method = method.to_owned();
+        let path = path.to_owned();
+        self.queue.submit(id, "inbound", bytes, move |conn, id| {
+            write_body(conn, id, "inbound", json.as_deref(), |conn, inline| {
+                diesel::insert_into(request_logs::table)
+                    .values(NewLog {
+                        request_id: id,
+                        created_at,
+                        method: Some(&method),
+                        path: Some(&path),
+                        model: model.as_deref(),
+                        effort: effort.as_deref(),
+                        inbound_headers: headers.as_deref(),
+                        inbound_json: inline,
+                    })
+                    .on_conflict(request_logs::request_id)
+                    .do_nothing()
+                    .execute(conn)
+            })
+        });
     }
     pub fn update_upstream(&self, id: &str, body: &serde_json::Value) {
         self.write_upstream(id, body, None);
@@ -192,27 +259,39 @@ impl RequestLogStore {
             .body()
             .and_then(reqwest::Body::as_bytes)
             .unwrap_or_default();
-        self.write_upstream(
-            id,
-            &super::context::body_to_value(body),
-            Some(request.headers()),
-        );
+        self.write_upstream(id, &body_to_value(body), Some(request.headers()));
     }
     fn write_upstream(&self, id: &str, body: &serde_json::Value, headers: Option<&HeaderMap>) {
-        crate::storage::db::blocking(|| {
-            // 从最终发送的请求体提取,避免记录成映射前的客户端模型。
-            let upstream_model = body.get("model").and_then(|model| model.as_str());
-            let upstream_effort = body.get("reasoning_effort").and_then(|e| e.as_str());
-            let body = serde_json::to_string_pretty(body).unwrap_or_default();
-            let headers = headers.map(headers_to_text);
-            let mut c = self.db.lock();
+        let headers = headers.map(headers_to_text);
+        let upstream_model = body
+            .get("model")
+            .and_then(|model| model.as_str())
+            .map(str::to_owned);
+        let upstream_effort = body
+            .get("reasoning_effort")
+            .and_then(|e| e.as_str())
+            .map(str::to_owned);
+        let body = serde_json::to_string_pretty(body).unwrap_or_default();
+        let bytes = body.capacity()
+            + [&headers, &upstream_model, &upstream_effort]
+                .into_iter()
+                .flatten()
+                .map(String::capacity)
+                .sum::<usize>();
+        self.queue.submit(id, "upstream", bytes, move |conn, id| {
             // effort 列形如 "请求(上游)";重试会多次调用,所以只取 '(' 之前的请求侧再重拼。
-            let stored: Option<String> = request_logs::table
+            let (stored, sent): (Option<String>, bool) = request_logs::table
                 .filter(request_logs::request_id.eq(id))
-                .select(request_logs::effort)
-                .first(&mut *c)
-                .ok()
-                .flatten();
+                .select((
+                    request_logs::effort,
+                    request_logs::upstream_headers.is_not_null(),
+                ))
+                .first(conn)
+                .optional()?
+                .unwrap_or_default();
+            if headers.is_none() && sent {
+                return Ok(0);
+            }
             let requested = stored
                 .as_deref()
                 .and_then(|e| e.split('(').next())
@@ -221,49 +300,44 @@ impl RequestLogStore {
                 format!(
                     "{}({})",
                     requested.unwrap_or("-"),
-                    upstream_effort.unwrap_or("-")
+                    upstream_effort.as_deref().unwrap_or("-")
                 )
             });
-            if let Err(e) =
+            write_body(conn, id, "upstream", Some(&body), |conn, inline| {
                 diesel::update(request_logs::table.filter(request_logs::request_id.eq(id)))
                     .set((
-                        request_logs::upstream_json.eq(Some(body)),
+                        request_logs::upstream_json.eq(inline),
                         request_logs::upstream_model.eq(upstream_model),
                         request_logs::effort.eq(effort),
                         // 新一轮尝试只覆盖请求侧;响应侧保留到新响应真正到达时才被
                         // 覆盖,这样重试失败时仍能看到上一轮的响应。
                         headers.map(|headers| request_logs::upstream_headers.eq(Some(headers))),
                     ))
-                    .execute(&mut *c)
-            {
-                crate::trace_warn!("log-store", "request log upstream ({}): {}", id, e);
-            }
-        })
+                    .execute(conn)
+            })
+        });
     }
     pub(crate) fn record_response_headers(&self, id: &str, headers: &HeaderMap) {
-        crate::storage::db::blocking(|| {
-            let headers = headers_to_text(headers);
-            let mut conn = self.db.lock();
-            if let Err(e) =
+        let headers = headers_to_text(headers);
+        self.queue.submit(
+            id,
+            "response headers",
+            headers.capacity(),
+            move |conn, id| {
                 diesel::update(request_logs::table.filter(request_logs::request_id.eq(id)))
                     .set(request_logs::response_headers.eq(Some(headers)))
-                    .execute(&mut *conn)
-            {
-                crate::trace_warn!("log-store", "request log response headers ({}): {}", id, e);
-            }
-        })
+                    .execute(conn)
+            },
+        );
     }
     pub fn update_response(&self, id: &str, body: &str) {
-        crate::storage::db::blocking(|| {
-            let mut c = self.db.lock();
-            if let Err(e) =
+        let body = body.to_owned();
+        self.queue
+            .submit(id, "response", body.capacity(), move |conn, id| {
                 diesel::update(request_logs::table.filter(request_logs::request_id.eq(id)))
                     .set(request_logs::response_text.eq(Some(body)))
-                    .execute(&mut *c)
-            {
-                crate::trace_warn!("log-store", "request log response ({}): {}", id, e);
-            }
-        })
+                    .execute(conn)
+            });
     }
     pub fn list(
         &self,
@@ -275,7 +349,7 @@ impl RequestLogStore {
             if page == 0 || page_size == 0 {
                 return Err("page and page_size must be positive".into());
             }
-            let mut c = self.db.lock();
+            self.queue.flush();
             let mut query = request_logs::table.into_boxed::<diesel::sqlite::Sqlite>();
             let mut count_query = request_logs::table.into_boxed::<diesel::sqlite::Sqlite>();
             if let Some(created_at) = created_at {
@@ -286,47 +360,45 @@ impl RequestLogStore {
                 query = query.filter(request_logs::request_id.eq(request_id));
                 count_query = count_query.filter(request_logs::request_id.eq(request_id));
             }
-            let total = count_query
-                .count()
-                .get_result::<i64>(&mut *c)
-                .map_err(|e| e.to_string())? as u64;
-            let items = query
-                .order(request_logs::id.desc())
-                .limit(i64::from(page_size))
-                .offset(i64::from(page - 1) * i64::from(page_size))
-                .select((
-                    request_logs::id,
-                    request_logs::request_id,
-                    request_logs::created_at,
-                    request_logs::method,
-                    request_logs::path,
-                    request_logs::model,
-                    request_logs::upstream_model,
-                    request_logs::effort,
-                    diesel::dsl::sql::<diesel::sql_types::Nullable<diesel::sql_types::BigInt>>(
-                        "length(CAST(inbound_json AS BLOB))",
-                    ),
-                    diesel::dsl::sql::<diesel::sql_types::Nullable<diesel::sql_types::BigInt>>(
-                        "length(CAST(upstream_json AS BLOB))",
-                    ),
-                    diesel::dsl::sql::<diesel::sql_types::Nullable<diesel::sql_types::BigInt>>(
-                        "length(CAST(response_text AS BLOB))",
-                    ),
-                ))
-                .load::<(
-                    i64,
-                    String,
-                    i64,
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                    Option<i64>,
-                    Option<i64>,
-                    Option<i64>,
-                )>(&mut *c)
-                .map_err(|e| e.to_string())?
+            let (total, items) = self
+                .db
+                .read()
+                .transaction::<_, diesel::result::Error, _>(|c| {
+                    let total = count_query.count().get_result::<i64>(c)? as u64;
+                    let items = query
+                        .order(request_logs::id.desc())
+                        .limit(i64::from(page_size))
+                        .offset(i64::from(page - 1) * i64::from(page_size))
+                        .select((
+                            request_logs::id,
+                            request_logs::request_id,
+                            request_logs::created_at,
+                            request_logs::method,
+                            request_logs::path,
+                            request_logs::model,
+                            request_logs::upstream_model,
+                            request_logs::effort,
+                            sql::<Nullable<BigInt>>("coalesce(length(CAST(inbound_json AS BLOB)), (SELECT bytes FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'inbound'))"),
+                            sql::<Nullable<BigInt>>("coalesce(length(CAST(upstream_json AS BLOB)), (SELECT bytes FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'upstream'))"),
+                            sql::<Nullable<BigInt>>("length(CAST(response_text AS BLOB))"),
+                        ))
+                        .load::<(
+                            i64,
+                            String,
+                            i64,
+                            Option<String>,
+                            Option<String>,
+                            Option<String>,
+                            Option<String>,
+                            Option<String>,
+                            Option<i64>,
+                            Option<i64>,
+                            Option<i64>,
+                        )>(c)?;
+                    Ok((total, items))
+                })
+                .map_err(|e| e.to_string())?;
+            let items = items
                 .into_iter()
                 .map(
                     |(
@@ -360,8 +432,9 @@ impl RequestLogStore {
         })
     }
     pub fn detail(&self, id: &str) -> Option<LogDetail> {
+        self.queue.flush();
         crate::storage::db::blocking(|| {
-            let mut c = self.db.lock();
+            let mut c = self.db.read();
             request_logs::table
                 .filter(request_logs::request_id.eq(id))
                 .select(StoredLog::as_select())
@@ -372,21 +445,31 @@ impl RequestLogStore {
     }
     pub fn cleanup_expired(&self) -> usize {
         crate::storage::db::blocking(|| {
-            let mut c = self.db.lock();
-            match diesel::delete(
-                request_logs::table
-                    .filter(request_logs::created_at.lt(unix_secs() as i64 - RETENTION_SECS)),
-            )
-            .execute(&mut *c)
-            {
-                Ok(n) => n,
-                Err(e) => {
-                    crate::trace_warn!("log-store", "request log cleanup: {}", e);
-                    0
+            const BATCH: usize = 128;
+            let before = unix_secs() as i64 - RETENTION_SECS;
+            let mut deleted = 0;
+            loop {
+                let result = diesel::sql_query("DELETE FROM request_logs WHERE id IN (SELECT id FROM request_logs WHERE created_at < ? ORDER BY created_at LIMIT ?)")
+                    .bind::<diesel::sql_types::BigInt,_>(before)
+                    .bind::<diesel::sql_types::BigInt,_>(BATCH as i64)
+                    .execute(&mut *self.db.lock());
+                match result {
+                    Ok(n) => {
+                        deleted += n;
+                        if n < BATCH {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        crate::trace_warn!("log-store", "request log cleanup: {}", e);
+                        break;
+                    }
                 }
             }
+            deleted
         })
     }
+    /// 仅在维护窗口手动调用，避免在线重写整个数据库。
     pub fn vacuum(&self) {
         crate::storage::db::blocking(|| {
             if let Err(e) = self

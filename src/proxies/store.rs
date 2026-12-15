@@ -266,7 +266,7 @@ impl ProxyStore {
         }
         blocking(|| {
             let rows = diesel::sql_query("SELECT id,kind,host,port FROM proxies")
-                .load::<Label>(&mut *self.db.lock())
+                .load::<Label>(&mut *self.db.read())
                 .map_err(sql_error)?;
             Ok(rows
                 .into_iter()
@@ -284,31 +284,34 @@ impl ProxyStore {
 
     pub fn list(&self) -> Result<Vec<ProxyListItem>, GatewayError> {
         blocking(|| {
-            let mut conn = self.db.lock();
-            let proxies = diesel::sql_query("SELECT * FROM proxies ORDER BY id")
-                .load::<ProxyRow>(&mut *conn)
-                .map_err(sql_error)?;
-            #[derive(QueryableByName)]
-            struct AccountCount {
-                #[diesel(sql_type = Text)]
-                proxy: String,
-                #[diesel(sql_type = BigInt)]
-                count: i64,
-            }
-            let counts =
-                diesel::sql_query("SELECT proxy, COUNT(*) AS count FROM accounts GROUP BY proxy")
-                    .load::<AccountCount>(&mut *conn)
-                    .map_err(sql_error)?
+            self.db
+                .read()
+                .transaction::<_, diesel::result::Error, _>(|conn| {
+                    let proxies = diesel::sql_query("SELECT * FROM proxies ORDER BY id")
+                        .load::<ProxyRow>(conn)?;
+                    #[derive(QueryableByName)]
+                    struct AccountCount {
+                        #[diesel(sql_type = Text)]
+                        proxy: String,
+                        #[diesel(sql_type = BigInt)]
+                        count: i64,
+                    }
+                    let counts = diesel::sql_query(
+                        "SELECT proxy, COUNT(*) AS count FROM accounts GROUP BY proxy",
+                    )
+                    .load::<AccountCount>(conn)?
                     .into_iter()
                     .map(|row| (row.proxy, row.count))
                     .collect::<HashMap<_, _>>();
-            Ok(proxies
-                .into_iter()
-                .map(|proxy| ProxyListItem {
-                    account_count: counts.get(&proxy.id).copied().unwrap_or(0),
-                    proxy,
+                    Ok(proxies
+                        .into_iter()
+                        .map(|proxy| ProxyListItem {
+                            account_count: counts.get(&proxy.id).copied().unwrap_or(0),
+                            proxy,
+                        })
+                        .collect())
                 })
-                .collect())
+                .map_err(sql_error)
         })
     }
 

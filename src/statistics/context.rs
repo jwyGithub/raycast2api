@@ -13,6 +13,7 @@ tokio::task_local! {
 pub(crate) struct RequestContext {
     pub request_id: String,
     pub requested_at: i64,
+    pub received_at: std::time::Instant,
     pub api_key: Option<String>,
     pub api_key_masked: Option<String>,
     pub managed_key_id: Option<KeyId>,
@@ -62,7 +63,7 @@ pub(crate) enum CallType {
 }
 
 impl CallType {
-    pub(super) fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Inference => "inference",
             Self::Compact => "compact",
@@ -97,6 +98,7 @@ impl CallContext {
                 .unwrap_or_else(|_| RequestContext {
                     request_id: crate::log::context::current_request_id(),
                     requested_at: unix_secs() as i64,
+                    received_at: std::time::Instant::now(),
                     api_key: None,
                     api_key_masked: None,
                     managed_key_id: None,

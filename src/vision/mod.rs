@@ -19,6 +19,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct VisionCapture {
     pub store: Arc<VisionStore>,
+    pub capture_answer: bool,
     pub account_email: String,
     pub requested_model: String,
     pub upstream_model: String,

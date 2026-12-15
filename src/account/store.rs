@@ -329,7 +329,7 @@ impl AccountStore {
             Ok(accounts::table
                 .order(accounts::id.asc())
                 .select(StoredAccount::as_select())
-                .load::<StoredAccount>(&mut *self.db.lock())
+                .load::<StoredAccount>(&mut *self.db.read())
                 .map_err(sql_err)?
                 .into_iter()
                 .map(AccountRow::from)
@@ -356,7 +356,7 @@ impl AccountStore {
                 )
                 .order(accounts::id.asc())
                 .select(StoredAccount::as_select())
-                .load::<StoredAccount>(&mut *self.db.lock())
+                .load::<StoredAccount>(&mut *self.db.read())
                 .map_err(sql_err)
                 .unwrap_or_default()
                 .into_iter()
@@ -373,7 +373,6 @@ impl AccountStore {
         status: Option<&str>,
     ) -> Result<Page<AccountRow>, GatewayError> {
         crate::storage::db::blocking(|| {
-            let mut conn = self.db.lock();
             let status = status.filter(|value| !value.is_empty() && *value != "all");
             if status
                 .is_some_and(|value| !matches!(value, "available" | "cooldown" | "unavailable"))
@@ -408,65 +407,64 @@ impl AccountStore {
                 }
                 _ => {}
             }
-            let total = count_query
-                .count()
-                .get_result::<i64>(&mut *conn)
-                .map_err(sql_err)? as u64;
-            let rows = query
-                .order(accounts::id.asc())
-                .limit(i64::from(page_size))
-                .offset(i64::from(page - 1) * i64::from(page_size))
-                .select(StoredAccount::as_select())
-                .load::<StoredAccount>(&mut *conn)
-                .map_err(sql_err)?
-                .into_iter()
-                .map(AccountRow::from)
-                .collect();
-            Ok(Page::new(rows, total, page, page_size))
+            self.db
+                .read()
+                .transaction::<_, diesel::result::Error, _>(|conn| {
+                    let total = count_query.count().get_result::<i64>(conn)? as u64;
+                    let rows = query
+                        .order(accounts::id.asc())
+                        .limit(i64::from(page_size))
+                        .offset(i64::from(page - 1) * i64::from(page_size))
+                        .select(StoredAccount::as_select())
+                        .load::<StoredAccount>(conn)?
+                        .into_iter()
+                        .map(AccountRow::from)
+                        .collect();
+                    Ok(Page::new(rows, total, page, page_size))
+                })
+                .map_err(sql_err)
         })
     }
 
     pub fn counts(&self) -> Result<(u64, u64, u64, u64), GatewayError> {
         crate::storage::db::blocking(|| {
             let now = unix_secs() as i64;
-            let mut conn = self.db.lock();
-            let total = accounts::table
-                .count()
-                .get_result::<i64>(&mut *conn)
-                .map_err(sql_err)? as u64;
-            let available = accounts::table
-                .filter(
-                    accounts::available.eq(1).and(
-                        accounts::cooldown_until
-                            .is_null()
-                            .or(accounts::cooldown_until.le(now)),
-                    ),
-                )
-                .count()
-                .get_result::<i64>(&mut *conn)
-                .map_err(sql_err)? as u64;
-            let cooldown = accounts::table
-                .filter(
-                    accounts::available
-                        .eq(1)
-                        .and(accounts::cooldown_until.gt(now)),
-                )
-                .count()
-                .get_result::<i64>(&mut *conn)
-                .map_err(sql_err)? as u64;
-            let unavailable = accounts::table
-                .filter(accounts::available.eq(0))
-                .count()
-                .get_result::<i64>(&mut *conn)
-                .map_err(sql_err)? as u64;
-            Ok((total, available, cooldown, unavailable))
+            self.db
+                .read()
+                .transaction::<_, diesel::result::Error, _>(|conn| {
+                    let total = accounts::table.count().get_result::<i64>(conn)? as u64;
+                    let available = accounts::table
+                        .filter(
+                            accounts::available.eq(1).and(
+                                accounts::cooldown_until
+                                    .is_null()
+                                    .or(accounts::cooldown_until.le(now)),
+                            ),
+                        )
+                        .count()
+                        .get_result::<i64>(conn)? as u64;
+                    let cooldown = accounts::table
+                        .filter(
+                            accounts::available
+                                .eq(1)
+                                .and(accounts::cooldown_until.gt(now)),
+                        )
+                        .count()
+                        .get_result::<i64>(conn)? as u64;
+                    let unavailable = accounts::table
+                        .filter(accounts::available.eq(0))
+                        .count()
+                        .get_result::<i64>(conn)? as u64;
+                    Ok((total, available, cooldown, unavailable))
+                })
+                .map_err(sql_err)
         })
     }
 
     /// 导出可直接提交给 POST /v1/accounts/create 的原始账号凭据。
     pub fn export_records(&self) -> Result<Vec<AccountRecord>, GatewayError> {
         crate::storage::db::blocking(|| {
-            let mut conn = self.db.lock();
+            let mut conn = self.db.read();
             accounts::table
                 .select((
                     accounts::user_json,

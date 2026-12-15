@@ -275,7 +275,8 @@ impl AccountDispatcher {
                     "dispatcher has no egress region resolver; upstream requests will carry the machine locale (call with_regions at construction)",
                 );
             }
-            if !request.pending_uploads.is_empty() {
+            let has_images = !request.pending_uploads.is_empty();
+            if has_images {
                 self.upload_attachments(&client, &mut request, &account, &device_id, call)
                     .await;
             }
@@ -334,6 +335,7 @@ impl AccountDispatcher {
                                 .extensions_mut()
                                 .insert(crate::vision::VisionCapture {
                                     store: vision.clone(),
+                                    capture_answer: has_images,
                                     account_email: account.email.clone(),
                                     requested_model: call.requested_model.clone(),
                                     upstream_model: call.upstream_model.clone(),

@@ -18,6 +18,67 @@ use tower::ServiceExt;
 const KEY: &str = "sk-managed-test-123456";
 const GLOBAL: &str = "test-key";
 
+#[tokio::test]
+async fn late_usage_settles_once_with_or_without_a_heartbeat() {
+    for first_finish in [false, true] {
+        let pre = if first_finish {
+            String::new()
+        } else {
+            format!("data: {}\n\n", json!({"notification_type":"ping"}))
+        };
+        let body = format!(
+            "{pre}data: {}\n\ndata: {}\n\n",
+            json!({"text":"ok","finish_reason":"stop"}),
+            json!({"complete":true,"usage":crate::test_upstream::usage()})
+        );
+        let (state, server) = crate::test_upstream::upstream_reply(StatusCode::OK, body).await;
+        let app = build_router(state.clone());
+        api(
+            &app,
+            "create",
+            json!({"mode":"custom","api_key":KEY,"quota_kind":"cost","quota_limit":"1"}),
+            StatusCode::OK,
+        )
+        .await;
+        let res=request(&app,Method::POST,"/v1/chat/completions",Some(KEY),json!({"model":"test-model","messages":[{"role":"user","content":"earlier"},{"role":"assistant","content":"hi"},{"role":"user","content":"bye"}]})).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let value = json_body(res).await;
+        let rows = state.statistics.list(&ListParams::default()).unwrap();
+        assert_eq!(rows.total, 1);
+        let row = &rows.items[0];
+        let keys = api(&app, "list", json!({}), StatusCode::OK).await;
+        let cost = &keys["items"][0]["used_cost"];
+        assert_eq!(row.status, "completed");
+        assert!(row.usage_json.is_some());
+        assert_eq!(value["usage"]["prompt_tokens"], 116861);
+        assert_eq!(cost, "0.0198526");
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn upstream_bad_request_preserves_readiness() {
+    let (state, server) =
+        crate::test_upstream::upstream_reply(StatusCode::BAD_REQUEST, "bad input".into()).await;
+    let app = build_router(state.clone());
+    assert!(state.health.begin_check());
+    state.health.mark_working();
+    let ready = || request(&app, Method::GET, "/ready", None, json!(null));
+    assert_eq!(ready().await.status(), StatusCode::OK);
+    let res = request(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(GLOBAL),
+        json!({"model":"test-model","messages":[{"role":"user","content":"hi"}]}),
+    )
+    .await;
+    let after = ready().await.status();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(after, StatusCode::OK);
+    server.abort();
+}
+
 async fn request(
     app: &axum::Router,
     method: Method,

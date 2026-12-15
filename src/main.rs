@@ -54,21 +54,12 @@ async fn run() -> Result<(), String> {
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
             interval.tick().await;
-            let mut last_vacuum = std::time::Instant::now();
             loop {
                 interval.tick().await;
                 let log = request_log.clone();
-                let deleted = tokio::task::spawn_blocking(move || log.cleanup_expired())
-                    .await
-                    .unwrap_or(0);
-                if deleted > 0
-                    && last_vacuum.elapsed() >= std::time::Duration::from_secs(24 * 60 * 60)
+                if let Err(error) = tokio::task::spawn_blocking(move || log.cleanup_expired()).await
                 {
-                    let log = request_log.clone();
-                    if let Err(error) = tokio::task::spawn_blocking(move || log.vacuum()).await {
-                        raycast2api::trace_warn!("log-store", "log maintenance failed: {}", error);
-                    }
-                    last_vacuum = std::time::Instant::now();
+                    raycast2api::trace_warn!("log-store", "log maintenance failed: {}", error);
                 }
             }
         });
@@ -83,7 +74,7 @@ async fn run() -> Result<(), String> {
     }
     // 出口地区解析器:纯自动,不提供配置。direct 账号按运行环境(本机
     // 身份兜底),代理账号按该账号出口实测(ip-api,选号后探测);结果按
-    // 出口缓存 10 分钟,失败负缓存 1 分钟,绝不阻塞推理。
+    // 出口缓存 10 分钟,失败负缓存 1 分钟,排队和探测合计最多 3 秒。
     // 探测客户端用显式 no_proxy 的直连客户端——不能被 HTTP_PROXY 等环境
     // 变量悄悄接管,否则"直连探测"报告的是代理出口,恰是要防的交叉信号。
     let regions = Arc::new(raycast2api::geo::EgressResolver::new(
@@ -96,7 +87,7 @@ async fn run() -> Result<(), String> {
         settings: settings.clone(),
         client: client.clone(),
         accounts: accounts.clone(),
-        log: request_log,
+        log: request_log.clone(),
         statistics,
         db,
         regions,
@@ -166,12 +157,19 @@ async fn run() -> Result<(), String> {
         });
     }
     // Any listener failing takes the whole process down; a clean shutdown drains them all.
-    while let Some(result) = servers.join_next().await {
-        result
-            .map_err(|err| format!("server task failed: {err}"))?
-            .map_err(|err| format!("server error: {err}"))?;
+    let outcome = loop {
+        match servers.join_next().await {
+            Some(Ok(Ok(()))) => continue,
+            Some(Ok(Err(err))) => break Err(format!("server error: {err}")),
+            Some(Err(err)) => break Err(format!("server task failed: {err}")),
+            None => break Ok(()),
+        }
+    };
+    drop(servers);
+    if let Err(error) = request_log.flush() {
+        raycast2api::trace_warn!("log-store", "{}", error);
     }
-    Ok(())
+    outcome
 }
 
 fn init_tracing() {

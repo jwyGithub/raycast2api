@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-use crate::core::message::Message;
+use crate::core::message::{Attachment, Message};
 use crate::core::request::CanonicalRequest;
 use crate::storage::redis_store::RedisKv;
 
@@ -22,7 +22,7 @@ pub(super) const USAGE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 pub(super) const USAGE_CACHE_CAPACITY: usize = 1_024;
 
 pub(super) fn redis_cache_key(redis: &RedisKv, kind: &str, hash: &[u8; 32]) -> String {
-    redis.key(&format!("compact:v1:{kind}"), &hex::encode(hash))
+    redis.key(&format!("compact:v2:{kind}"), &hex::encode(hash))
 }
 
 /// Identifies the exact input whose token count arrives at stream completion.
@@ -34,9 +34,12 @@ pub(crate) struct UsageKey {
 
 impl UsageKey {
     pub(crate) fn new(request: &CanonicalRequest) -> Self {
+        let hashes = prompt_prefix_hashes(request);
+        let total = request.messages.len();
+        // Never assign a full measurement to a shorter cacheable prefix.
         Self {
-            prefix_hash: *prompt_prefix_hashes(request).last().unwrap(),
-            covered_messages: request.messages.len(),
+            prefix_hash: *hashes.last().unwrap(),
+            covered_messages: if hashes.len() == total + 1 { total } else { 0 },
         }
     }
 }
@@ -195,7 +198,9 @@ impl CompactCache {
         if covered == 0 || summary.trim().is_empty() {
             return;
         }
-        let hash = prompt_prefix_hashes(request)[covered];
+        let Some(&hash) = prompt_prefix_hashes(request).get(covered) else {
+            return;
+        };
         self.summary
             .record(&request.model, hash, covered, summary.clone())
             .await;
@@ -207,8 +212,12 @@ impl CompactCache {
         &self,
         request: &CanonicalRequest,
     ) -> Option<(usize, String)> {
-        let total = request.messages.len().saturating_sub(1);
         let hashes = prompt_prefix_hashes(request);
+        let total = request
+            .messages
+            .len()
+            .saturating_sub(1)
+            .min(hashes.len() - 1);
         let local = self.summary.lookup(&request.model, &hashes[..=total]).await;
         let start = local.as_ref().map_or(1, |(covered, _)| covered + 1);
         if start > total {
@@ -233,11 +242,12 @@ impl CompactCache {
 /// Every prefix includes the prompt configuration, so unrelated inputs never
 /// share measurements merely because they use the same model or first message.
 pub(super) fn prompt_prefix_hashes(request: &CanonicalRequest) -> Vec<[u8; 32]> {
-    // Bump compact:v1 when changing the serialized input or compaction recipe.
+    // Bump compact:v2 when changing the serialized input or compaction recipe.
     let mut hash = Sha256::new();
     hash.update(
         serde_json::to_vec(&(
             &request.model,
+            &request.resolved_model,
             &request.system,
             &request.tools,
             &request.tool_choice,
@@ -250,6 +260,14 @@ pub(super) fn prompt_prefix_hashes(request: &CanonicalRequest) -> Vec<[u8; 32]> 
     let mut hashes = Vec::with_capacity(request.messages.len() + 1);
     hashes.push(hash.clone().finalize().into());
     for message in &request.messages {
+        let mut images = Vec::with_capacity(message.attachments.len());
+        for attachment in &message.attachments {
+            // A URL may serve different bytes on the next turn.
+            let Attachment::Inline { media_type, data } = attachment else {
+                return hashes;
+            };
+            images.push((media_type, crate::raycast::builder::inline_identity(data)));
+        }
         // The builder never replays thinking text; clients may omit it next turn.
         hash.update(
             serde_json::to_vec(&(
@@ -259,6 +277,7 @@ pub(super) fn prompt_prefix_hashes(request: &CanonicalRequest) -> Vec<[u8; 32]> 
                 &message.tool_call_id,
                 &message.tool_name,
                 message.tool_error,
+                images,
             ))
             .expect("cache message fields are JSON serializable"),
         );

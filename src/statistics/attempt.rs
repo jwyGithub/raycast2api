@@ -20,7 +20,8 @@ pub(crate) struct Attempt {
 #[derive(Default)]
 struct AttemptState {
     finished: bool,
-    reserved: bool,
+    // None until a reserved attempt binds to an account.
+    started: Option<std::time::Instant>,
     http_status: Option<i32>,
     usage: Option<Value>,
     terminal: Option<Terminal>,
@@ -55,7 +56,7 @@ impl Attempt {
                 .clone()
                 .filter(|_| call.call_type == CallType::Inference),
             state: Mutex::new(AttemptState {
-                reserved: email.is_none(),
+                started: email.map(|_| std::time::Instant::now()),
                 ..Default::default()
             }),
         }))
@@ -77,7 +78,7 @@ impl Attempt {
                 );
                 crate::error::GatewayError::UsageTrackingUnavailable
             })?;
-        self.state.lock().unwrap().reserved = false;
+        self.state.lock().unwrap().started = Some(std::time::Instant::now());
         Ok(())
     }
 
@@ -137,7 +138,18 @@ impl Attempt {
         let terminal = state.terminal.as_ref().unwrap();
         let settlement = self.accounting.as_ref().zip(terminal.amounts);
         match self.store.finish(&self.id, terminal, settlement) {
-            Ok(_) => state.finished = true,
+            Ok(_) => {
+                if let Some(started) = state.started {
+                    crate::trace_debug!(
+                        "statistics",
+                        "attempt={} status={} elapsed_us={}",
+                        self.id,
+                        terminal.status,
+                        started.elapsed().as_micros()
+                    );
+                }
+                state.finished = true;
+            }
             Err(error) => {
                 crate::trace_error!("statistics", "finish failed id={} error={}", self.id, error)
             }
@@ -147,7 +159,7 @@ impl Attempt {
 
 impl Drop for Attempt {
     fn drop(&mut self) {
-        if self.state.get_mut().unwrap().reserved {
+        if self.state.get_mut().unwrap().started.is_none() {
             if let Err(error) = self.store.discard_reservation(&self.id) {
                 crate::trace_error!(
                     "statistics",

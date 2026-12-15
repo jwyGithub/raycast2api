@@ -147,7 +147,7 @@ pub(super) fn generate(
             let mut previews = HashMap::new();
             let mut current_preview = None;
             let mut tool_started = false;
-            let capture = VisionCapture { store:state.vision.clone(), account_email:account.email.clone(),
+            let capture = VisionCapture { store:state.vision.clone(), capture_answer:false, account_email:account.email.clone(),
                 requested_model:input.model.clone(), upstream_model:target.model.clone() };
             let mut arguments = json!({
                 "via": if call.is_some() { "images" } else { "dashboard" }, "endpoint":endpoint,
@@ -208,7 +208,7 @@ pub(super) fn generate(
                             let consumer = if call.is_some() { ImageConsumer::OpenAiImages } else { ImageConsumer::Dashboard };
                             let (url, image) = generation.download(&client, consumer).await.inspect_err(|error| {
                                 if let Some(attempt) = &generation.attempt { attempt.fail(error); }
-                                if call.is_some() { state.health.mark_failed(); }
+                                if call.is_some() { state.health.observe_error(error); }
                             })?;
                             capture.record_generation(&request_id, &url, Some(&arguments.to_string()), &image);
                             (url, Some(image))
@@ -223,7 +223,7 @@ pub(super) fn generate(
                 }
             }
         }
-        if call.is_some() && !matches!(last_error, GatewayError::UsageTrackingUnavailable) { state.health.mark_failed(); }
+        if call.is_some() { state.health.observe_error(&last_error); }
         Err(last_error)?;
     })
 }

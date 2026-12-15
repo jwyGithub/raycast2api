@@ -47,6 +47,8 @@ pub struct CanonicalRequest {
     pub include_usage: bool,
     /// Client-facing model id; resolved to a Raycast `model` + `provider` later.
     pub model: String,
+    /// Catalog id pinned at admission when the client used a model alias.
+    pub resolved_model: Option<String>,
     /// System / developer instructions, if any.
     pub system: Option<String>,
     /// Conversation history in order.
@@ -83,6 +85,7 @@ impl CanonicalRequest {
             stream: false,
             include_usage: false,
             model: model.into(),
+            resolved_model: None,
             system: None,
             messages: Vec::new(),
             temperature: None,

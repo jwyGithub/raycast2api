@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS statistics (
     upstream_locale TEXT, upstream_timezone TEXT, client_session TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_statistics_requested_at ON statistics(requested_at, id);
+CREATE INDEX IF NOT EXISTS idx_statistics_started_at ON statistics(started_at, id);
 CREATE INDEX IF NOT EXISTS idx_statistics_request_id ON statistics(request_id);
 CREATE INDEX IF NOT EXISTS idx_statistics_account ON statistics(account_email, requested_at);
 CREATE INDEX IF NOT EXISTS idx_statistics_model ON statistics(requested_model, requested_at);
@@ -216,7 +217,7 @@ impl StatisticsStore {
                 .find(id)
                 .filter(s::started_at.ne(RESERVED_START))
                 .select(Statistic::as_select())
-                .first(&mut *self.db.lock())
+                .first(&mut *self.db.read())
                 .optional()
                 .map_err(|e| e.to_string())
         })
@@ -261,7 +262,7 @@ impl StatisticsStore {
                 }
                 query
             };
-            let mut conn = self.db.lock();
+            let mut conn = self.db.read();
             conn.transaction::<_, diesel::result::Error, _>(|conn| {
                 let total = filtered().count().get_result::<i64>(conn)?;
                 let items = filtered()

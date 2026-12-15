@@ -151,7 +151,9 @@ fn decode_events(
         // Vision 摘要截取 TextDelta 的前缀，在终结时回填本次识图记录。
         // 带图轮(agentic)多为过渡语,单轮识图即完整回答;仅诊断用。
         let mut vision_answer = String::new();
-        let mut preview_remaining = crate::vision::ANSWER_PREVIEW_CHARS;
+        let mut preview_remaining = if vision.as_ref().is_some_and(|capture| capture.capture_answer) {
+            crate::vision::ANSWER_PREVIEW_CHARS
+        } else { 0 };
         // 流是否以 Finish/Error 事件正常终结;断流时用来发合成错误。
         let mut stream_terminated = false;
         // 已打印过的通知数:每次增量打印新通知,避免重复刷屏。
@@ -303,7 +305,7 @@ fn decode_events(
                     match &event {
                         CanonicalEvent::TextDelta(text) => {
                             text_log.push("text", text, &id);
-                            if vision.is_some() && preview_remaining > 0 {
+                        if preview_remaining > 0 {
                                 for ch in text.chars().take(preview_remaining) {
                                     vision_answer.push(ch);
                                     preview_remaining -= 1;

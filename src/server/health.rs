@@ -34,6 +34,18 @@ impl BackendHealth {
         self.is_working.store(false, Ordering::Relaxed);
     }
 
+    pub fn observe_error(&self, error: &crate::error::GatewayError) {
+        if let crate::error::GatewayError::Upstream { status, .. } = error {
+            self.observe_upstream_status(*status);
+        }
+    }
+
+    pub fn observe_upstream_status(&self, status: u16) {
+        if (500..600).contains(&status) {
+            self.mark_failed();
+        }
+    }
+
     pub fn is_working(&self) -> bool {
         self.is_working.load(Ordering::Relaxed)
     }

@@ -1,5 +1,81 @@
 use super::*;
 use serde_json::json;
+
+#[test]
+fn large_bodies_survive_reopen_retry_and_expire_with_the_log() {
+    let path = std::env::temp_dir().join(format!("r2a-log-{}.db", crate::util::new_ulid()));
+    let open = || RequestLogStore::new(Db::open(path.to_str().unwrap()).unwrap());
+    let log = open();
+    let large = json!({"model":"original","text":"中".repeat(INLINE_LIMIT)});
+    let pretty = serde_json::to_string_pretty(&large).unwrap();
+    log.insert_request("one", "POST", "/v1/responses", &large);
+    log.insert_request(
+        "one",
+        "POST",
+        "/v1/responses",
+        &json!({"text":"z".repeat(INLINE_LIMIT)}),
+    );
+    log.update_upstream("one", &large);
+    log.update_response("one", "ok");
+    drop(log);
+    let log = open();
+    let detail = log.detail("one").unwrap();
+    assert_eq!(detail.response_text.as_deref(), Some("ok"));
+    assert_eq!(detail.inbound_json.as_ref(), Some(&pretty));
+    assert_eq!(detail.upstream_json.as_ref(), Some(&pretty));
+    let page = log.list((1, 10), None, None).unwrap();
+    assert_eq!(page.items[0].inbound_bytes, Some(pretty.len() as i64));
+    assert_eq!(page.items[0].upstream_bytes, Some(pretty.len() as i64));
+    let bodies = || {
+        diesel::select(sql::<BigInt>("(SELECT count(*) FROM request_log_bodies)"))
+            .get_result::<i64>(&mut *log.db.read())
+            .unwrap()
+    };
+    assert_eq!(bodies(), 2);
+    log.update_upstream("one", &json!({"model":"retry"}));
+    log.flush().unwrap();
+    assert_eq!(bodies(), 1);
+    assert!(
+        log.detail("one")
+            .unwrap()
+            .upstream_json
+            .unwrap()
+            .contains("retry")
+    );
+    log.db
+        .lock()
+        .batch_execute("UPDATE request_logs SET created_at=0")
+        .unwrap();
+    assert_eq!(log.cleanup_expired(), 1);
+    assert_eq!(bodies(), 0);
+    drop(log);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn body_failure_rolls_back_metadata_and_preserves_previous_attempt() {
+    let log = store();
+    let large = json!({"model":"large","text":"a".repeat(INLINE_LIMIT)});
+    log.insert_request_without_body("a", "POST", "/v1/responses");
+    log.update_upstream("a", &json!({"model":"initial"}));
+    log.db.lock().batch_execute("CREATE TRIGGER fail_body BEFORE INSERT ON request_log_bodies BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
+    log.update_upstream("a", &large);
+    log.insert_request("b", "POST", "/v1/responses", &large);
+    assert_eq!(
+        log.detail("a").unwrap().upstream_model.as_deref(),
+        Some("initial")
+    );
+    assert!(log.detail("b").is_none());
+    assert_eq!(
+        log.flush().unwrap_err(),
+        "2 request log writes failed since startup"
+    );
+    log.update_response("a", "after failure");
+    assert_eq!(
+        log.detail("a").unwrap().response_text.as_deref(),
+        Some("after failure")
+    );
+}
 fn store() -> RequestLogStore {
     RequestLogStore::new(Db::open(":memory:").unwrap())
 }
@@ -84,6 +160,7 @@ fn new_upstream_request_keeps_previous_response_until_a_new_one_arrives() {
     s.record_response_headers("a", &headers);
     s.update_response("a", "upstream error");
     s.record_upstream_request("a", &request("retry"));
+    s.update_upstream("a", &json!({"model":"unsent"}));
 
     let detail = s.detail("a").unwrap();
     assert_eq!(
@@ -153,6 +230,7 @@ fn legacy_schema_migration_preserves_rows_and_can_run_repeatedly() {
                 .is_none()
         );
         s.update_upstream("legacy", &json!({"model":"mapped-model"}));
+        drop(s);
         let reopened = RequestLogStore::new(db);
         let detail = reopened.detail("legacy").unwrap();
         assert_eq!(detail.model.as_deref(), has_model.then_some("client-model"));
@@ -173,7 +251,8 @@ fn pagination_and_cleanup() {
             .execute(&mut *c)
             .unwrap();
     }
-    assert_eq!(s.cleanup_expired(), 1);
+    s.db.lock().batch_execute("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 260) INSERT INTO request_logs(request_id, created_at) SELECT n,0 FROM seq;").unwrap();
+    assert_eq!(s.cleanup_expired(), 261);
     assert!(s.detail("old").is_none());
     assert!(
         matches!(s.list((1, 1), None, None).unwrap(), page if page.total == 1 && page.items.len() == 1)

@@ -5,6 +5,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use futures_util::StreamExt;
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use crate::log::context::{self as debug, REQUEST_ID};
 use crate::statistics::{REQUEST_CONTEXT, RequestContext};
@@ -18,7 +19,7 @@ use super::auth::extract_api_key;
 /// upstream and response writes correlate with it.
 ///
 /// 数据库请求日志只记录推理接口；代理测试复用请求 ID 与控制台完成日志。
-/// 数据库写入在阻塞区执行，失败不影响请求。
+/// 入站数据提交到有界队列，由日志线程按顺序写库。
 pub async fn request_logging(
     State(state): State<SharedState>,
     request: Request,
@@ -44,6 +45,7 @@ pub async fn request_logging(
             request,
             next,
             crate::server::handlers::management::imagegen::MAX_BODY_BYTES,
+            None,
         )
         .await;
     }
@@ -68,20 +70,14 @@ pub async fn request_logging(
             return (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({"error":{"message":"gateway concurrency limit reached","type":"overloaded_error"}}))).into_response();
         }
     };
-    let response = capture(
+    capture(
         state,
         request,
         next,
         crate::server::handlers::inference::MAX_BODY_BYTES,
+        Some(permit),
     )
-    .await;
-    let (parts, body) = response.into_parts();
-    let stream = async_stream::stream! {
-        let _permit = permit;
-        let mut chunks = body.into_data_stream();
-        while let Some(chunk) = chunks.next().await { yield chunk; }
-    };
-    Response::from_parts(parts, Body::from_stream(stream))
+    .await
 }
 
 fn request_context(request: &Request) -> RequestContext {
@@ -93,6 +89,7 @@ fn request_context(request: &Request) -> RequestContext {
     RequestContext {
         request_id: util::new_ulid(),
         requested_at: util::unix_secs() as i64,
+        received_at: Instant::now(),
         api_key: key.clone(),
         managed_key_id: request.extensions().get::<crate::key::KeyId>().cloned(),
         api_key_masked: key.as_deref().map(util::mask_api_key),
@@ -101,8 +98,19 @@ fn request_context(request: &Request) -> RequestContext {
     }
 }
 
-async fn capture(state: SharedState, request: Request, next: Next, limit: usize) -> Response {
+async fn capture(
+    state: SharedState,
+    request: Request,
+    next: Next,
+    limit: usize,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> Response {
     let context = request_context(&request);
+    let timing = BodyTiming {
+        id: context.request_id.clone(),
+        started: context.received_at,
+        outcome: "dropped",
+    };
     let (parts, body) = request.into_parts();
     let mut chunks = body.into_data_stream();
     let mut captured = Vec::new();
@@ -132,69 +140,59 @@ async fn capture(state: SharedState, request: Request, next: Next, limit: usize)
         json.as_ref(),
     );
     let request = Request::from_parts(parts, body);
-    REQUEST_CONTEXT
+    let response = REQUEST_CONTEXT
         .scope(context, log_completion(id, request, next))
-        .await
+        .await;
+    let (parts, body) = response.into_parts();
+    let stream = async_stream::stream! {
+        let _permit = permit;
+        let mut timing = timing;
+        let mut chunks = body.into_data_stream();
+        while let Some(chunk) = chunks.next().await {
+            if chunk.is_err() { timing.outcome = "body_error"; }
+            yield chunk;
+        }
+        if timing.outcome == "dropped" { timing.outcome = "drained"; }
+    };
+    Response::from_parts(parts, Body::from_stream(stream))
+}
+
+struct BodyTiming {
+    id: String,
+    started: Instant,
+    outcome: &'static str,
+}
+
+impl Drop for BodyTiming {
+    fn drop(&mut self) {
+        // 包括客户端未轮询响应体就断开的情形。
+        debug::take_channel(&self.id);
+        let elapsed_us = self.started.elapsed().as_micros() as u64;
+        tracing::info!(request_id = %self.id, module = "http", outcome = self.outcome, elapsed_us,
+            "[{}] - [http] - body {} elapsed_us={elapsed_us}", self.id, self.outcome);
+    }
 }
 
 /// 推理和代理测试共用控制台完成日志；无需读取或保存请求正文。
 async fn log_completion(id: String, request: Request, next: Next) -> Response {
-    let started = std::time::Instant::now();
-    let method = request.method().to_string();
+    let received = REQUEST_CONTEXT
+        .try_with(|context| context.received_at)
+        .unwrap_or_else(|_| Instant::now());
+    let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    // handler 的 Err(GatewayError) 已由 axum 渲染为错误响应,这里只看状态码。
-    let response = REQUEST_ID.scope(id.clone(), next.run(request)).await;
-
-    // 请求/响应配对的完成日志:状态码 + 耗时,统一 trace 格式。
-    // 上游客户端登记实际使用的账号出口("direct" 或指定的代理 ID),这里一并
-    // 输出;未发送上游请求时没有登记。
-    let status = response.status();
-    let elapsed_ms = started.elapsed().as_millis();
-    match debug::take_channel(&id) {
-        Some(channel) if status.is_success() => {
-            crate::trace_info!(
-                "http",
-                "{} {} completed status={} via={} elapsed={}ms",
-                method,
-                path,
-                status.as_u16(),
-                channel,
-                elapsed_ms,
-            );
+    REQUEST_ID.scope(id.clone(), async {
+        let capture_us = received.elapsed().as_micros();
+        let response = next.run(request).await;
+        let status = response.status();
+        let channel = debug::take_channel(&id).unwrap_or_else(|| "-".into());
+        let headers_us = received.elapsed().as_micros();
+        if status.is_success() {
+            crate::trace_info!("http", "{method} {path} status={} via={channel} capture_us={capture_us} headers_us={headers_us}",status.as_u16());
+        } else {
+            crate::trace_warn!("http", "{method} {path} status={} via={channel} capture_us={capture_us} headers_us={headers_us}",status.as_u16());
         }
-        Some(channel) => {
-            crate::trace_warn!(
-                "http",
-                "{} {} completed status={} via={} elapsed={}ms",
-                method,
-                path,
-                status.as_u16(),
-                channel,
-                elapsed_ms,
-            );
-        }
-        None if status.is_success() => {
-            crate::trace_info!(
-                "http",
-                "{} {} completed status={} elapsed={}ms",
-                method,
-                path,
-                status.as_u16(),
-                elapsed_ms,
-            );
-        }
-        None => {
-            crate::trace_warn!(
-                "http",
-                "{} {} completed status={} elapsed={}ms",
-                method,
-                path,
-                status.as_u16(),
-                elapsed_ms,
-            );
-        }
-    }
-    response
+        response
+    }).await
 }
 
 /// Deferred upstream requests run while the body is polled, after the HTTP handler's task locals have exited.
@@ -232,7 +230,7 @@ impl Drop for RequestChannel {
         if let Some(channel) = debug::take_channel(&self.0) {
             crate::trace_info!(
                 "http",
-                "stream done via={} elapsed={:?}",
+                "deferred stream via={} elapsed={:?}",
                 channel,
                 self.1.elapsed()
             );

@@ -1,4 +1,5 @@
 use crate::server::state::compact_test_state;
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -13,6 +14,23 @@ pub(crate) async fn upstream_fixture() -> (
     crate::server::state::SharedState,
     tokio::task::JoinHandle<()>,
 ) {
+    upstream_reply(
+        StatusCode::OK,
+        format!(
+            "data: {}\n\n",
+            json!({"text":"summary or answer", "finish_reason":"stop","usage":usage()})
+        ),
+    )
+    .await
+}
+
+pub(crate) async fn upstream_reply(
+    status: StatusCode,
+    body: String,
+) -> (
+    crate::server::state::SharedState,
+    tokio::task::JoinHandle<()>,
+) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -20,19 +38,15 @@ pub(crate) async fn upstream_fixture() -> (
             listener,
             axum::Router::new().route(
                 "/",
-                axum::routing::post(|headers: axum::http::HeaderMap| async move {
-                    let mut response_headers = axum::http::HeaderMap::new();
-                    response_headers.insert("x-upstream-accept", headers["accept"].clone());
-                    response_headers.append("set-cookie", "a=secret-cookie".parse().unwrap());
-                    response_headers.append("set-cookie", "b=secret-cookie".parse().unwrap());
-                    (
-                        response_headers,
-                        format!(
-                            "data: {}\n\n",
-                            json!({"text":"summary or answer", "finish_reason":"stop","usage":usage()})
-                        ),
-                    )
-                }),
+                axum::routing::post(
+                    move |headers: axum::http::HeaderMap, _: axum::body::Bytes| async move {
+                        let mut response_headers = axum::http::HeaderMap::new();
+                        response_headers.insert("x-upstream-accept", headers["accept"].clone());
+                        response_headers.append("set-cookie", "a=secret-cookie".parse().unwrap());
+                        response_headers.append("set-cookie", "b=secret-cookie".parse().unwrap());
+                        (status, response_headers, body)
+                    },
+                ),
             ),
         )
         .await

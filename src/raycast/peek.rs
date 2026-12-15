@@ -76,10 +76,16 @@ async fn peek_payload(
                 }
                 if let Some(payload) = decoder.push_bytes(&chunk).into_iter().next() {
                     if let Some(attempt) = attempt {
-                        attempt.observe_payload(&payload);
-                        for event in super::parser::parse_events(&payload, &mut Vec::new()) {
+                        let frame = super::parser::parse_frame(&payload, &mut Vec::new());
+                        if let Some(usage) = frame.raw_usage {
+                            attempt.observe_usage(usage);
+                        }
+                        for event in frame.events {
                             match event {
-                                crate::core::event::CanonicalEvent::Finish { .. } => {
+                                // The stream holds an empty finish until late usage or EOF.
+                                crate::core::event::CanonicalEvent::Finish { usage, .. }
+                                    if !usage.is_empty() =>
+                                {
                                     attempt.finish("completed", None)
                                 }
                                 crate::core::event::CanonicalEvent::Error { message, .. } => {

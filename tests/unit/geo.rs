@@ -1,5 +1,127 @@
 use super::*;
 
+// 本地 HTTP 代理在收到请求后挂起，测试按到达数放行，无需访问公网或猜测时延。
+async fn gated_proxy() -> (
+    Arc<EgressResolver>,
+    Arc<Semaphore>,
+    Arc<Semaphore>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let arrivals = Arc::new(Semaphore::new(0));
+    let gate = Arc::new(Semaphore::new(0));
+    let app = axum::Router::new().fallback({
+        let arrivals = arrivals.clone();
+        let gate = gate.clone();
+        move || async move {
+            arrivals.add_permits(1);
+            gate.acquire().await.unwrap().forget();
+            r#"{"countryCode":"JP","timezone":"Asia/Tokyo"}"#
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://{address}")).unwrap())
+        .build()
+        .unwrap();
+    (
+        Arc::new(EgressResolver::new(client, country_identity("CN"))),
+        arrivals,
+        gate,
+        server,
+    )
+}
+
+#[tokio::test]
+async fn cold_channels_share_one_probe_each_and_respect_global_limit() {
+    let (resolver, arrivals, gate, server) = gated_proxy().await;
+    let mut tasks = Vec::new();
+    for channel in 0..=MAX_PROBES {
+        for _ in 0..3 {
+            let resolver = resolver.clone();
+            tasks.push(tokio::spawn(async move {
+                resolver.resolve_for(&channel.to_string(), None).await
+            }));
+        }
+    }
+    tokio::time::timeout(PROBE_TIMEOUT, arrivals.acquire_many(MAX_PROBES as u32))
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    assert_eq!(resolver.probe_slots.available_permits(), 0);
+    gate.add_permits(MAX_PROBES + 1);
+    for task in tasks {
+        assert_eq!(task.await.unwrap(), country_identity("JP"));
+    }
+    assert_eq!(
+        resolver.resolve_for("0", None).await,
+        country_identity("JP")
+    );
+    assert_eq!(arrivals.available_permits(), 1);
+    assert_eq!(resolver.probe_slots.available_permits(), MAX_PROBES);
+    server.abort();
+}
+
+#[tokio::test]
+async fn slot_timeout_falls_back_and_negative_cache_expires_per_channel() {
+    let (resolver, arrivals, gate, server) = gated_proxy().await;
+    let permits = resolver
+        .probe_slots
+        .acquire_many(MAX_PROBES as u32)
+        .await
+        .unwrap();
+    let machine = resolver.machine_identity();
+    let fallback = tokio::time::timeout(
+        PROBE_TIMEOUT + Duration::from_secs(1),
+        resolver.resolve_for("busy", None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fallback, machine);
+    drop(permits);
+    gate.add_permits(2);
+    assert_eq!(resolver.resolve_for("busy", None).await, machine);
+    assert_eq!(arrivals.available_permits(), 0);
+    assert_eq!(
+        resolver.resolve_for("other", None).await,
+        country_identity("JP")
+    );
+    let slot = resolver.cache.lock().unwrap()["busy"].clone();
+    slot.lock().await.as_mut().unwrap().expires = Instant::now();
+    assert_eq!(
+        resolver.resolve_for("busy", None).await,
+        country_identity("JP")
+    );
+    assert_eq!(arrivals.available_permits(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn cancelled_probe_releases_channel_and_global_permit() {
+    let (resolver, arrivals, gate, server) = gated_proxy().await;
+    let first = tokio::spawn({
+        let resolver = resolver.clone();
+        async move { resolver.resolve_for("direct", None).await }
+    });
+    tokio::time::timeout(PROBE_TIMEOUT, arrivals.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    assert_eq!(resolver.probe_slots.available_permits(), MAX_PROBES);
+    gate.add_permits(2);
+    assert_eq!(
+        resolver.resolve_for("direct", None).await,
+        country_identity("JP")
+    );
+    assert_eq!(arrivals.available_permits(), 1);
+    server.abort();
+}
+
 #[test]
 fn country_identity_covers_common_proxies() {
     assert_eq!(country_identity("US").locale, "en-US");

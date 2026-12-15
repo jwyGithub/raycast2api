@@ -10,17 +10,15 @@
 //! 该账号自己的代理探测(`ip-api.com/json`,免费无 key,响应自带 IANA
 //! timezone),结果按**账号代理 id** 缓存 `EGRESS_CACHE_TTL`:
 //!
-//! 1. 经当前账号的出口实测;结果按代理 id(或 `direct`)缓存——
-//!    mihomo 切节点后出口 IP 变化,缓存自然失效;同节点复用期内零开销。
-//! 2. 探测失败/超时 → 本机身份兜底,绝不阻塞推理请求;失败结果短暂
-//!    负缓存,避免每请求都撞超时。
+//! 同一出口共享一次探测，不同出口可并行。等待和探测共用超时预算，失败时回落到本机地区。
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+use tokio::time::timeout_at;
 
-/// 出口探测结果的缓存时长。同出口 IP 的后续请求免查;超过后重新实测
-/// (mihomo 节点切换表现为出口 IP 变化,缓存即时失效)。
+const MAX_PROBES: usize = 4;
 const EGRESS_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// 探测失败后的负缓存时长:期间不再重试,直接走兜底。
@@ -31,7 +29,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// `PROBE_TIMEOUT` 的秒数,供启动时构造探测客户端(connect/read 超时)
 /// 使用;请求级超时仍以 `PROBE_TIMEOUT` 为准。
-pub const PROBE_TIMEOUT_SECS: u64 = 3;
+pub const PROBE_TIMEOUT_SECS: u64 = PROBE_TIMEOUT.as_secs();
 
 /// 一次探测得到的地区身份。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,11 +38,9 @@ pub struct Region {
     pub timezone: String,
 }
 
-/// 缓存条目:成功缓存地区,失败负缓存时间戳。
-#[derive(Debug, Clone)]
-enum CacheEntry {
-    Hit { region: Region, at: Instant },
-    Miss { at: Instant },
+struct CacheEntry {
+    region: Region,
+    expires: Instant,
 }
 
 /// 运行期出口地区解析器。`AppState` 持有,dispatcher 选号后调用
@@ -52,11 +48,8 @@ enum CacheEntry {
 pub struct EgressResolver {
     /// direct 探测客户端(代理账号传该账号自己的代理客户端)。
     direct_probe_client: reqwest::Client,
-    cache: Mutex<HashMap<String, CacheEntry>>,
-    /// 探测单飞:缓存过期瞬间可能有大量在途请求同时 miss,全局互斥让
-    /// 它们排队共享一次探测结果(探测有 3s 上限,低频发生,全局串行
-    /// 足够;同时避免撞 ip-api 免费档 ~45 req/min 的限流)。
-    probe_flight: tokio::sync::Mutex<()>,
+    cache: Mutex<HashMap<String, Arc<AsyncMutex<Option<CacheEntry>>>>>,
+    probe_slots: Semaphore,
     /// 本机身份(direct 探测失败的兜底)。
     machine: Region,
 }
@@ -68,7 +61,7 @@ impl EgressResolver {
         Self {
             direct_probe_client,
             cache: Mutex::new(HashMap::new()),
-            probe_flight: tokio::sync::Mutex::new(()),
+            probe_slots: Semaphore::new(MAX_PROBES),
             machine,
         }
     }
@@ -86,39 +79,30 @@ impl EgressResolver {
         cache_key: &str,
         proxy_client: Option<&reqwest::Client>,
     ) -> Region {
-        // 缓存命中(含负缓存)→ 免查。
-        {
-            let cache = self.lock_cache();
+        let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+        let slot = {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             match cache.get(cache_key) {
-                Some(CacheEntry::Hit { region, at }) if at.elapsed() < EGRESS_CACHE_TTL => {
-                    return region.clone();
-                }
-                Some(CacheEntry::Miss { at }) if at.elapsed() < PROBE_FAILURE_TTL => {
-                    return self.machine_identity();
-                }
-                _ => {}
+                Some(slot) => slot.clone(),
+                None => cache.entry(cache_key.to_owned()).or_default().clone(),
             }
+        };
+        // 同出口先等在途结果，只有真正发起探测的请求占全局名额。
+        let Ok(mut entry) = timeout_at(deadline, slot.lock()).await else {
+            return self.machine_identity();
+        };
+        if let Some(hit) = entry.as_ref().filter(|hit| hit.expires > Instant::now()) {
+            return hit.region.clone();
         }
-
-        // 单飞探测:排队进入(前一人在探时等它),进去后先复查缓存——
-        // 排队期间可能已被前一人写入。
-        let _flight = self.probe_flight.lock().await;
-        {
-            let cache = self.lock_cache();
-            match cache.get(cache_key) {
-                Some(CacheEntry::Hit { region, at }) if at.elapsed() < EGRESS_CACHE_TTL => {
-                    return region.clone();
-                }
-                Some(CacheEntry::Miss { at }) if at.elapsed() < PROBE_FAILURE_TTL => {
-                    return self.machine_identity();
-                }
-                _ => {}
-            }
-        }
-
-        // 实测出口。
         let started = Instant::now();
-        match self.probe(proxy_client).await {
+        let result = timeout_at(deadline, async {
+            let _permit = self.probe_slots.acquire().await.ok()?;
+            self.probe(proxy_client).await
+        })
+        .await
+        .ok()
+        .flatten();
+        let (region, ttl) = match result {
             Some(region) => {
                 crate::trace_info!(
                     "geo",
@@ -128,35 +112,23 @@ impl EgressResolver {
                     region.timezone,
                     started.elapsed().as_millis(),
                 );
-                self.lock_cache().insert(
-                    cache_key.to_string(),
-                    CacheEntry::Hit {
-                        region: region.clone(),
-                        at: Instant::now(),
-                    },
-                );
-                region
+                (region, EGRESS_CACHE_TTL)
             }
             None => {
-                self.lock_cache().insert(
-                    cache_key.to_string(),
-                    CacheEntry::Miss { at: Instant::now() },
-                );
                 crate::trace_warn!(
                     "geo",
                     "egress probe failed channel={} elapsed={}ms; using machine fallback",
                     cache_key,
                     started.elapsed().as_millis(),
                 );
-                self.machine_identity()
+                (self.machine_identity(), PROBE_FAILURE_TTL)
             }
-        }
-    }
-
-    /// 锁中毒视为可恢复:guard 区不可能 panic,直接取回内部数据继续,
-    /// 不把推理请求变成 panic。
-    fn lock_cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, CacheEntry>> {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+        };
+        *entry = Some(CacheEntry {
+            region: region.clone(),
+            expires: Instant::now() + ttl,
+        });
+        region
     }
 
     /// 经探测客户端查询 ip-api;失败返回 None。免费档仅提供 HTTP,不做

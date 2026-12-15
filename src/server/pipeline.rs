@@ -56,10 +56,10 @@ pub(crate) async fn run<O: OutboundAdapter>(
 
 pub(crate) async fn admit(
     state: &SharedState,
-    requested: &str,
+    request: &CanonicalRequest,
 ) -> Result<(RaycastRawModel, Option<(Permit, Accounting)>), GatewayError> {
-    let model = state.resolve_model(requested).await?;
-    let admission = admit_model(state, &model, requested, managed_key())?;
+    let model = state.resolve_model(&request.model).await?;
+    let admission = admit_model(state, &model, &request.model, managed_key())?;
     Ok((model, admission))
 }
 
@@ -107,7 +107,9 @@ pub(crate) async fn run_admitted<O: OutboundAdapter>(
     state: &SharedState,
     request: CanonicalRequest,
 ) -> Result<Response, GatewayError> {
-    let (model, admission) = admit(state, &request.model).await?;
+    let (model, admission) = admit(state, &request).await?;
+    let mut request = request;
+    request.resolved_model = (model.id != request.model).then(|| model.id.clone());
     let (permit, accounting) = admission.unzip();
     let response = run::<O>(state, request, &model, accounting).await?;
     Ok(hold_permit(response, permit))
@@ -185,12 +187,6 @@ pub(crate) async fn events(
     call.accounting = accounting;
     let usage_key = UsageKey::new(request);
 
-    // 先记录请求体,覆盖尚未发出网络请求就失败的路径(无可用账号、缺
-    // device_id 等);真正发出时 `RaycastClient::send` 会用最终 wire 与请求头覆盖。
-    state.log.update_upstream(
-        &crate::log::context::current_request_id(),
-        &serde_json::to_value(&raycast_request).unwrap_or_default(),
-    );
     let response = match state
         .dispatcher
         .send_chat(&raycast_request, &call, reserved)
@@ -198,20 +194,42 @@ pub(crate) async fn events(
     {
         Ok(response) => response,
         Err(error) => {
-            if !matches!(error, GatewayError::UsageTrackingUnavailable) {
-                state.health.mark_failed();
-            }
+            // 选号等步骤可能在发送前失败。实际发送过的请求始终保留最终正文和头。
+            state.log.update_upstream(
+                &call.request.request_id,
+                &serde_json::to_value(&raycast_request).unwrap_or_default(),
+            );
+            state.health.observe_error(&error);
             return Err(error);
         }
     };
 
-    Ok(track_usage(
-        state.clone(),
-        usage_key,
-        state
-            .dispatcher
-            .events(response, raycast_request, state.log.clone(), call),
-    ))
+    let mut received = Some(call.request.received_at);
+    let events = state
+        .dispatcher
+        .events(response, raycast_request, state.log.clone(), call)
+        .inspect(move |event| {
+            if let Some(started) = received
+                && match event {
+                    CanonicalEvent::TextDelta(text) | CanonicalEvent::ReasoningDelta(text) => {
+                        !text.is_empty()
+                    }
+                    CanonicalEvent::ToolCall(_)
+                    | CanonicalEvent::ImageGenerated { .. }
+                    | CanonicalEvent::ImageFetched { .. } => true,
+                    _ => false,
+                }
+            {
+                crate::trace_debug!(
+                    "inference",
+                    "call={} first_content_us={}",
+                    call_type.as_str(),
+                    started.elapsed().as_micros()
+                );
+                received = None;
+            }
+        });
+    Ok(track_usage(state.clone(), usage_key, events))
 }
 
 // Compatibility with the previously exported dashboard helper.
@@ -230,7 +248,9 @@ fn track_usage(
                     state.health.mark_working();
                     state.compact.record_usage(key, usage.input_tokens).await;
                 }
-                CanonicalEvent::Error { .. } => state.health.mark_failed(),
+                CanonicalEvent::Error { status, .. } => {
+                    state.health.observe_upstream_status(*status)
+                }
                 _ => {}
             }
             event

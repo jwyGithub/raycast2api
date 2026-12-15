@@ -11,7 +11,28 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check formatting and lint
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Run Rust tests
+        run: cargo test --locked
+      - name: Run Redis integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y redis-server
+          cargo test --locked -- --ignored
+      - name: Run console tests
+        run: node --experimental-vm-modules --test tests/*.test.cjs
+
   docker:
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: read

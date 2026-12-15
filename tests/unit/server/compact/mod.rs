@@ -9,6 +9,94 @@ use super::test_support::*;
 use crate::core::protocol::Protocol;
 use crate::core::tools::ToolDef;
 
+#[tokio::test]
+async fn compact_cache_distinguishes_image_content_and_skips_mutable_urls() {
+    use crate::core::message::Attachment;
+    let state = crate::server::state::compact_test_state();
+    let inline = |v| Attachment::Inline {
+        media_type: "image/png".into(),
+        data: vec![v; 16],
+    };
+    let mut original = CanonicalRequest::new(Protocol::Responses, "test-model");
+    original.messages = vec![
+        Message::with_attachments(Role::User, "question", vec![inline(1)]),
+        Message::text(Role::Assistant, "x".repeat(90_000)),
+        Message::text(Role::User, "next"),
+    ];
+    maybe_compact(&state, original.clone(), |_| {
+        Box::pin(async { Ok("image one".into()) })
+    })
+    .await
+    .unwrap();
+    let cache = &state.compact;
+    cache.record_usage(UsageKey::new(&original), 40000).await;
+    assert!(matches!(
+        plan_for_test(&state, &original).await,
+        Compaction::Cached(_)
+    ));
+    assert_eq!(cache.estimate_input_tokens(&original).await, Some(40000));
+    original.resolved_model = Some("another-target".into());
+    assert_eq!(cache.cached_summary(&original).await, None);
+    assert_eq!(cache.estimate_input_tokens(&original).await, None);
+    original.resolved_model = None;
+    original.messages[0].attachments = vec![inline(2)];
+    assert!(matches!(
+        plan_for_test(&state, &original).await,
+        Compaction::Summarize(_)
+    ));
+    assert_eq!(cache.estimate_input_tokens(&original).await, None);
+    original.messages[0].attachments = vec![Attachment::Remote {
+        url: "https://example.org/variable.png".into(),
+    }];
+    cache.record_usage(UsageKey::new(&original), 50000).await;
+    cache
+        .record_summary(&original, format!("{SUMMARY_PREFIX}\nremote"))
+        .await;
+    assert_eq!(cache.estimate_input_tokens(&original).await, None);
+    assert_eq!(cache.cached_summary(&original).await, None);
+}
+
+#[tokio::test]
+async fn redis_alias_change_does_not_reuse_compaction_entries() {
+    let state = crate::server::state::compact_test_state();
+    state.aliases.create("my-alias", "test-model").unwrap();
+    let mut request = CanonicalRequest::new(Protocol::Responses, "my-alias");
+    request.resolved_model = state.aliases.resolve("my-alias");
+    request.messages = vec![Message::text(Role::User, "history")];
+    let key = UsageKey::new(&request);
+    state.compact.record_usage(key, 42).await;
+    assert_eq!(
+        state.compact.estimate_input_tokens(&request).await,
+        Some(42)
+    );
+    state.aliases.delete("my-alias").unwrap();
+    state
+        .aliases
+        .create("my-alias", "different-target")
+        .unwrap();
+    request.resolved_model = state.aliases.resolve("my-alias");
+    assert_eq!(state.compact.estimate_input_tokens(&request).await, None);
+}
+
+#[tokio::test]
+async fn automatic_compaction_skips_empty_history() {
+    let state = crate::server::state::compact_test_state();
+    let mut request = CanonicalRequest::new(Protocol::Responses, "test-model");
+    request.messages = vec![Message::text(Role::User, "x".repeat(90_000))];
+    assert!(matches!(
+        plan_for_test(&state, &request).await,
+        Compaction::NotNeeded
+    ));
+    request.messages.insert(
+        0,
+        Message::text(Role::User, format!("{SUMMARY_PREFIX}\nprior")),
+    );
+    assert!(matches!(
+        plan_for_test(&state, &request).await,
+        Compaction::NotNeeded
+    ));
+}
+
 fn request(messages: Vec<Message>) -> CanonicalRequest {
     let mut request = CanonicalRequest::new(Protocol::Responses, "anthropic-claude-haiku-5-5");
     request.messages = messages;

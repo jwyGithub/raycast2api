@@ -229,6 +229,46 @@ async fn costs_settle_before_terminal_delta_and_survive_response_peeking() {
 }
 
 #[tokio::test]
+async fn finish_without_usage_waits_for_trailing_usage_before_settlement() {
+    let state = compact_test_state();
+    let mut context = call("late-usage", CallType::Inference);
+    context.request.managed_key_id = Some(crate::key::KeyId("managed".into()));
+    let attempt =
+        Attempt::start(state.statistics.clone(), &context, Some("a@example.com")).unwrap();
+    let response = response(
+        attempt,
+        &[
+            json!({"finish_reason":"stop"}),
+            json!({"complete":true,"usage":usage()}),
+        ],
+    );
+    let (_, response) =
+        crate::raycast::peek::peek_first_payload(response, std::time::Duration::from_secs(1)).await;
+    let upstream = build_chat_request(
+        &CanonicalRequest::new(Protocol::Responses, "m"),
+        "openai",
+        "m",
+        &crate::geo::test_region(),
+        false,
+    );
+    let events = state
+        .dispatcher
+        .events(response, upstream, state.log.clone(), context);
+    let events: Vec<_> = events.collect().await;
+    assert!(
+        matches!(events.last(),Some(CanonicalEvent::Finish{usage: value,..}) if value.input_tokens > 0 && value.output_tokens > 0)
+    );
+    let row = state
+        .statistics
+        .list(&ListParams::default())
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(row.status, "completed");
+    assert!(row.usage_json.unwrap().contains("total_cost"));
+}
+
+#[tokio::test]
 async fn cancellation_records_unknown_usage_before_and_during_stream_polling() {
     for poll in [false, true] {
         let state = compact_test_state();

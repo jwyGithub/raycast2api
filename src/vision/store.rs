@@ -267,7 +267,6 @@ impl VisionStore {
             if page == 0 || page_size == 0 {
                 return Err("page and page_size must be positive".into());
             }
-            let mut c = self.db.lock();
             let mut query = vision_logs::table.into_boxed::<diesel::sqlite::Sqlite>();
             let mut count_query = vision_logs::table.into_boxed::<diesel::sqlite::Sqlite>();
             if let Some(kind) = kind.filter(|k| !k.trim().is_empty()) {
@@ -282,18 +281,19 @@ impl VisionStore {
                 query = query.filter(vision_logs::request_id.eq(request_id));
                 count_query = count_query.filter(vision_logs::request_id.eq(request_id));
             }
-            let total = count_query
-                .count()
-                .get_result::<i64>(&mut *c)
-                .map_err(|e| e.to_string())? as u64;
-            let items = query
-                .order(vision_logs::id.desc())
-                .limit(i64::from(page_size))
-                .offset(i64::from(page - 1) * i64::from(page_size))
-                .select(VisionEntry::as_select())
-                .load(&mut *c)
-                .map_err(|e| e.to_string())?;
-            Ok(Page::new(items, total, page, page_size))
+            self.db
+                .read()
+                .transaction::<_, diesel::result::Error, _>(|c| {
+                    let total = count_query.count().get_result::<i64>(c)? as u64;
+                    let items = query
+                        .order(vision_logs::id.desc())
+                        .limit(i64::from(page_size))
+                        .offset(i64::from(page - 1) * i64::from(page_size))
+                        .select(VisionEntry::as_select())
+                        .load(c)?;
+                    Ok(Page::new(items, total, page, page_size))
+                })
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -324,7 +324,7 @@ impl VisionStore {
                 .filter(vision_logs::content_hash.eq(content_hash))
                 .order(vision_logs::id.desc())
                 .select((VisionEntry::as_select(), vision_logs::image_path))
-                .first::<(VisionEntry, String)>(&mut *self.db.lock())
+                .first::<(VisionEntry, String)>(&mut *self.db.read())
                 .optional()
                 .map_err(|error| error.to_string())?
             else {
