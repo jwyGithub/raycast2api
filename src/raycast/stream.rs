@@ -60,7 +60,9 @@ pub(crate) fn canonical_events_with_retry(
             match result {
                 Ok(event) => {
                     let terminal = matches!(event, CanonicalEvent::Finish { .. } | CanonicalEvent::Error { .. });
-                    output_started = true;
+                    if !matches!(&event, CanonicalEvent::WebSearchReferences(references) if references.is_empty()) {
+                        output_started = true;
+                    }
                     yield event;
                     if terminal { return; }
                 }

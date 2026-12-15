@@ -687,11 +687,18 @@ fn web_search_references_emit_search_item_and_markdown_sources() {
     // `web_search_call` item (codex shows the hosted-search UI) followed by a
     // markdown source list — and the non-streaming `response.output[]` gains
     // the same `web_search_call` item.
-    let references = vec![WebReference {
-        title: "Langfuse".into(),
-        url: "https://langfuse.com/gateways".into(),
-        summary: None,
-    }];
+    let references = vec![
+        WebReference {
+            title: "Langfuse".into(),
+            url: "https://langfuse.com/gateways".into(),
+            summary: None,
+        },
+        WebReference {
+            title: "A [source]\nwith `markup`".into(),
+            url: "https://example.test/a (b)".into(),
+            summary: None,
+        },
+    ];
     let mut encoder = StreamEncoder::new("resp_x".into(), "gpt-x".into(), 0);
     let mut frames = vec![encoder.created()];
     frames.extend(encoder.push(CanonicalEvent::WebSearchReferences(references.clone())));
@@ -720,6 +727,7 @@ fn web_search_references_emit_search_item_and_markdown_sources() {
     let text = frames[5].data["delta"].as_str().unwrap();
     assert!(text.contains("**Sources:**"));
     assert!(text.contains("[Langfuse](https://langfuse.com/gateways)"));
+    assert!(text.contains("[A \\[source\\] with \\`markup\\`](https://example.test/a%28b%29)"));
 
     // Non-streaming: the `web_search_call` item lands in `output[]`.
     let response = CanonicalResponse {
@@ -735,4 +743,5 @@ fn web_search_references_emit_search_item_and_markdown_sources() {
     assert_eq!(output[1]["type"], "message");
     let sources = output[1]["content"][0]["text"].as_str().unwrap();
     assert!(sources.contains("[Langfuse](https://langfuse.com/gateways)"));
+    assert!(sources.contains("[A \\[source\\] with \\`markup\\`](https://example.test/a%28b%29)"));
 }

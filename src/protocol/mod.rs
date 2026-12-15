@@ -44,22 +44,25 @@ pub(crate) fn chat_content(event: CanonicalEvent) -> CanonicalEvent {
 
 /// Render a web-search citation list as the markdown block shared by the
 /// protocols without a wire-native citation shape (Chat Completions) and as
-/// the visible source list under Responses' `web_search_call` item. Titles
-/// are third-party page text, so brackets/parens are wrapped to keep the
-/// links intact.
-pub(crate) fn render_references_markdown(references: &[crate::core::event::WebReference]) -> String {
+/// the visible source list under Responses' `web_search_call` item.
+pub(crate) fn render_references_markdown(
+    references: &[crate::core::event::WebReference],
+) -> String {
     use std::fmt::Write as _;
     let mut out = String::from("\n\n**Sources:**\n");
     for reference in references {
-        let title = &reference.title;
-        // Markdown link text: `[` closes the label early — wrap in code spans.
-        let title = if title.contains('[') || title.contains(']') {
-            format!("`{title}`")
-        } else {
-            title.clone()
-        };
-        // URLs with unbalanced parens break the target — percent-encode them.
-        let url = reference.url.replace('(', "%28").replace(')', "%29");
+        let title = reference
+            .title
+            .replace('\\', "\\\\")
+            .replace('[', "\\[")
+            .replace(']', "\\]")
+            .replace('`', "\\`")
+            .replace(['\r', '\n'], " ");
+        let url = reference
+            .url
+            .replace(['\r', '\n', ' '], "")
+            .replace('(', "%28")
+            .replace(')', "%29");
         let _ = writeln!(out, "- [{title}]({url})");
     }
     out

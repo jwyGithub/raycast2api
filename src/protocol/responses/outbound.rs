@@ -382,8 +382,11 @@ impl StreamEncoder {
             CanonicalEvent::WebSearchReferences(references) => {
                 // Responses has a wire-native `web_search_call` item; emit it
                 // (added → done) so codex shows the hosted-search UI. An
-                // empty list (parser never emits one, but unit tests may
-                // build it) renders the item without the markdown tail.
+                // Empty markers record a server-side search without exposing
+                // an incomplete item to the client.
+                if references.is_empty() {
+                    return Vec::new();
+                }
                 let mut frames = self.close_current();
                 let index = self.next_index;
                 self.next_index += 1;

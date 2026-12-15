@@ -147,6 +147,17 @@ fn server_executed_remote_tool_calls_are_dropped_not_forwarded() {
 }
 
 #[test]
+fn server_executed_web_search_keeps_internal_marker_without_forwarding_call() {
+    let events = parse_events(
+        r#"{"notification_type":"tool_calls","tool_calls":[{"name":"web_search","arguments":"{}","id":"t1"}]}"#,
+        &mut Vec::new(),
+    );
+    assert!(
+        matches!(events.as_slice(), [CanonicalEvent::WebSearchReferences(refs)] if refs.is_empty())
+    );
+}
+
+#[test]
 fn preceding_notification_is_attached_to_stream_error() {
     let mut notifications = Vec::new();
     assert!(parse_events(
@@ -250,4 +261,12 @@ fn references_payload_becomes_web_search_references_event() {
         }
         other => panic!("expected WebSearchReferences, got {other:?}"),
     }
+}
+
+#[test]
+fn empty_references_payload_keeps_web_search_marker() {
+    let events = parse_events(r#"{"references":[],"text":""}"#, &mut Vec::new());
+    assert!(
+        matches!(events.as_slice(), [CanonicalEvent::WebSearchReferences(refs)] if refs.is_empty())
+    );
 }

@@ -386,6 +386,30 @@ async fn any_delivered_content_prevents_retry_and_preserves_partial_output() {
 }
 
 #[tokio::test]
+async fn empty_web_search_marker_does_not_prevent_truncation_retry() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let retried = attempts.clone();
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[json!({
+            "notification_type": "tool_calls",
+            "tool_calls": [{"id": "search_1", "name": "web_search", "arguments": "{}"}]
+        })]),
+        log(),
+        std::time::Duration::from_secs(20),
+        move || {
+            Box::pin(async move {
+                retried.fetch_add(1, Ordering::SeqCst);
+                Ok(response(&[finish()]))
+            })
+        },
+    )
+    .collect()
+    .await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert!(matches!(events.last(), Some(CanonicalEvent::Finish { .. })));
+}
+
+#[tokio::test]
 async fn retry_connection_failure_or_business_error_is_terminal() {
     for connection_error in [true, false] {
         let events: Vec<_> = canonical_events_with_retry(

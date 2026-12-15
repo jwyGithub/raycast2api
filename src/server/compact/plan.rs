@@ -33,29 +33,15 @@ pub(super) fn approx_tokens(text: &str) -> u64 {
     (text.len() as u64).div_ceil(4)
 }
 
-/// Ratio above which an upstream input-usage reading is considered polluted
-/// and replaced by a bytes-based estimate. The upstream folds its server-side
-/// web-search turns (each search's fetched pages) into the final usage of the
-/// one client-facing completion, so a ~20K-token request can report 500K+.
-/// Observed 2026-12-15: 80K-char histories reporting 450-800K input tokens.
-///
-/// The estimate is deliberately conservative (bytes/2 ≈ the densest real
-/// tokenization, 1 token per 2 UTF-8 bytes) and the ratio generous, so normal
-/// dense scripts (CJK at ~1.5 bytes/token) never trip it: a polluted reading
-/// is tens of times the wire size, real ones stay within a few times.
-pub(crate) const POLLUTION_RATIO: u64 = 4;
-
 /// Clamp an upstream input-usage reading against the actual wire payload.
 ///
 /// `input_tokens` is what the upstream reported for `request`; `estimate` is
-/// the bytes/2 estimate of the same request. Upstream readings within the
-/// sane band pass through unchanged (they calibrate the estimator); readings
-/// far above the estimate are replaced by the estimate — feeding a polluted
-/// count into compaction makes every turn cross the trigger threshold, and
-/// clients like codex re-compact forever.
+/// the bytes/2 estimate of the same request. A web-search stream is known to
+/// include provider-internal search tokens in its final usage, so the wire
+/// estimate is the usable client-facing count.
 pub(crate) fn clamp_input_usage(input_tokens: u32, estimate: u64) -> u32 {
     let estimate = estimate.max(1);
-    if u64::from(input_tokens) > estimate.saturating_mul(POLLUTION_RATIO) {
+    if u64::from(input_tokens) > estimate {
         crate::trace_info!(
             "compact",
             "clamping polluted upstream usage: reported={} wire_estimate={} — server-side web_search tokens folded into the final usage would re-trigger compaction forever",

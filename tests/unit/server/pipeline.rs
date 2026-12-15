@@ -128,3 +128,15 @@ async fn web_search_stream_clamps_polluted_usage_on_finish() {
         }
     }
 }
+
+#[test]
+fn web_search_clamp_covers_moderately_polluted_boundary() {
+    assert_eq!(
+        super::super::compact::clamp_input_usage(947_501, 239_000),
+        239_000
+    );
+    assert_eq!(
+        super::super::compact::clamp_input_usage(239_000, 239_000),
+        239_000
+    );
+}

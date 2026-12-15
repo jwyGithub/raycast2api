@@ -200,9 +200,10 @@ pub struct RaycastSseData {
     pub image_count: Option<u32>,
     /// Web-search citations delivered alongside (or right after) a server-side
     /// `web_search` remote tool call: `{title, url, images, summary}[...]`.
-    /// The payload carries the full list per search; empty when absent.
+    /// The payload carries the full list per search. `None` means the field
+    /// was absent, while `Some([])` still records that a search payload arrived.
     #[serde(default)]
-    pub references: Vec<RaycastReference>,
+    pub references: Option<Vec<RaycastReference>>,
 }
 
 /// One upstream web-search citation (`references[]` entry): the page the

@@ -318,8 +318,11 @@ impl StreamEncoder {
                 // `server_tool_use` block followed by its `web_search_tool_result`,
                 // both as complete blocks (Claude Code renders the citation list).
                 // The result must answer the call: one shared `tool_use_id`.
-                // An empty list (parser never emits one, but unit tests may
-                // build it) renders the call block without a result block.
+                // Empty markers record a server-side search without exposing
+                // an incomplete tool block to the client.
+                if references.is_empty() {
+                    return Vec::new();
+                }
                 let mut frames = self.close_current();
                 let use_id = format!("srvtoolu_{}", new_uuid());
                 let use_index = self.next_index;
@@ -333,7 +336,7 @@ impl StreamEncoder {
                             "type": "server_tool_use",
                             "id": use_id.clone(),
                             "name": "web_search",
-                            "input": {}
+                            "input": { "query": "" }
                         }
                     }),
                 });

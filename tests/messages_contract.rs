@@ -825,7 +825,9 @@ fn web_search_references_render_as_server_tool_blocks() {
         frames[2].data["content_block"]["type"],
         "web_search_tool_result"
     );
-    let content = frames[2].data["content_block"]["content"].as_array().unwrap();
+    let content = frames[2].data["content_block"]["content"]
+        .as_array()
+        .unwrap();
     assert_eq!(content.len(), 2);
     assert_eq!(content[0]["type"], "web_search_result_location");
     assert_eq!(content[0]["url"], "https://langfuse.com/gateways");
@@ -833,8 +835,7 @@ fn web_search_references_render_as_server_tool_blocks() {
     assert!(!use_id.is_empty());
     // The result must answer its call: same id on both blocks.
     assert_eq!(
-        frames[2].data["content_block"]["tool_use_id"],
-        frames[0].data["content_block"]["id"],
+        frames[2].data["content_block"]["tool_use_id"], frames[0].data["content_block"]["id"],
         "web_search_tool_result must carry the server_tool_use id"
     );
 
@@ -850,8 +851,7 @@ fn web_search_references_render_as_server_tool_blocks() {
     assert_eq!(blocks[0]["name"], "web_search");
     assert_eq!(blocks[1]["type"], "web_search_tool_result");
     assert_eq!(
-        blocks[1]["tool_use_id"],
-        blocks[0]["id"],
+        blocks[1]["tool_use_id"], blocks[0]["id"],
         "result must answer its call"
     );
 }

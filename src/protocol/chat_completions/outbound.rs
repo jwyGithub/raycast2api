@@ -129,6 +129,9 @@ impl ChatCompletionsOutbound {
                         yield sse_json(&chunk, include_usage);
                     }
                     CanonicalEvent::WebSearchReferences(references) => {
+                        if references.is_empty() {
+                            continue;
+                        }
                         // No wire-native citation shape on this protocol: render
                         // the source list as markdown so clients still show it.
                         let role = (!role_sent).then_some("assistant");

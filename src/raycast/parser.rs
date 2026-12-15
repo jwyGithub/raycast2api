@@ -80,7 +80,11 @@ fn events_from_data(data: RaycastSseData, notifications: &mut Vec<String>) -> Ve
                 call.id
             );
         }
-        return Vec::new();
+        return if data.tool_calls.iter().any(|call| call.name == "web_search") {
+            vec![CanonicalEvent::WebSearchReferences(Vec::new())]
+        } else {
+            Vec::new()
+        };
     }
 
     // Notifications and pings set `notification_type` and carry no content.
@@ -164,22 +168,21 @@ fn events_from_data(data: RaycastSseData, notifications: &mut Vec<String>) -> Ve
     // Web-search citations ride their own payload (`{references:[...], text:""}`)
     // after each server-side web_search call. Forward them as a first-class
     // event — dropping them loses the source list clients render inline.
-    let references: Vec<crate::core::event::WebReference> = data
-        .references
-        .into_iter()
-        .filter_map(|reference| {
-            let url = reference.url.filter(|url| !url.is_empty())?;
-            Some(crate::core::event::WebReference {
-                title: reference
-                    .title
-                    .filter(|title| !title.trim().is_empty())
-                    .unwrap_or_else(|| url.clone()),
-                url,
-                summary: reference.summary.filter(|summary| !summary.is_empty()),
+    if let Some(raw_references) = data.references {
+        let references: Vec<crate::core::event::WebReference> = raw_references
+            .into_iter()
+            .filter_map(|reference| {
+                let url = reference.url.filter(|url| !url.is_empty())?;
+                Some(crate::core::event::WebReference {
+                    title: reference
+                        .title
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or_else(|| url.clone()),
+                    url,
+                    summary: reference.summary.filter(|summary| !summary.is_empty()),
+                })
             })
-        })
-        .collect();
-    if !references.is_empty() {
+            .collect();
         events.push(CanonicalEvent::WebSearchReferences(references));
     }
 
