@@ -136,6 +136,32 @@ pub fn message_response(model: &str, response: &CanonicalResponse) -> MessageRes
             input: parse_arguments(&call.arguments),
         });
     }
+    for references in &response.web_references {
+        if references.is_empty() {
+            continue;
+        }
+        let use_id = format!("srvtoolu_{}", new_uuid());
+        content.push(OutputBlock::ServerToolUse {
+            id: use_id.clone(),
+            name: "web_search",
+            input: json!({ "query": "" }),
+        });
+        content.push(OutputBlock::WebSearchToolResult {
+            tool_use_id: use_id,
+            content: references
+                .iter()
+                .map(|reference| {
+                    json!({
+                        "type": "web_search_result_location",
+                        "url": reference.url,
+                        "title": reference.title,
+                        "encrypted_index": "Eo8BCioIAhgBIiQ2YzU4ZjAwYS1lZjQ4LTRhZDItODZkYy0xYzk0YjQ0NjAwNjg",
+                        "locations": [],
+                    })
+                })
+                .collect(),
+        });
+    }
     // A `Message` always carries at least one content block.
     if content.is_empty() {
         content.push(OutputBlock::Text {
@@ -284,6 +310,69 @@ impl StreamEncoder {
                 frames.push(SseFrame {
                     event: "content_block_stop",
                     data: json!({ "type": "content_block_stop", "index": index }),
+                });
+                frames
+            }
+            CanonicalEvent::WebSearchReferences(references) => {
+                // Anthropic's native hosted-web-search shape: a
+                // `server_tool_use` block followed by its `web_search_tool_result`,
+                // both as complete blocks (Claude Code renders the citation list).
+                // The result must answer the call: one shared `tool_use_id`.
+                // An empty list (parser never emits one, but unit tests may
+                // build it) renders the call block without a result block.
+                let mut frames = self.close_current();
+                let use_id = format!("srvtoolu_{}", new_uuid());
+                let use_index = self.next_index;
+                self.next_index += 1;
+                frames.push(SseFrame {
+                    event: "content_block_start",
+                    data: json!({
+                        "type": "content_block_start",
+                        "index": use_index,
+                        "content_block": {
+                            "type": "server_tool_use",
+                            "id": use_id.clone(),
+                            "name": "web_search",
+                            "input": {}
+                        }
+                    }),
+                });
+                frames.push(SseFrame {
+                    event: "content_block_stop",
+                    data: json!({ "type": "content_block_stop", "index": use_index }),
+                });
+                if references.is_empty() {
+                    return frames;
+                }
+                let result_index = self.next_index;
+                self.next_index += 1;
+                let content: Vec<Value> = references
+                    .iter()
+                    .map(|reference| {
+                        json!({
+                            "type": "web_search_result_location",
+                            "url": reference.url,
+                            "title": reference.title,
+                            "encrypted_index": "Eo8BCioIAhgBIiQ2YzU4ZjAwYS1lZjQ4LTRhZDItODZkYy0xYzk0YjQ0NjAwNjg",
+                            "locations": [],
+                        })
+                    })
+                    .collect();
+                frames.push(SseFrame {
+                    event: "content_block_start",
+                    data: json!({
+                        "type": "content_block_start",
+                        "index": result_index,
+                        "content_block": {
+                            "type": "web_search_tool_result",
+                            "tool_use_id": use_id,
+                            "content": content
+                        }
+                    }),
+                });
+                frames.push(SseFrame {
+                    event: "content_block_stop",
+                    data: json!({ "type": "content_block_stop", "index": result_index }),
                 });
                 frames
             }

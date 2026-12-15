@@ -13,7 +13,7 @@
 //! network and no HTTP plumbing. The error test only needs to read a rendered
 //! response body, so it uses a tokio runtime to drain it.
 
-use raycast2api::core::event::CanonicalEvent;
+use raycast2api::core::event::{CanonicalEvent, WebReference};
 use raycast2api::core::message::{Role, ToolCall};
 use raycast2api::core::request::{CanonicalRequest, ReasoningEffort};
 use raycast2api::core::response::{CanonicalResponse, FinishReason};
@@ -206,6 +206,7 @@ fn non_streaming_message_shape() {
             name: "get_weather".into(),
             arguments: r#"{"city":"NYC"}"#.into(),
         }],
+        web_references: Vec::new(),
         finish_reason: FinishReason::ToolCalls,
         usage: Usage {
             input_tokens: 12,
@@ -782,4 +783,75 @@ fn incomplete_finish_reasons_map_to_messages_stop_reasons() {
                 .any(|f| f.event == "message_delta" && f.data["delta"]["stop_reason"] == reason)
         );
     }
+}
+
+#[test]
+fn web_search_references_render_as_server_tool_blocks() {
+    // Anthropic's hosted-web-search shape: one `server_tool_use` block (the
+    // search) followed by its `web_search_tool_result` (the citations), both
+    // complete — Claude Code renders the citation list natively.
+    let references = vec![
+        WebReference {
+            title: "Langfuse".into(),
+            url: "https://langfuse.com/gateways".into(),
+            summary: None,
+        },
+        WebReference {
+            title: "Bifrost".into(),
+            url: "https://github.com/maximhq/bifrost".into(),
+            summary: None,
+        },
+    ];
+    let mut encoder = StreamEncoder::new();
+    let frames = encoder.push(CanonicalEvent::WebSearchReferences(references.clone()));
+    assert_eq!(
+        events(&frames),
+        [
+            "content_block_start", // server_tool_use
+            "content_block_stop",
+            "content_block_start", // web_search_tool_result
+            "content_block_stop",
+        ]
+    );
+    assert_eq!(frames[0].data["index"], 0);
+    assert_eq!(frames[0].data["content_block"]["type"], "server_tool_use");
+    assert_eq!(frames[0].data["content_block"]["name"], "web_search");
+    let use_id = frames[0].data["content_block"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(frames[2].data["index"], 1);
+    assert_eq!(
+        frames[2].data["content_block"]["type"],
+        "web_search_tool_result"
+    );
+    let content = frames[2].data["content_block"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0]["type"], "web_search_result_location");
+    assert_eq!(content[0]["url"], "https://langfuse.com/gateways");
+    assert_eq!(content[0]["title"], "Langfuse");
+    assert!(!use_id.is_empty());
+    // The result must answer its call: same id on both blocks.
+    assert_eq!(
+        frames[2].data["content_block"]["tool_use_id"],
+        frames[0].data["content_block"]["id"],
+        "web_search_tool_result must carry the server_tool_use id"
+    );
+
+    // Non-streaming: same block pair inside `content[]`.
+    let response = CanonicalResponse {
+        web_references: vec![references],
+        ..CanonicalResponse::default()
+    };
+    let message = serde_json::to_value(message_response("claude-x", &response)).unwrap();
+    let blocks = message["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0]["type"], "server_tool_use");
+    assert_eq!(blocks[0]["name"], "web_search");
+    assert_eq!(blocks[1]["type"], "web_search_tool_result");
+    assert_eq!(
+        blocks[1]["tool_use_id"],
+        blocks[0]["id"],
+        "result must answer its call"
+    );
 }

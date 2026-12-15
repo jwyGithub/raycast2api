@@ -240,6 +240,15 @@ pub enum OutputItem {
         input: String,
         status: &'static str,
     },
+    /// The upstream's server-side web search: one item per search, rendered
+    /// exactly like OpenAI's hosted `web_search_call` so harnesses (codex)
+    /// display "Searching the web" natively. `action.query` is None when the
+    /// gateway never saw the search terms (the upstream search is server-side).
+    WebSearchCall {
+        id: String,
+        status: &'static str,
+        action: serde_json::Value,
+    },
 }
 
 /// A reasoning item's `summary[]` part.

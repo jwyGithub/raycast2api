@@ -161,6 +161,28 @@ fn events_from_data(data: RaycastSseData, notifications: &mut Vec<String>) -> Ve
         events.push(CanonicalEvent::ReasoningDelta(reasoning.to_string()));
     }
 
+    // Web-search citations ride their own payload (`{references:[...], text:""}`)
+    // after each server-side web_search call. Forward them as a first-class
+    // event — dropping them loses the source list clients render inline.
+    let references: Vec<crate::core::event::WebReference> = data
+        .references
+        .into_iter()
+        .filter_map(|reference| {
+            let url = reference.url.filter(|url| !url.is_empty())?;
+            Some(crate::core::event::WebReference {
+                title: reference
+                    .title
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or_else(|| url.clone()),
+                url,
+                summary: reference.summary.filter(|summary| !summary.is_empty()),
+            })
+        })
+        .collect();
+    if !references.is_empty() {
+        events.push(CanonicalEvent::WebSearchReferences(references));
+    }
+
     if let Some(text) = data.text.as_deref()
         && !text.is_empty()
     {

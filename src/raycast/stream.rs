@@ -323,6 +323,14 @@ fn decode_events(
                             text_log.flush(&id);
                             crate::trace_info!("stream", "tool_call: {} (id: {})", call.name, call.id);
                         }
+                        CanonicalEvent::WebSearchReferences(references) => {
+                            text_log.flush(&id);
+                            crate::trace_info!(
+                                "stream",
+                                "web_search references: {} items",
+                                references.len()
+                            );
+                        }
                         CanonicalEvent::ImageGenerationStarted { size, count } => {
                             crate::trace_info!("stream", "image_generation started size={:?} count={:?}", size, count);
                         }

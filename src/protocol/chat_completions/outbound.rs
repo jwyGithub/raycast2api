@@ -17,7 +17,7 @@ use crate::core::request::CanonicalRequest;
 use crate::core::response::{CanonicalResponse, FinishReason};
 use crate::core::usage::Usage as CanonicalUsage;
 use crate::error::GatewayError;
-use crate::protocol::OutboundAdapter;
+use crate::protocol::{OutboundAdapter, render_references_markdown};
 use crate::util::{new_uuid, unix_secs};
 
 use super::wire::{
@@ -38,8 +38,17 @@ impl OutboundAdapter for ChatCompletionsOutbound {
             })
             .collect();
 
-        let content = if tool_calls.is_empty() || !response.text.is_empty() {
-            Some(response.text.clone())
+        // Web-search citations render as markdown, mirroring the streaming
+        // path (this protocol has no wire-native citation shape).
+        let mut text = response.text.clone();
+        for references in &response.web_references {
+            if !references.is_empty() {
+                text.push_str(&render_references_markdown(references));
+            }
+        }
+
+        let content = if tool_calls.is_empty() || !text.is_empty() {
+            Some(text)
         } else {
             None
         };
@@ -117,6 +126,16 @@ impl ChatCompletionsOutbound {
                             call.arguments,
                         );
                         tool_index += 1;
+                        yield sse_json(&chunk, include_usage);
+                    }
+                    CanonicalEvent::WebSearchReferences(references) => {
+                        // No wire-native citation shape on this protocol: render
+                        // the source list as markdown so clients still show it.
+                        let role = (!role_sent).then_some("assistant");
+                        role_sent = true;
+                        let text = render_references_markdown(&references);
+                        let chunk =
+                            ChatCompletionChunk::delta(&id, created, &model, role, Some(text));
                         yield sse_json(&chunk, include_usage);
                     }
                     CanonicalEvent::Finish { reason, usage } => {

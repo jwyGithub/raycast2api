@@ -198,6 +198,23 @@ pub struct RaycastSseData {
     pub image_size: Option<String>,
     #[serde(default)]
     pub image_count: Option<u32>,
+    /// Web-search citations delivered alongside (or right after) a server-side
+    /// `web_search` remote tool call: `{title, url, images, summary}[...]`.
+    /// The payload carries the full list per search; empty when absent.
+    #[serde(default)]
+    pub references: Vec<RaycastReference>,
+}
+
+/// One upstream web-search citation (`references[]` entry): the page the
+/// server-side search consulted, with an optional content excerpt.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RaycastReference {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
 }
 
 /// 一个完整 SSE `data:` payload 的顶层 JSON,供[流探测](super::peek)在换号

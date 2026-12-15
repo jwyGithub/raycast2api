@@ -7,9 +7,22 @@
 //!
 //! [`CanonicalResponse`]: crate::core::response::CanonicalResponse
 
+use serde::Serialize;
+
 use super::message::ToolCall;
 use super::response::FinishReason;
 use super::usage::Usage;
+
+/// One reference (web-search citation) surfaced by the upstream's server-side
+/// web search: a page the search consulted, with its title and URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebReference {
+    pub title: String,
+    pub url: String,
+    /// Short content excerpt, when the upstream provides one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
 
 /// One increment of a completion, normalized across providers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +35,10 @@ pub enum CanonicalEvent {
     TextDelta(String),
     /// A complete tool call (Raycast delivers these whole, not char-by-char).
     ToolCall(ToolCall),
+    /// References (web-search citations) from the upstream's server-side web
+    /// search. The upstream delivers one payload per search with the full
+    /// reference list; the parser passes each list through as one event.
+    WebSearchReferences(Vec<WebReference>),
     /// The upstream started generating an image (`generating_image`
     /// notification). Carries the requested size/count when present.
     ImageGenerationStarted {

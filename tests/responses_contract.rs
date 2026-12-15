@@ -10,7 +10,7 @@
 //! * **streaming** — the typed SSE event sequence produced by [`StreamEncoder`],
 //! * **errors** — the OpenAI-shaped error envelope.
 
-use raycast2api::core::event::CanonicalEvent;
+use raycast2api::core::event::{CanonicalEvent, WebReference};
 use raycast2api::core::message::{Role, ToolCall};
 use raycast2api::core::request::{CanonicalRequest, ReasoningEffort};
 use raycast2api::core::response::{CanonicalResponse, FinishReason};
@@ -347,6 +347,7 @@ fn non_streaming_response_shape() {
             name: "get_weather".into(),
             arguments: r#"{"city":"NYC"}"#.into(),
         }],
+        web_references: Vec::new(),
         finish_reason: FinishReason::ToolCalls,
         usage: Usage {
             input_tokens: 12,
@@ -396,6 +397,7 @@ fn non_streaming_usage_reports_cached_tokens_in_input_tokens_details() {
         reasoning: String::new(),
         thought_signature: None,
         tool_calls: Vec::new(),
+        web_references: Vec::new(),
         finish_reason: FinishReason::Stop,
         usage: Usage {
             input_tokens: 100,
@@ -677,4 +679,60 @@ fn incomplete_finish_reasons_match_streaming_and_non_streaming_responses() {
         );
         assert!(encoder.finalize().is_empty());
     }
+}
+
+#[test]
+fn web_search_references_emit_search_item_and_markdown_sources() {
+    // Server-side web-search citations stream as a wire-native
+    // `web_search_call` item (codex shows the hosted-search UI) followed by a
+    // markdown source list — and the non-streaming `response.output[]` gains
+    // the same `web_search_call` item.
+    let references = vec![WebReference {
+        title: "Langfuse".into(),
+        url: "https://langfuse.com/gateways".into(),
+        summary: None,
+    }];
+    let mut encoder = StreamEncoder::new("resp_x".into(), "gpt-x".into(), 0);
+    let mut frames = vec![encoder.created()];
+    frames.extend(encoder.push(CanonicalEvent::WebSearchReferences(references.clone())));
+    frames.extend(encoder.finalize());
+
+    assert_eq!(
+        events(&frames),
+        vec![
+            "response.created",
+            "response.output_item.added",
+            "response.output_item.done",
+            "response.output_item.added", // the markdown message item
+            "response.content_part.added",
+            "response.output_text.delta",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
+            "response.completed",
+        ]
+    );
+    let item = &frames[1].data["item"];
+    assert_eq!(item["type"], "web_search_call");
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["action"]["type"], "search");
+    // The sources ride as visible markdown text.
+    let text = frames[5].data["delta"].as_str().unwrap();
+    assert!(text.contains("**Sources:**"));
+    assert!(text.contains("[Langfuse](https://langfuse.com/gateways)"));
+
+    // Non-streaming: the `web_search_call` item lands in `output[]`.
+    let response = CanonicalResponse {
+        web_references: vec![references],
+        ..CanonicalResponse::default()
+    };
+    let value = serde_json::to_value(response_object("gpt-x", &response)).unwrap();
+    let output = value["output"].as_array().unwrap();
+    assert_eq!(output.len(), 2);
+    assert_eq!(output[0]["type"], "web_search_call");
+    assert_eq!(output[0]["status"], "completed");
+    assert_eq!(output[0]["action"]["type"], "search");
+    assert_eq!(output[1]["type"], "message");
+    let sources = output[1]["content"][0]["text"].as_str().unwrap();
+    assert!(sources.contains("[Langfuse](https://langfuse.com/gateways)"));
 }

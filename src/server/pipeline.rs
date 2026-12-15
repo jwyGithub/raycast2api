@@ -16,7 +16,7 @@ use crate::raycast::capabilities::{model_supports_image_generation, model_vision
 use crate::raycast::wire::RaycastRawModel;
 use crate::statistics::{Attempt, CallContext, CallType, REQUEST_CONTEXT};
 
-use super::compact::UsageKey;
+use super::compact::{self, UsageKey};
 use super::state::SharedState;
 
 /// Drive one canonical request all the way to a response rendered in the
@@ -186,6 +186,11 @@ pub(crate) async fn events(
     let mut call = CallContext::new(request, provider, model, call_type);
     call.accounting = accounting;
     let usage_key = UsageKey::new(request);
+    // Upper bound on the plausible real token count of this request (bytes/2
+    // ≈ densest real tokenization). Used to clamp the upstream usage at
+    // Finish (see track_usage): readings far above the ceiling are polluted
+    // by the upstream's server-side web_search turns.
+    let wire_ceiling = compact::wire_token_ceiling(request);
 
     let response = match state
         .dispatcher
@@ -229,7 +234,7 @@ pub(crate) async fn events(
                 received = None;
             }
         });
-    Ok(track_usage(state.clone(), usage_key, events))
+    Ok(track_usage(state.clone(), usage_key, wire_ceiling, events))
 }
 
 // Compatibility with the previously exported dashboard helper.
@@ -238,24 +243,47 @@ pub use crate::raycast::capabilities::model_supports_image_generation as model_s
 fn track_usage(
     state: SharedState,
     key: UsageKey,
+    wire_ceiling: u64,
     events: impl Stream<Item = CanonicalEvent> + Send + 'static,
 ) -> impl Stream<Item = CanonicalEvent> + Send + 'static {
-    events.then(move |event| {
-        let state = state.clone();
-        async move {
-            match &event {
-                CanonicalEvent::Finish { usage, .. } => {
-                    state.health.mark_working();
-                    state.compact.record_usage(key, usage.input_tokens).await;
-                }
-                CanonicalEvent::Error { status, .. } => {
-                    state.health.observe_upstream_status(*status)
-                }
-                _ => {}
+    // Stateful wrapper: `web_search_seen` must persist ACROSS events, so the
+    // loop lives in one stream! block (a `.then` closure would reset it on
+    // every event and the clamp would never fire).
+    async_stream::stream! {
+        let mut events = std::pin::pin!(events);
+        // Set when this stream delivered a server-side web_search payload.
+        let mut web_search_seen = false;
+        while let Some(mut event) = events.next().await {
+            // Only streams that actually ran a server-side web_search can
+            // carry polluted usage (the search's internal turns ride the
+            // final accounting); clean streams pass usage through untouched.
+            if let CanonicalEvent::WebSearchReferences(_) = &event {
+                web_search_seen = true;
             }
-            event
+            if let CanonicalEvent::Finish { usage, .. } = &mut event {
+                state.health.mark_working();
+                if web_search_seen {
+                    // Observed: a ~20K-token request reporting 500K+ input
+                    // tokens. Clamp so every consumer — the compaction cache
+                    // AND the client's own auto-compact, which would otherwise
+                    // re-trigger compaction forever — sees a sane count.
+                    let clamped = compact::clamp_input_usage(usage.input_tokens, wire_ceiling);
+                    if clamped != usage.input_tokens {
+                        usage.input_tokens = clamped;
+                        // Cached tokens ride the same pollution; clamp below
+                        // the corrected input count to keep accounting sane.
+                        if usage.cached_tokens > clamped {
+                            usage.cached_tokens = clamped;
+                        }
+                    }
+                }
+                state.compact.record_usage(key, usage.input_tokens).await;
+            } else if let CanonicalEvent::Error { status, .. } = &event {
+                state.health.observe_upstream_status(*status);
+            }
+            yield event;
         }
-    })
+    }
 }
 
 /// Consume the whole canonical event stream, folding it into a single
@@ -275,6 +303,9 @@ async fn aggregate(
                 response.thought_signature = Some(signature)
             }
             CanonicalEvent::ToolCall(call) => response.tool_calls.push(call),
+            CanonicalEvent::WebSearchReferences(references) => {
+                response.web_references.push(references)
+            }
             // chat_content renders image results as text. The start marker carries no content.
             CanonicalEvent::ImageGenerationStarted { .. } => {}
             CanonicalEvent::ImageGenerated { .. } | CanonicalEvent::ImageFetched { .. } => {}

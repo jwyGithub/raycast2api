@@ -222,3 +222,32 @@ fn tool_calls_then_finish() {
         }
     ));
 }
+
+/// Server-side web_search citations ride their own `{references:[...],
+/// text:""}` payload (real capture 2026-12-15: 15 entries with
+/// title/url/images/summary). They must surface as a first-class event.
+#[test]
+fn references_payload_becomes_web_search_references_event() {
+    let payload = r#"{"references":[
+        {"title":"Langfuse gateways","url":"https://langfuse.com/gateways","images":[],"summary":"Comparison table"},
+        {"title":"https://flockllm.com/","url":"https://flockllm.com/","images":[],"summary":""},
+        {"url":"https://example.org/no-title"},
+        {"title":"","url":""}
+    ],"text":""}"#;
+    let events = parse_events(payload, &mut Vec::new());
+    assert_eq!(events.len(), 1);
+    match &events[0] {
+        CanonicalEvent::WebSearchReferences(references) => {
+            // The empty-url entry is dropped; the title-less one falls back to
+            // the URL; the empty-summary one carries no summary.
+            assert_eq!(references.len(), 3);
+            assert_eq!(references[0].title, "Langfuse gateways");
+            assert_eq!(references[0].url, "https://langfuse.com/gateways");
+            assert_eq!(references[0].summary.as_deref(), Some("Comparison table"));
+            assert_eq!(references[1].title, "https://flockllm.com/");
+            assert!(references[1].summary.is_none());
+            assert_eq!(references[2].title, "https://example.org/no-title");
+        }
+        other => panic!("expected WebSearchReferences, got {other:?}"),
+    }
+}

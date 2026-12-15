@@ -34,7 +34,7 @@ use crate::core::message::ToolCall;
 use crate::core::response::{CanonicalResponse, FinishReason};
 use crate::core::tools::ToolDef;
 use crate::error::GatewayError;
-use crate::protocol::OutboundAdapter;
+use crate::protocol::{OutboundAdapter, render_references_markdown};
 use crate::util::{new_uuid, unix_secs};
 
 use super::wire::{
@@ -142,6 +142,19 @@ pub fn response_object_with_tools(
     }
     if !response.text.is_empty() {
         output.push(message_item(response.text.clone()));
+    }
+    for references in &response.web_references {
+        if references.is_empty() {
+            continue;
+        }
+        output.push(OutputItem::WebSearchCall {
+            id: format!("ws_{}", new_uuid()),
+            status: "completed",
+            action: json!({ "type": "search", "query": "" }),
+        });
+        // The citation list itself renders as markdown, mirroring the
+        // streaming path, so the sources stay visible in any client.
+        output.push(message_item(render_references_markdown(references)));
     }
     for call in &response.tool_calls {
         if custom.contains(&call.name) {
@@ -363,6 +376,37 @@ impl StreamEncoder {
                     frames.extend(self.emit_custom_call(call));
                 } else {
                     frames.extend(self.emit_function_call(call));
+                }
+                frames
+            }
+            CanonicalEvent::WebSearchReferences(references) => {
+                // Responses has a wire-native `web_search_call` item; emit it
+                // (added → done) so codex shows the hosted-search UI. An
+                // empty list (parser never emits one, but unit tests may
+                // build it) renders the item without the markdown tail.
+                let mut frames = self.close_current();
+                let index = self.next_index;
+                self.next_index += 1;
+                let item = json!({
+                    "id": format!("ws_{}", new_uuid()),
+                    "type": "web_search_call",
+                    "status": "completed",
+                    "action": { "type": "search", "query": "" },
+                });
+                frames.push(self.frame(
+                    "response.output_item.added",
+                    json!({ "type": "response.output_item.added", "output_index": index, "item": item }),
+                ));
+                self.items.push(item.clone());
+                frames.push(self.frame(
+                    "response.output_item.done",
+                    json!({ "type": "response.output_item.done", "output_index": index, "item": item }),
+                ));
+                // The citation list itself renders as markdown after the item,
+                // so the sources stay visible in any client.
+                if !references.is_empty() {
+                    let text = render_references_markdown(&references);
+                    frames.extend(self.push(CanonicalEvent::TextDelta(text)));
                 }
                 frames
             }

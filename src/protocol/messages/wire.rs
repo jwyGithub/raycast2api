@@ -275,6 +275,18 @@ pub enum OutputBlock {
         name: String,
         input: Value,
     },
+    /// The upstream's server-side web search: the Anthropic hosted-web-search
+    /// block pair (`server_tool_use` + `web_search_tool_result`) so clients
+    /// render the citation list natively.
+    ServerToolUse {
+        id: String,
+        name: &'static str,
+        input: Value,
+    },
+    WebSearchToolResult {
+        tool_use_id: String,
+        content: Vec<Value>,
+    },
 }
 
 /// Anthropic keeps the canonical `input_tokens` / `output_tokens` names and
