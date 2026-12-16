@@ -26,7 +26,8 @@
           "content_type":"image/png","checksum":"<md5-base64>"}}
    headers: 与 chat 相同的签名四件套(Content-Type: application/json,
             X-Raycast-Timestamp / X-Raycast-DeviceId / X-Raycast-Signature-v2,
-            Authorization: Bearer),UA 用 USER_AGENT_POST
+            Authorization: Bearer),UA 用 USER_AGENT(got 传输,非 POST 变体——
+            真实客户端的 files POST 走 got 栈,bundle 已确认)
    签名:  calculate_signature_v2(ts, device_id, body_json_string, secret)
    响应:  {"id":"<fileId>","direct_upload":{"url":"<presigned PUT>","headers":{...}}}
 
@@ -146,7 +147,8 @@ impl RaycastClient {
 流程:
 1. body = `{"chat_id":..., "blob":{"filename":..., "byte_size":..., "content_type":..., "checksum": md5-base64}}`;
 2. 签名同 chat(`calculate_signature_v2(ts, device_id, body, secret)`),头同
-   `chat()`(含 `X-Raycast-Experimental: autoModels`,UA = USER_AGENT_POST);
+   `chat()`(含 `X-Raycast-Experimental: autoModels`,UA = USER_AGENT——files
+   POST 走 got 传输,与 chat 的 fetch 传输不同);
 3. 响应解析 `{id, direct_upload:{url, headers}}`;
 4. `PUT bytes → direct_upload.url`,头 = direct_upload.headers 原样
    (预签名 URL,不叠加后端签名头,与客户端一致);

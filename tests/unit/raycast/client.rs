@@ -104,3 +104,35 @@ async fn both_transports_use_account_proxy_and_failure_never_reaches_direct() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     direct_server.abort();
 }
+
+/// Drift guard: the two UA constants must claim the same client version and
+/// the same OS build. The real client cannot desync (both UA variants derive
+/// from the same `appVersion`/`platformVersion` at runtime); the gateway can,
+/// if only one constant is bumped — and per doc/model-degradation.md the
+/// failure is silent (HTTP 200, models quietly degraded). See
+/// `USER_AGENT` / `USER_AGENT_POST` in src/raycast/endpoints.rs.
+#[test]
+fn user_agent_constants_share_version_and_build() {
+    let version = |ua: &str| -> String {
+        ua.strip_prefix("Raycast/")
+            .and_then(|rest| rest.split(' ').next())
+            .unwrap_or_else(|| panic!("no version in UA: {ua}"))
+            .to_owned()
+    };
+    let build = |ua: &str| -> String {
+        ua.rsplit(' ')
+            .next()
+            .unwrap_or_else(|| panic!("no build tail in UA: {ua}"))
+            .to_owned()
+    };
+    assert_eq!(
+        version(super::super::endpoints::USER_AGENT),
+        version(super::super::endpoints::USER_AGENT_POST),
+        "UA constants claim different client versions — bump both"
+    );
+    assert_eq!(
+        build(super::super::endpoints::USER_AGENT),
+        build(super::super::endpoints::USER_AGENT_POST),
+        "UA constants claim different OS builds — bump both"
+    );
+}

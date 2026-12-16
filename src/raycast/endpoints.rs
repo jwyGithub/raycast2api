@@ -31,13 +31,25 @@ pub const OAUTH_TOKEN_URL: &str = "https://backend.raycast.com/oauth/token";
 /// 与 scripts/ 下的注册/刷新脚本硬编码值一致 —— 上游变更时同改)。
 pub const OAUTH_CLIENT_ID: &str = "FRsHICIAlyPB_v2m4tfVqHtVUS40Ieco_da0Y6zBwgA";
 
-/// User-Agent sent with GET requests — the `x-Windows-amd64` variant the real
-/// client uses for them (captures 2026-11-13/20). 必须是近期真实客户端版本:
-/// 上游按客户端版本判定 Better AI 资格,过老的 UA(如 1.94.2)会让所有
-/// Advanced AI 档模型被降级(见 doc/model-degradation.md 的隔离测试)。
-pub const USER_AGENT: &str = "Raycast/2.15.1.0 (x-Windows-amd64 10.0.26100.9974)";
+/// User-Agent sent on the `got` transport ([`Transport::Got`]): all GETs plus
+/// the signed `ai/files` POST — the `x-Windows-amd64` variant the real
+/// client's got stack uses for them (captures 2026-11-13/20; re-derived
+/// 2026-12-16 from backend/index.mjs of Raycast 2.17.1.0, where the real
+/// client derives the OS build tail from its own runtime env
+/// `RAYCAST_OS_VERSION` — the gateway hardcodes it, it reads no env).
+/// 必须是近期真实客户端版本: 上游按客户端版本判定 Better AI 资格,过老的 UA
+/// (如 1.94.2) 会让所有 Advanced AI 档模型被降级(见 doc/model-degradation.md
+/// 的隔离测试)。OS build 尾号随本机 Windows 补丁更新(26100.10251),跟网关
+/// 作者本机真实客户端保持同一 build,避免同账号两侧版本不一致。
+/// 与 [`USER_AGENT_POST`] 必须同版本同 build(见 tests/unit/raycast/client.rs
+/// 的 user_agent_constants_share_version_and_build drift guard)。
+pub const USER_AGENT: &str = "Raycast/2.17.1.0 (x-Windows-amd64 10.0.26100.10251)";
 
-/// User-Agent sent with signed POSTs (chat_completions) — the real client
+/// User-Agent sent on the `fetch` chat transport ([`Transport::ChatFetch`]):
+/// the signed chat_completions and ai_chat_title POSTs — the real client
 /// swaps in the `x-Windows Version` variant there (captures 2026-11-13/20,
-/// re-confirmed 2026-12-07: both the main chat and the title POST carry it).
-pub const USER_AGENT_POST: &str = "Raycast/2.15.1.0 (x-Windows Version 10.0.26100.9974)";
+/// re-confirmed 2026-12-07; 2026-12-16 from 2.17.1.0 bundle: template
+/// `Raycast/${appVersion} (x-${platform} Version ${platformVersion})` with
+/// hardcoded `platform: "Windows"`). Both the main chat and the title POST
+/// carry it. 与 [`USER_AGENT`] 必须同版本同 build(见 drift guard 测试)。
+pub const USER_AGENT_POST: &str = "Raycast/2.17.1.0 (x-Windows Version 10.0.26100.10251)";
