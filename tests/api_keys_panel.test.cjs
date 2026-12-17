@@ -18,6 +18,7 @@ function mount(file, globals = {}) {
         },
         html: (parts, ...values) => ({ parts, values }),
         nothing: null,
+        closeImagePreview() {},
         customElements: { define: (_, element) => { Element = element; } },
         ...globals
     }, { filename: file });
