@@ -57,8 +57,8 @@ pub(crate) fn routes() -> Router<SharedState> {
         .route("/images/endpoints", post(imagegen::endpoints))
         .route(
             "/images/workbench/generations",
-            post(imagegen::run).layer(axum::extract::DefaultBodyLimit::max(
-                imagegen::MAX_BODY_BYTES,
-            )),
+            // 与推理路由对齐:不设请求体大小上限(最多 10 张 × 5MB base64 ≈ 67MB),
+            // 由前端和 handler 的张数/格式校验约束。
+            post(imagegen::run).layer(axum::extract::DefaultBodyLimit::disable()),
         )
 }

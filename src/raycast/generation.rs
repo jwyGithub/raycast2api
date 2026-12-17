@@ -1,9 +1,8 @@
 //! Consume a single image-tool invocation, retaining image references and the original usage.
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
-use tokio::time::{Instant, timeout_at};
 
 use super::client::{RaycastClient, Transport};
 use super::image::{ImageConsumer, fetch_upstream_image};
@@ -110,13 +109,11 @@ impl RaycastClient {
                 error => error,
             })?;
         let attempt = response.extensions_mut().remove::<Arc<Attempt>>();
-        let budget = Duration::from_secs(150).max(self.settings.upstream_timeout());
         Ok(read_generation(
             response,
             log,
             request_id,
             attempt,
-            budget,
             inference.is_none(),
         ))
     }
@@ -127,7 +124,6 @@ fn read_generation<'a>(
     log: &'a RequestLogStore,
     request_id: &'a str,
     attempt: Option<Arc<Attempt>>,
-    budget: Duration,
     workbench: bool,
 ) -> impl Stream<Item = Result<ImageUpdate, GatewayError>> + Send + 'a {
     async_stream::stream! {
@@ -138,17 +134,13 @@ fn read_generation<'a>(
         let mut raw = Vec::new();
         let mut result = Generation::default();
         let mut failure = None;
-        let deadline = Instant::now() + budget;
+        // 不设生图总时长上限:前端通过中止请求停止生图,单帧静默仍由 reqwest read_timeout 兜底。
         loop {
-            let chunk = match timeout_at(deadline, chunks.next()).await {
-                Ok(Some(Ok(bytes))) => Some(bytes),
-                Ok(None) => None,
-                Ok(Some(Err(error))) => {
+            let chunk = match chunks.next().await {
+                Some(Ok(bytes)) => Some(bytes),
+                None => None,
+                Some(Err(error)) => {
                     failure = Some(GatewayError::Upstream { status: 502, message: format!("读取上游响应失败: {error}") });
-                    break;
-                }
-                Err(_) => {
-                    failure = Some(GatewayError::Upstream { status: 504, message: format!("读取上游响应超时(生图超过 {}s)", budget.as_secs()) });
                     break;
                 }
             };
@@ -190,7 +182,12 @@ fn read_generation<'a>(
         let raw = String::from_utf8_lossy(&raw);
         log.update_response(request_id, &raw);
         if !status.is_success() {
-            failure = Some(GatewayError::Upstream { status: status.as_u16(), message: raw.chars().take(300).collect() });
+            let message: String = raw.chars().take(300).collect();
+            failure = Some(if status == reqwest::StatusCode::UNAUTHORIZED {
+                GatewayError::TokenInvalid { message }
+            } else {
+                GatewayError::Upstream { status: status.as_u16(), message }
+            });
         } else if failure.is_none() && result.urls.is_empty() && !(workbench && result.finished) {
             failure = Some(GatewayError::Upstream { status: 502, message: "上游未返回图片(工具未执行或被拒)".into() });
         }

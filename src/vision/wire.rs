@@ -31,10 +31,24 @@ pub struct VisionEntry {
     pub upstream_url: Option<String>,
 }
 
-/// 详情:列表行 + 图片 data URL(直接可放进 `<img src>`)。
+/// 生图详情里附带的参考图元数据(来自同一 `request_id` 的 `kind = "vision"` 行);
+/// 图片字节不内联 JSON,前端通过 `/v1/vision/images/{content_hash}` 按需拉取。
+#[derive(Debug, Clone, PartialEq, Eq, Queryable, Selectable, Serialize)]
+#[diesel(table_name = vision_logs)]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+pub struct VisionReference {
+    pub content_hash: String,
+    pub media_type: String,
+    pub image_size: i64,
+}
+
+/// 详情:列表行 + 图片 data URL(直接可放进 `<img src>`),生图记录额外附带
+/// 同一请求使用的参考图列表(纯文生图为空表)。
 #[derive(Debug, Serialize)]
 pub struct VisionDetail {
     #[serde(flatten)]
     pub entry: VisionEntry,
     pub image_data_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_images: Vec<VisionReference>,
 }

@@ -9,7 +9,7 @@ use crate::{
     core::page::Page,
     storage::{db::Db, schema::vision_logs},
     util::unix_secs,
-    vision::wire::VisionEntry,
+    vision::wire::{VisionEntry, VisionReference},
 };
 use diesel::prelude::*;
 use sha2::{Digest, Sha256};
@@ -294,6 +294,23 @@ impl VisionStore {
                     Ok(Page::new(items, total, page, page_size))
                 })
                 .map_err(|e| e.to_string())
+        })
+    }
+
+    /// 查询某次生图请求(`request_id`)关联的参考图记录(`kind = "vision"`),
+    /// 按写入顺序(id ASC)返回,与上传顺序一致。
+    pub fn references_for_request(&self, request_id: &str) -> Result<Vec<VisionReference>, String> {
+        if request_id.trim().is_empty() || request_id == "-" {
+            return Ok(Vec::new());
+        }
+        crate::storage::db::blocking(|| {
+            vision_logs::table
+                .filter(vision_logs::request_id.eq(request_id))
+                .filter(vision_logs::kind.eq("vision"))
+                .order(vision_logs::id.asc())
+                .select(VisionReference::as_select())
+                .load::<VisionReference>(&mut *self.db.read())
+                .map_err(|error| error.to_string())
         })
     }
 

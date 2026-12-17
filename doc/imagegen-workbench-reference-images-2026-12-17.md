@@ -127,7 +127,7 @@ fail-open)、工作台下拉选不了。
 | `src/account/dispatcher.rs` | 新 `upload_image(client, account, device_id, thread_id, image_formats, attachment, vision)`:远程 URL 按账号出口下载 → 格式校验 → fileId 缓存(命中零上传)→ `upload_file`;`vision` 为 `Some` 时按识图落盘 |
 | `src/server/image_generation.rs` | `generate()`:参考图挂 canonical 消息;流内选号后逐张 `upload_image`,fileId 按 `message_index` 回填 `RaycastAttachment`;上传失败 `continue 'accounts'` |
 | `src/server/handlers/management/imagegen.rs` | `RunParams.images: Vec<String>`(data URL 数组,`deny_unknown_fields` 不破坏旧客户端);解码失败 400 |
-| `src/page/views/imagegen.js` | 参考图选择行:`multiple` 多选 + 逐张缩略预览 + 独立 × 移除;上限 4 张(`MAX_REFERENCE_COUNT`)、单张 1.4MB(`MAX_REFERENCE_BYTES`,2MiB 请求上限减提示词余量);超限拒绝已选项不动;请求体 `images: [...]`,无图时不带字段 |
+| `src/page/views/imagegen.js` | 参考图选择行:`multiple` 多选 + 逐张缩略预览 + 独立 × 移除;上限 10 张(`MAX_REFERENCE_COUNT`)、单张 5MB(`MAX_REFERENCE_BYTES`)、按上游白名单限制 PNG/JPEG/WebP/GIF;超限拒绝已选项不动;请求体 `images: [...]`,无图时不带字段 |
 | 测试 | Rust:`workbench_uploads_reference_images_and_references_them_on_the_wire`(两张图端到端:注册 1 次含缓存命中、wire 2 引用、vision 2 行)+ 坏 URL 前置 400;fixture 加 `/register`/`/put` mock 与 `files_url` 覆盖。前端:多图进请求体、删单张保序、超大/非图片/超张数拒绝、无图不带字段 |
 
 ### 4.4 关键取舍
@@ -135,7 +135,7 @@ fail-open)、工作台下拉选不了。
 | 决策 | 理由 |
 | --- | --- |
 | `images` 复数数组而非单 `image` | 底层管道本来就是 `Vec`,多张零边际成本;用户需求明确含"多图融合"场景 |
-| 前端 4 张上限、单张 1.4MB;路由上限 10MiB | 4×1.4MB base64 ≈ 7.5MB,路由级 `MAX_BODY_BYTES`(限流与日志捕获单一来源)取 10MiB 余量;管理端点低并发,放大安全 |
+| 前端 10 张上限、单张 5MB;路由不设请求体上限 | 与推理路由(`1aa93cd`)对齐,工作台路由同样 `DefaultBodyLimit::disable()` 且日志捕获用 `usize::MAX`,由前端与 handler 的张数(`MAX_REFERENCE_IMAGES = 10`)/格式校验约束 |
 | 参考图按识图记 Vision 日志 | 与 chat 附件语义一致(每轮记录都能看到图);用户可在控制台回看每次生图用了什么参考图 |
 | fileId 缓存键沿用 (email, thread_id, content_hash) | thread_id 由首条 user 消息派生,生图请求同 prompt 稳定;同图重绘零重传 |
 | `flux-kontext` 的 label 标"图像编辑" | 提示用户该端点的适用场景;实际能力未抓包验证(§7) |
@@ -203,9 +203,7 @@ fail-open)、工作台下拉选不了。
   每次尝试整体重赋 `attachments = Some(ids)`;回归测试
   `workbench_retry_after_rotation_replaces_attachments_instead_of_stacking`
   在旧代码上必然失败(429 → 轮换场景,断言每次尝试恰 1 个引用)。
-- **预算矛盾(原 H2)**:前端单张 1.4MB × 4 张的组合 base64 后 ≈7.5MB,而
-  路由上限 2MiB —— UI 允许的选图组合服务端必然 413 且错误无指导。修复 =
-  路由上限提至 10MiB(`MAX_BODY_BYTES` 单一来源同时管限流和日志捕获)。
+- **预算矛盾(原 H2)**:前端与路由上限不匹配会导致大参考图直接 413。最终与推理路由对齐:移除 `MAX_BODY_BYTES`,工作台路由改为 `DefaultBodyLimit::disable()`、日志捕获用 `usize::MAX`,前端放宽为单张 5MB、最多 10 张(后端 `MAX_REFERENCE_IMAGES = 10` 同步校验)。
 - **注册计数断言(原 M1b)**:`/register` mock 原本无计数器,"缓存命中只上传
   一次"的注释形同虚设(注册跑两次断言照样全过)。修复 = fixture 暴露
   `registers: Arc<AtomicUsize>`,测试断言 `== 1`。

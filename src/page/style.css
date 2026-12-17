@@ -15,6 +15,12 @@
     --log-region-badge: #d5efe9;
 }
 
+.log-region[data-kind='references'] {
+    --log-region-ink: #8a4b08;
+    --log-region-line: #ecc896;
+    --log-region-badge: #fbe9cf;
+}
+
 .log-region {
     border-color: var(--log-region-line);
 }

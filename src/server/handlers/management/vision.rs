@@ -79,9 +79,18 @@ pub async fn detail(
             params.content_hash
         )));
     };
+    let reference_images = if entry.kind == "generation" {
+        state
+            .vision
+            .references_for_request(&entry.request_id)
+            .map_err(GatewayError::Internal)?
+    } else {
+        Vec::new()
+    };
     Ok(Json(VisionDetail {
         entry,
         image_data_url: data_url,
+        reference_images,
     }))
 }
 

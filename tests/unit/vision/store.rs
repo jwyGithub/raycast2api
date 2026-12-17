@@ -162,3 +162,69 @@ fn concurrent_last_delete_and_same_image_insert_preserve_the_live_file() {
     assert!(!s.dir.join(format!("{hash}.png")).exists());
     std::fs::remove_dir(s.dir).unwrap();
 }
+
+#[test]
+fn references_for_request_returns_vision_rows_in_insertion_order() {
+    let s = store();
+    let h1 = s
+        .record(NewVisionLog {
+            request_id: "req-img2img",
+            account_email: "a@x.com",
+            requested_model: Some("draw"),
+            upstream_model: Some("draw"),
+            kind: "vision",
+            arguments: None,
+            media_type: "image/png",
+            data: b"ref-1",
+            cache_hit: false,
+            upstream_url: None,
+        })
+        .unwrap();
+    let h2 = s
+        .record(NewVisionLog {
+            request_id: "req-img2img",
+            account_email: "a@x.com",
+            requested_model: Some("draw"),
+            upstream_model: Some("draw"),
+            kind: "vision",
+            arguments: None,
+            media_type: "image/jpeg",
+            data: b"ref-2",
+            cache_hit: false,
+            upstream_url: None,
+        })
+        .unwrap();
+    s.record(NewVisionLog {
+        request_id: "req-img2img",
+        account_email: "a@x.com",
+        requested_model: Some("draw"),
+        upstream_model: Some("draw"),
+        kind: "generation",
+        arguments: Some("{}"),
+        media_type: "image/png",
+        data: b"generated",
+        cache_hit: false,
+        upstream_url: None,
+    });
+    s.record(NewVisionLog {
+        request_id: "req-other",
+        account_email: "a@x.com",
+        requested_model: Some("draw"),
+        upstream_model: Some("draw"),
+        kind: "vision",
+        arguments: None,
+        media_type: "image/png",
+        data: b"other",
+        cache_hit: false,
+        upstream_url: None,
+    });
+
+    let refs = s.references_for_request("req-img2img").unwrap();
+    assert_eq!(refs.len(), 2);
+    assert_eq!(refs[0].content_hash, h1);
+    assert_eq!(refs[0].media_type, "image/png");
+    assert_eq!(refs[1].content_hash, h2);
+    assert_eq!(refs[1].media_type, "image/jpeg");
+    assert!(s.references_for_request("-").unwrap().is_empty());
+    assert!(s.references_for_request("").unwrap().is_empty());
+}

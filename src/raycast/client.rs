@@ -63,6 +63,8 @@ pub struct RaycastClient {
     pub(crate) models_url: Option<String>,
     #[cfg(test)]
     pub(crate) files_url: Option<String>,
+    #[cfg(test)]
+    pub(crate) oauth_url: Option<String>,
 }
 
 impl RaycastClient {
@@ -83,6 +85,8 @@ impl RaycastClient {
             models_url: None,
             #[cfg(test)]
             files_url: None,
+            #[cfg(test)]
+            oauth_url: None,
         }
     }
 
@@ -423,7 +427,7 @@ impl RaycastClient {
 
     /// Register an attachment upload and push the bytes to the presigned
     /// target, returning the upstream file id the chat request then references
-    /// (`content.attachments:[{id, type:"image"}]`).
+    /// (`content.attachments:[{id, type:"file"}]`).
     ///
     /// Mirrors the real client's `ai/files` flow: a signed POST registers the
     /// blob (md5-base64 checksum), the response carries a presigned `direct_upload`

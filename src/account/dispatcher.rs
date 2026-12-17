@@ -126,13 +126,24 @@ pub(crate) struct ReferenceVisionLog<'a> {
 }
 
 /// 生图参考图上传的调用上下文:绑定传输客户端、目标账号/会话与格式白名单。
+/// `account` 传可变借用:若上传触发 401 续期,新 `access_token` 原地写回,
+/// 供同一轮后续图片上传与 `generate_image` 复用。
 pub(crate) struct ReferenceUpload<'a> {
     pub client: &'a RaycastClient,
-    pub account: &'a AccountRow,
+    pub account: &'a mut AccountRow,
     pub device_id: &'a str,
     pub thread_id: &'a str,
     /// 目标模型接受的媒体类型(abilities.vision.formats)。
     pub image_formats: &'a [String],
+}
+
+/// 单张参考图上传结果:带回上游 fileId 与内联字节/格式,供调用方在账号
+/// 真正发出请求后再记 Vision 日志(避免换号重试残留失败账号的日志行)。
+pub(crate) struct UploadedReference {
+    pub id: String,
+    pub media_type: String,
+    pub data: Vec<u8>,
+    pub cache_hit: bool,
 }
 
 /// 账号池 + 上游传输。克隆代价低(内部均为 `Arc`/句柄)。
@@ -521,14 +532,14 @@ impl AccountDispatcher {
 
     /// 生图参考图上传(图生图工作台):按账号出口解析远程图片,走与 chat
     /// 附件完全相同的 `ai/files` 注册 + 预签名 PUT 流程和 fileId 缓存。
-    /// 返回上游文件 id。上传失败返回 Err,由调用方决定降级方式(生图场景
-    /// 直接报错,不静默剥图 —— 带图重绘丢图等于丢任务)。
+    /// 返回上游文件 id 及图片内容,由调用方在选定账号真正发起请求时落盘
+    /// Vision 日志。若 401 续期成功,新 `access_token` 原地写回 `upload.account`。
+    /// 续期失败或遇到账号致命错误(402/403)时摘号清缓存。
     pub(crate) async fn upload_image(
         &self,
         upload: ReferenceUpload<'_>,
         attachment: &crate::core::message::Attachment,
-        vision: Option<ReferenceVisionLog<'_>>,
-    ) -> Result<String, GatewayError> {
+    ) -> Result<UploadedReference, GatewayError> {
         let ReferenceUpload {
             client,
             account,
@@ -545,13 +556,13 @@ impl AccountDispatcher {
             }
             inline => inline.clone(),
         };
-        let crate::core::message::Attachment::Inline { media_type, data } = &attachment else {
+        let crate::core::message::Attachment::Inline { media_type, data } = attachment else {
             return Err(GatewayError::BadRequest("图片内容无效".into()));
         };
-        if !image_formats.contains(media_type) {
+        if !image_formats.contains(&media_type) {
             return Err(GatewayError::BadRequest("模型不支持该图片格式".into()));
         }
-        let content_hash = crate::raycast::builder::inline_identity(data);
+        let content_hash = crate::raycast::builder::inline_identity(&data);
         // 缓存命中:同账号同会话的同一张图,零上传直接引用(真客户端每轮只
         // 回放 fileId 的行为)。
         let (id, fresh) = if let Some(cache) = &self.file_cache
@@ -566,35 +577,51 @@ impl AccountDispatcher {
             );
             (id, false)
         } else {
-            // 401 续期对齐 send_chat:过期 token 的账号不该只烧掉一次尝试。
-            // upload_file 原样重试一次(注册+PUT 都要重走,幂等)。
-            let filename = crate::core::attachment::upload_filename(media_type, data);
-            let mut upload_account = account.clone();
+            // 401 续期对齐 send_chat:过期 token 原地换新并写回 account,
+            // 供后续参考图与 generate_image 复用;不可恢复则摘号清缓存。
+            let filename = crate::core::attachment::upload_filename(&media_type, &data);
             let mut id = client
                 .upload_file(
-                    &upload_account.access_token,
+                    &account.access_token,
                     device_id,
                     thread_id,
                     &filename,
-                    media_type,
-                    data,
+                    &media_type,
+                    &data,
                 )
                 .await;
             if let Err(GatewayError::TokenInvalid { .. }) = &id {
-                self.renew(&mut upload_account).await?;
-                let client = client.for_account(&upload_account)?;
-                id = client
-                    .upload_file(
-                        &upload_account.access_token,
-                        device_id,
-                        thread_id,
-                        &filename,
-                        media_type,
-                        data,
-                    )
-                    .await;
+                match self.renew(account).await {
+                    Ok(()) => {
+                        let client = client.for_account(account)?;
+                        id = client
+                            .upload_file(
+                                &account.access_token,
+                                device_id,
+                                thread_id,
+                                &filename,
+                                &media_type,
+                                &data,
+                            )
+                            .await;
+                    }
+                    Err(error) => {
+                        id = Err(error);
+                    }
+                }
             }
-            let id = id?;
+            let id = match id {
+                Ok(id) => id,
+                Err(error @ GatewayError::TokenInvalid { .. }) => {
+                    self.remove_account(&account.email, "token 失效，无法续期");
+                    return Err(error);
+                }
+                Err(error) if error.is_account_dead() => {
+                    self.remove_account(&account.email, &format!("账号不可用 ({error})"));
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            };
             // 上传成功后写入缓存;失败仅是下一轮多传一次。
             if let Some(cache) = &self.file_cache {
                 cache.put(&account.email, thread_id, &content_hash, &id);
@@ -609,23 +636,52 @@ impl AccountDispatcher {
             );
             (id, true)
         };
-        // Vision 日志按内容落盘,缓存命中轮与重传轮同样记录(与 chat 附件
-        // 语义一致:每轮的请求记录都能看到图)。失败不阻断生图。
-        if let (Some(log), Some(vision)) = (vision, &self.vision) {
-            vision.record(crate::vision::NewVisionLog {
+        Ok(UploadedReference {
+            id,
+            media_type,
+            data,
+            cache_hit: !fresh,
+        })
+    }
+
+    /// 供生图路径复用 401 原地续期与致命错误摘号(与 send_chat 对齐)。
+    pub(crate) async fn renew_account(&self, account: &mut AccountRow) -> Result<(), GatewayError> {
+        self.renew(account).await
+    }
+
+    /// 摘除不可用账号并清理该账号的 fileId 缓存。
+    pub(crate) fn retire_account(&self, email: &str, reason: &str) {
+        self.remove_account(email, reason);
+    }
+
+    /// 记录生图参考图的 Vision 日志(失败不阻断生图),返回成功落盘的 content_hash 列表。
+    pub(crate) fn record_reference_vision(
+        &self,
+        log: ReferenceVisionLog<'_>,
+        account_email: &str,
+        uploaded: &[UploadedReference],
+    ) -> Vec<String> {
+        let Some(vision) = &self.vision else {
+            return Vec::new();
+        };
+        let mut hashes = Vec::with_capacity(uploaded.len());
+        for item in uploaded {
+            if let Some(hash) = vision.record(crate::vision::NewVisionLog {
                 request_id: log.request_id,
-                account_email: &account.email,
+                account_email,
                 requested_model: Some(log.requested_model),
                 upstream_model: Some(log.upstream_model),
                 kind: "vision",
                 arguments: None,
-                media_type,
-                data,
-                cache_hit: !fresh,
+                media_type: &item.media_type,
+                data: &item.data,
+                cache_hit: item.cache_hit,
                 upstream_url: None,
-            });
+            }) {
+                hashes.push(hash);
+            }
         }
-        Ok(id)
+        hashes
     }
 
     async fn upload_attachments(

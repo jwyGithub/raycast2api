@@ -154,46 +154,34 @@ async fn inference_body_below_limit_is_fully_captured_and_reaches_handler() {
 }
 
 #[tokio::test]
-async fn oversized_workbench_bodies_return_413_and_only_log_headers() {
-    // 推理路由不设请求体上限;只有生图工作台保留 2 MiB 限制。
-    use crate::server::handlers::management::imagegen;
+async fn large_workbench_bodies_are_not_rejected_with_413() {
+    // 生图工作台与推理路由一致不设请求体大小上限(DefaultBodyLimit::disable()),
+    // 超过 axum 默认 2 MiB 限制的带图请求体应正常进入 handler 而不是返回 413。
     let state = crate::server::state::compact_test_state();
     let app = crate::server::build_router(state.clone());
-    for (path, limit) in [("/v1/images/workbench/generations", imagegen::MAX_BODY_BYTES)] {
-        let chunks = futures_util::stream::iter([
-            Ok::<_, axum::Error>(Bytes::from(vec![b' '; limit])),
-            Ok(Bytes::from_static(b"x")),
-        ]);
-        let response = app
-            .clone()
-            .oneshot(
-                Request::post(path)
-                    .header("content-type", "application/json")
-                    .header("x-api-key", "test-key")
-                    .body(Body::from_stream(chunks))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            response.status(),
-            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-            "{path}"
-        );
-        let body = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        assert!(!body.is_empty());
-        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["code"], 413);
-        let rows = state.log.list((1, 10), None, None).unwrap();
-        let row = rows
-            .items
-            .iter()
-            .find(|r| r.path.as_deref() == Some(path))
-            .unwrap();
-        let detail = state.log.detail(&row.request_id).unwrap();
-        assert!(detail.inbound_headers.unwrap().contains("content-type"));
-        assert!(detail.inbound_json.is_none());
-        assert!(detail.upstream_json.is_none());
-    }
+    let prompt = "a".repeat(3 * 1024 * 1024);
+    let body = serde_json::json!({
+        "endpoint": "invalid-endpoint",
+        "prompt": prompt,
+    });
+    let response = app
+        .oneshot(
+            Request::post("/v1/images/workbench/generations")
+                .header("content-type", "application/json")
+                .header("x-api-key", "test-key")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    // 超过 2 MiB 但成功解析进 handler,因无有效模型/端点返回 400(或 503),绝非 413。
+    assert_ne!(response.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+    let rows = state.log.list((1, 10), None, None).unwrap();
+    let row = rows
+        .items
+        .iter()
+        .find(|r| r.path.as_deref() == Some("/v1/images/workbench/generations"))
+        .unwrap();
+    let detail = state.log.detail(&row.request_id).unwrap();
+    assert!(detail.inbound_json.is_some());
 }

@@ -7,7 +7,7 @@ import './views/models.js';
 import './views/statistics.js';
 import './views/vision.js';
 import './views/imagegen.js';
-import { message } from './components/message.js';
+import { message, closeImagePreview } from './components.js';
 import './components/dialog.js';
 
 class AccountConsole extends LitElement {
@@ -64,6 +64,7 @@ class AccountConsole extends LitElement {
         this.querySelector('statistics-panel')?.closeDetail();
         this.querySelector('vision-panel')?.closeDetail();
         this.querySelector('imagegen-panel')?.clear();
+        closeImagePreview();
         this.querySelectorAll('ui-date-picker').forEach(picker => picker.picker?.close());
         this.querySelectorAll('ui-tooltip').forEach(tooltip => tooltip.hide());
         this.loginError = error;
@@ -174,15 +175,20 @@ class AccountConsole extends LitElement {
             if (!this.authenticated || this.sessionEpoch !== session) throw new Error('会话已结束。');
             return blob;
         }
-        let result = await response.json().catch(() => null);
+        const raw = await response.text().catch(() => '');
+        if (!this.authenticated || this.sessionEpoch !== session) throw new Error('会话已结束。');
+        let result = null;
+        if (raw) {
+            try {
+                result = JSON.parse(raw);
+            } catch {}
+        }
         if (!response.ok && result == null) {
             // 非 JSON 错误体(axum 413 / JSON 拒绝等)带真实诊断,拍平成
             // "请求失败 (status)" 会让用户无从下手。
-            const text = await response.text().catch(() => '');
-            throw new Error(text.trim().slice(0, 300) || '请求失败 (' + response.status + ')');
+            throw new Error(raw.trim().slice(0, 300) || '请求失败 (' + response.status + ')');
         }
         result = result ?? {};
-        if (!this.authenticated || this.sessionEpoch !== session) throw new Error('会话已结束。');
         if (!response.ok || result.code >= 400) throw new Error(result.message || '请求失败 (' + response.status + ')');
         return result.data;
     }
@@ -312,7 +318,7 @@ class AccountConsole extends LitElement {
             <vision-panel
                 class="min-h-0 flex-1 overflow-hidden ${this.panel === 'vision' ? 'block' : 'hidden'}"
                 ?inert=${this.panel !== 'vision'}
-                .request=${(path, body) => this.request(path, body, 'vision')}
+                .request=${(path, body, options) => this.request(path, body, 'vision', options)}
             ></vision-panel>
             <imagegen-panel
                 class="min-h-0 flex-1 overflow-hidden ${this.panel === 'imagegen' ? 'block' : 'hidden'}"

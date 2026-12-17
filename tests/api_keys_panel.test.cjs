@@ -48,9 +48,20 @@ test('an old API response cannot log out a newly authenticated session', async (
     const pending = console.request('list', {}, 'api-keys');
     console.lockConsole();
     console.authenticated = true;
-    fetch.resolve({ status: 401, json: async () => ({}) });
+    fetch.resolve({ status: 401, text: async () => '{}' });
     await assert.rejects(pending, /会话已结束/);
     assert.equal(console.authenticated, true);
+});
+
+test('non-JSON error bodies from the server surface their real text instead of failing bodyUsed', async () => {
+    const console = mount('views.js', {
+        fetch: async () => new Response('Failed to buffer the request body: length limit exceeded', { status: 413 })
+    });
+    console.authenticated = true;
+    await assert.rejects(
+        console.request('workbench/generations', {}, 'images'),
+        /length limit exceeded/
+    );
 });
 
 test('copy falls back to the full key and suppresses results after clearing', async () => {

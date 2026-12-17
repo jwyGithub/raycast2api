@@ -181,8 +181,15 @@ impl RaycastClient {
                 form.push((key.clone(), text));
             }
         }
+        #[cfg(test)]
+        let oauth_url = self
+            .oauth_url
+            .as_deref()
+            .unwrap_or(crate::raycast::endpoints::OAUTH_TOKEN_URL);
+        #[cfg(not(test))]
+        let oauth_url = crate::raycast::endpoints::OAUTH_TOKEN_URL;
         let request = http
-            .post(crate::raycast::endpoints::OAUTH_TOKEN_URL)
+            .post(oauth_url)
             .header("Accept", "application/json")
             .form(&form)
             .timeout(self.settings.upstream_timeout())
@@ -192,7 +199,7 @@ impl RaycastClient {
             Err(error) if self.fallback_direct() && error.is_connect() => {
                 let direct_request = self
                     .http
-                    .post(crate::raycast::endpoints::OAUTH_TOKEN_URL)
+                    .post(oauth_url)
                     .header("Accept", "application/json")
                     .form(&form)
                     .timeout(self.settings.upstream_timeout())

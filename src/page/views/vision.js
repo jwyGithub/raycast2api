@@ -1,6 +1,6 @@
 import { LitElement, html } from 'https://cdn.jsdelivr.net/gh/lit/dist@3/core/lit-core.min.js';
 import { formatDate } from '../utils.js';
-import { message } from '../components.js';
+import { message, previewImage, closeImagePreview } from '../components.js';
 
 const kindLabels = { vision: '识图', generation: '生图' };
 const kindOptions = [['', '全部'], ...Object.entries(kindLabels)];
@@ -21,7 +21,8 @@ class VisionPanel extends LitElement {
         detailHash: { state: true },
         detail: { state: true },
         detailLoading: { state: true },
-        detailError: { state: true }
+        detailError: { state: true },
+        referencePreviews: { state: true }
     };
     constructor() {
         super();
@@ -41,7 +42,8 @@ class VisionPanel extends LitElement {
             detail: null,
             detailLoading: false,
             detailError: '',
-            detailVersion: 0
+            detailVersion: 0,
+            referencePreviews: {}
         });
     }
     createRenderRoot() {
@@ -92,15 +94,31 @@ class VisionPanel extends LitElement {
         this.page = page;
         this.load();
     }
+    revokeReferencePreviews() {
+        for (const url of Object.values(this.referencePreviews || {})) {
+            if (url) URL.revokeObjectURL(url);
+        }
+        this.referencePreviews = {};
+    }
+    disconnectedCallback() {
+        super.disconnectedCallback();
+        this.closeDetail();
+    }
     async openDetail(contentHash) {
         const version = ++this.detailVersion;
+        this.revokeReferencePreviews();
         this.detailHash = contentHash;
         this.detail = null;
         this.detailError = '';
         this.detailLoading = true;
         try {
             const detail = await this.request('detail', { content_hash: contentHash });
-            if (version === this.detailVersion) this.detail = detail;
+            if (version !== this.detailVersion) return;
+            this.detail = detail;
+            const refs = detail?.reference_images || [];
+            if (refs.length) {
+                this.loadReferencePreviews(refs, version);
+            }
         } catch (error) {
             if (version === this.detailVersion) {
                 this.detailError = error.message || '加载详情失败';
@@ -109,6 +127,24 @@ class VisionPanel extends LitElement {
         } finally {
             if (version === this.detailVersion) this.detailLoading = false;
         }
+    }
+    /** 参考图走带 X-Dashboard-Request 头的 authenticated fetch(同生图工作台预览),
+        不能用裸 <img src> —— 会话校验要求自定义头。 */
+    async loadReferencePreviews(refs, version) {
+        const hashes = [...new Set(refs.map(ref => ref.content_hash).filter(hash => /^[0-9a-f]{32}$/.test(hash)))];
+        await Promise.all(
+            hashes.map(async hash => {
+                try {
+                    const blob = await this.request(`/v1/vision/images/${hash}`, undefined, { accept: 'image/*', method: 'GET' });
+                    const url = URL.createObjectURL(blob);
+                    if (version !== this.detailVersion) {
+                        URL.revokeObjectURL(url);
+                        return;
+                    }
+                    this.referencePreviews = { ...this.referencePreviews, [hash]: url };
+                } catch {}
+            })
+        );
     }
     async remove(item) {
         if (!window.confirm(`确定删除这条 ${kindLabels[item.kind] || item.kind} 记录吗?最后一处引用删除后图片文件会一并清除。`)) return;
@@ -126,6 +162,8 @@ class VisionPanel extends LitElement {
         this.detailHash = '';
         this.detail = null;
         this.detailVersion++;
+        closeImagePreview();
+        this.revokeReferencePreviews();
     }
     bytes(value) {
         if (value == null) return '—';
@@ -248,6 +286,7 @@ class VisionPanel extends LitElement {
     }
     renderDetailContent() {
         const detail = this.detail;
+        const refs = detail?.reference_images || [];
         return html`<div class="log-detail-content grid h-[min(54rem,82dvh)] min-h-52 grid-rows-[auto_minmax(0,2fr)_minmax(0,1fr)] gap-4">
             ${detail ? this.renderDetailSummary(detail) : ''}
             <section
@@ -258,45 +297,82 @@ class VisionPanel extends LitElement {
                     图片预览
                 </h3>
                 ${detail?.image_data_url
-                    ? html`<img src=${detail.image_data_url} alt="vision image" class="max-h-full max-w-full rounded object-contain" />`
+                    ? html`<button
+                          type="button"
+                          class="flex h-full w-full min-h-0 min-w-0 cursor-zoom-in items-center justify-center rounded"
+                          aria-label="放大查看图片"
+                          title="点击查看大图"
+                          @click=${() => previewImage(detail.image_data_url, { title: '图片预览', alt: 'vision image' })}
+                      >
+                          <img src=${detail.image_data_url} alt="vision image" class="max-h-full max-w-full rounded object-contain" />
+                      </button>`
                     : html`<p class="text-xs text-muted">图片文件已丢失或尚未加载</p>`}
             </section>
-            <section data-kind="body" class="log-region relative flex min-h-0 min-w-0 flex-col rounded-lg border">
-                <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">
-                    ${detail?.kind === 'vision' ? '回答摘要（本请求响应文本 · 仅诊断参考）' : '生图参数（gpt_image arguments）'}
-                </h3>
-                <button
-                    type="button"
-                    class="log-region-copy absolute right-2 top-1.5 grid size-7 place-items-center rounded-md"
-                    aria-label="复制内容"
-                    title="复制内容"
-                    @click=${() =>
-                        navigator.clipboard
-                            ?.writeText(this.formatArguments(detail?.kind === 'vision' ? detail?.answer_preview : detail?.arguments))
-                            .then(() => message('已复制到剪贴板', 'success'))
-                            .catch(() => {})}
-                >
-                    <svg
-                        viewBox="0 0 16 16"
-                        class="size-4"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        aria-hidden="true"
+            <div class="grid min-h-0 min-w-0 ${refs.length ? 'grid-cols-2 max-[700px]:grid-cols-1' : 'grid-cols-1'} gap-4">
+                ${refs.length
+                    ? html`<section
+                          data-kind="references"
+                          class="log-region relative flex min-h-0 min-w-0 flex-col rounded-lg border bg-slate-50"
+                      >
+                          <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">
+                              参考图（${refs.length} 张）
+                          </h3>
+                          <div class="flex min-h-0 min-w-0 flex-1 flex-wrap content-start items-start gap-2.5 overflow-auto overscroll-contain p-3 pt-4">
+                              ${refs.map((ref, index) => {
+                                  const src = this.referencePreviews[ref.content_hash];
+                                  const label = `参考图 ${index + 1}（${this.bytes(ref.image_size)}）`;
+                                  return html`<button
+                                      type="button"
+                                      class="group relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded border border-line bg-white transition-opacity hover:opacity-85 ${src ? 'cursor-zoom-in' : ''}"
+                                      title=${src ? `点击预览 ${label}` : label}
+                                      ?disabled=${!src}
+                                      @click=${() => src && previewImage(src, { title: label, alt: `参考图 ${index + 1}` })}
+                                  >
+                                      ${src
+                                          ? html`<img src=${src} alt=${`参考图 ${index + 1}`} class="h-full w-full object-cover" />`
+                                          : html`<span class="text-[10px] text-muted">${index + 1}</span>`}
+                                  </button>`;
+                              })}
+                          </div>
+                      </section>`
+                    : ''}
+                <section data-kind="body" class="log-region relative flex min-h-0 min-w-0 flex-col rounded-lg border">
+                    <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">
+                        ${detail?.kind === 'vision' ? '回答摘要（本请求响应文本 · 仅诊断参考）' : '生图参数（gpt_image arguments）'}
+                    </h3>
+                    <button
+                        type="button"
+                        class="log-region-copy absolute right-2 top-1.5 grid size-7 place-items-center rounded-md"
+                        aria-label="复制内容"
+                        title="复制内容"
+                        @click=${() =>
+                            navigator.clipboard
+                                ?.writeText(this.formatArguments(detail?.kind === 'vision' ? detail?.answer_preview : detail?.arguments))
+                                .then(() => message('已复制到剪贴板', 'success'))
+                                .catch(() => {})}
                     >
-                        <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect>
-                        <path d="M3 10.5H2.5V4A1.5 1.5 0 0 1 4 2.5h6.5V3"></path>
-                    </svg>
-                </button>
-                <pre
-                    class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain rounded-lg whitespace-pre-wrap pb-2.5 pl-3 pr-11 pt-3 font-mono text-xs leading-5 [overflow-wrap:anywhere]"
-                    tabindex="0"
-                    aria-label="详情内容"
-                >
+                        <svg
+                            viewBox="0 0 16 16"
+                            class="size-4"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        >
+                            <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect>
+                            <path d="M3 10.5H2.5V4A1.5 1.5 0 0 1 4 2.5h6.5V3"></path>
+                        </svg>
+                    </button>
+                    <pre
+                        class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain rounded-lg whitespace-pre-wrap pb-2.5 pl-3 pr-11 pt-3 font-mono text-xs leading-5 [overflow-wrap:anywhere]"
+                        tabindex="0"
+                        aria-label="详情内容"
+                    >
 ${this.formatArguments(detail?.kind === 'vision' ? detail?.answer_preview : detail?.arguments)}</pre
-                >
-            </section>
+                    >
+                </section>
+            </div>
         </div>`;
     }
     render() {

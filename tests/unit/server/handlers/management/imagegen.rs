@@ -204,20 +204,26 @@ async fn workbench_uploads_reference_images_and_references_them_on_the_wire() {
     .await;
     assert_eq!(events.last().unwrap().0, "completed", "{events:?}");
     // 上游请求:参考图以 attachments 引用进入用户消息,文本保持纯 text。
-    let sent = fixture.posts.lock().unwrap();
-    let message = &sent[0]["messages"][0];
-    assert_eq!(message["content"]["text"], "edit this");
+    {
+        let sent = fixture.posts.lock().unwrap();
+        let message = &sent[0]["messages"][0];
+        assert_eq!(message["content"]["text"], "edit this");
+        assert_eq!(
+            message["content"]["attachments"],
+            json!([
+                {"id":"file-reference-1", "type":"file"},
+                {"id":"file-reference-1", "type":"file"}
+            ])
+        );
+        // 上传只发生一次(第二张同内容命中 fileId 缓存,注册计数 1),没有
+        // 多余的上游调用。
+        assert_eq!(sent.len(), 1);
+    }
     assert_eq!(
-        message["content"]["attachments"],
-        json!([
-            {"id":"file-reference", "type":"file"},
-            {"id":"file-reference", "type":"file"}
-        ])
+        fixture.registers.load(Ordering::Relaxed),
+        1,
+        "cache hit must not re-register"
     );
-    // 上传只发生一次(第二张同内容命中 fileId 缓存,注册计数 1),没有
-    // 多余的上游调用。
-    assert_eq!(sent.len(), 1);
-    assert_eq!(fixture.registers.load(Ordering::Relaxed), 1, "cache hit must not re-register");
     // 参考图按识图记录落盘(便于在 Vision 管理回看本次生图用了什么图);
     // 每张参考图一行,同内容共享同一落盘文件。
     let id = events.last().unwrap().1["request_id"].as_str().unwrap();
@@ -227,6 +233,29 @@ async fn workbench_uploads_reference_images_and_references_them_on_the_wire() {
         .unwrap();
     assert_eq!(rows.total, 2);
     assert_eq!(rows.items[0].media_type, "image/png");
+    // 生图详情接口必须附带本次请求的参考图列表,且生图 arguments 记录其 hash。
+    let gen_rows = state
+        .vision
+        .list((1, 10), Some("generation"), Some(EMAIL), Some(id))
+        .unwrap();
+    assert_eq!(gen_rows.total, 1);
+    let detail_resp = fixture
+        .post(
+            "/v1/vision/detail",
+            "test-key",
+            json!({"content_hash": gen_rows.items[0].content_hash}),
+        )
+        .await;
+    let detail = json_response(detail_resp, StatusCode::OK).await;
+    let refs = detail["data"]["reference_images"].as_array().unwrap();
+    assert_eq!(refs.len(), 2);
+    assert_eq!(refs[0]["content_hash"], rows.items[0].content_hash);
+    assert_eq!(refs[1]["content_hash"], rows.items[1].content_hash);
+    let args: Value = serde_json::from_str(detail["data"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        args["reference_images"],
+        json!([rows.items[0].content_hash, rows.items[1].content_hash])
+    );
 }
 
 #[tokio::test]
@@ -282,14 +311,100 @@ async fn workbench_retry_after_rotation_replaces_attachments_instead_of_stacking
     assert_eq!(fixture.registers.load(Ordering::Relaxed), 2);
     let sent = fixture.posts.lock().unwrap();
     assert_eq!(sent.len(), 2);
-    // 两个尝试的 wire 都只带 1 个引用,且来自当次上传(同 mock id,但
-    // 数量必须恰为 1 —— 叠加缺陷会让它变成 2)。
-    for attempt in sent.iter() {
-        assert_eq!(
-            attempt["messages"][0]["content"]["attachments"],
-            json!([{"id":"file-reference", "type":"file"}])
-        );
-    }
+    // 两次尝试各自只带 1 个引用,且第 2 次必须携带第 2 个账号的新 fileId
+    // (递增 id 钉死"不是残留的旧账号引用")。
+    assert_eq!(
+        sent[0]["messages"][0]["content"]["attachments"],
+        json!([{"id":"file-reference-1", "type":"file"}])
+    );
+    assert_eq!(
+        sent[1]["messages"][0]["content"]["attachments"],
+        json!([{"id":"file-reference-2", "type":"file"}])
+    );
+    // 失败账号(首账号 429 未启动生图)不应残留 Vision 幽灵记录,只记录最终
+    // 执行生图的 second 账号。
+    let id = events.last().unwrap().1["request_id"].as_str().unwrap();
+    let rows = state
+        .vision
+        .list((1, 10), Some("vision"), None, Some(id))
+        .unwrap();
+    assert_eq!(rows.total, 1);
+    assert_eq!(rows.items[0].account_email, second);
+}
+
+#[tokio::test]
+async fn workbench_renews_expired_token_during_reference_upload_and_reuses_it_for_generation() {
+    let fixture = ImageFixture::new().await;
+    let state = &fixture.state;
+    let proxy = state.accounts.usable_accounts()[0].proxy.clone();
+    state
+        .accounts
+        .upsert(
+            &serde_json::from_value(json!({
+                "user":{"email":EMAIL},
+                "device_id":"1".repeat(64),
+                "access_token":"expired",
+                "refresh_token":"refresh-old"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    state.accounts.set_use_status(EMAIL, "enable").unwrap();
+    state
+        .proxies
+        .set_account_proxy_options(EMAIL, &proxy, Some(false))
+        .unwrap();
+    let image = format!("data:image/png;base64,{}", crate::test_images::PNG);
+    let events = sse_events(
+        fixture
+            .post(
+                "/v1/images/workbench/generations",
+                "test-key",
+                json!({"account":EMAIL, "model":"draw", "endpoint":"flux", "prompt":"edit", "images":[image]}),
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(events.last().unwrap().0, "completed", "{events:?}");
+    // 续期后的新 token 必须原地写回 account,后续 generate_image 直接一次通过
+    // (不会再拿着旧 token 打 401)。
+    assert_eq!(fixture.registers.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.posts.lock().unwrap().len(), 1);
+    assert_eq!(
+        state.accounts.get(EMAIL).unwrap().unwrap().access_token,
+        "rca_renewed"
+    );
+}
+
+#[tokio::test]
+async fn workbench_rejects_reference_images_on_model_without_vision_or_over_count_upfront() {
+    let fixture = ImageFixture::new().await;
+    let image = format!("data:image/png;base64,{}", crate::test_images::PNG);
+    // unnamed 模型仅声明 image_generation:true,无 abilities.vision:带参考图前置 400。
+    let response = fixture
+        .post(
+            "/v1/images/workbench/generations",
+            "test-key",
+            json!({"model":"unnamed", "endpoint":"flux", "prompt":"edit", "images":[image.clone()]}),
+        )
+        .await;
+    let value = json_response(response, StatusCode::BAD_REQUEST).await;
+    assert!(value["message"].as_str().unwrap().contains("视觉"));
+    assert!(fixture.posts.lock().unwrap().is_empty());
+
+    // 超张数上限(> MAX_REFERENCE_IMAGES):前置 400,不静默降级。
+    let too_many =
+        vec![image; crate::server::handlers::management::imagegen::MAX_REFERENCE_IMAGES + 1];
+    let response = fixture
+        .post(
+            "/v1/images/workbench/generations",
+            "test-key",
+            json!({"model":"draw", "endpoint":"flux", "prompt":"edit", "images":too_many}),
+        )
+        .await;
+    let value = json_response(response, StatusCode::BAD_REQUEST).await;
+    assert!(value["message"].as_str().unwrap().contains("最多"));
+    assert!(fixture.posts.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

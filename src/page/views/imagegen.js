@@ -1,5 +1,5 @@
 import { LitElement, html } from 'https://cdn.jsdelivr.net/gh/lit/dist@3/core/lit-core.min.js';
-import { message } from '../components.js';
+import { message, previewImage, closeImagePreview } from '../components.js';
 
 const endpointLabels = {
     gpt_image: 'gpt_image（GPT Image 2.6）',
@@ -11,11 +11,11 @@ const endpointLabels = {
     nano_banana_lite: 'nano_banana_lite'
 };
 
-// 图生图参考图:base64 后随请求体走 JSON。服务端路由上限 10 MiB,前端按
-// 单张 1.4 MB(约 1.87 MB base64)× 4 张 ≈ 7.5 MB 预算约束,留出提示词
-// 余量;超限的文件提示用户裁剪/压缩后再传。
-const MAX_REFERENCE_BYTES = 1_400_000;
-const MAX_REFERENCE_COUNT = 4;
+// 图生图参考图:base64 后随请求体走 JSON,工作台路由不设请求体上限,
+// 前端按单张 5 MB × 最多 10 张约束;超限的文件提示用户裁剪/压缩后再传。
+const MAX_REFERENCE_BYTES = 5 * 1024 * 1024;
+const MAX_REFERENCE_COUNT = 10;
+const ACCEPTED_REFERENCE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 
 const stages = {
     submitting: '正在提交请求',
@@ -155,18 +155,32 @@ class ImageGenPanel extends LitElement {
     async pickReference(event) {
         const files = [...(event.target.files || [])];
         event.target.value = '';
+        await this.addReferences(files);
+    }
+    /** 提示词区域粘贴图片(Ctrl/Cmd+V):复用 addReferences 校验与读取;
+        纯文本粘贴不拦截,保持默认输入行为。 */
+    async pasteReference(event) {
+        const items = [...(event.clipboardData?.items || [])];
+        const files = items
+            .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+            .map(item => item.getAsFile())
+            .filter(Boolean);
         if (!files.length) return;
-        const next = [...this.references];
+        event.preventDefault();
+        await this.addReferences(files);
+    }
+    async addReferences(files) {
+        if (!files.length || this.generating) return;
         for (const file of files) {
-            if (!file.type.startsWith('image/')) {
-                message('参考图必须是图片文件。');
+            if (!ACCEPTED_REFERENCE_TYPES.includes(file.type)) {
+                message('仅支持 PNG、JPEG、WebP、GIF 格式的参考图。');
                 continue;
             }
             if (file.size > MAX_REFERENCE_BYTES) {
                 message(`参考图不能超过 ${(MAX_REFERENCE_BYTES / 1024 / 1024).toFixed(1)} MB，请先压缩。`);
                 continue;
             }
-            if (next.length >= MAX_REFERENCE_COUNT) {
+            if (this.references.length >= MAX_REFERENCE_COUNT) {
                 message(`最多 ${MAX_REFERENCE_COUNT} 张参考图。`);
                 break;
             }
@@ -179,9 +193,13 @@ class ImageGenPanel extends LitElement {
                 message(error.message || '读取图片失败。');
                 return '';
             });
-            if (dataUrl) next.push(dataUrl);
+            if (!dataUrl || this.generating) continue;
+            if (this.references.length >= MAX_REFERENCE_COUNT) {
+                message(`最多 ${MAX_REFERENCE_COUNT} 张参考图。`);
+                break;
+            }
+            this.references = [...this.references, dataUrl];
         }
-        this.references = next;
     }
     removeReference(index) {
         this.references = this.references.filter((_, at) => at !== index);
@@ -200,6 +218,7 @@ class ImageGenPanel extends LitElement {
     clear() {
         this.controller?.abort();
         this.stop();
+        closeImagePreview();
         if (this.preview) URL.revokeObjectURL(this.preview);
         this.preview = '';
         this.result = null;
@@ -341,27 +360,34 @@ class ImageGenPanel extends LitElement {
                     </div>
                     <div class="grid gap-1.5">
                         <span class="text-xs text-muted">参考图（可选，图生图，最多 ${MAX_REFERENCE_COUNT} 张）</span>
-                        <div class="flex items-center gap-2">
+                        <div class="flex flex-wrap items-center gap-2">
                             <label
                                 class="h-9 shrink-0 cursor-pointer rounded-lg border border-line px-3 text-[13px] leading-9 select-none ${busy || this.references.length >= MAX_REFERENCE_COUNT ? 'pointer-events-none opacity-40' : ''}"
                             >
                                 ${this.references.length ? '再加一张' : '选择图片'}
                                 <input
                                     type="file"
-                                    accept="image/*"
+                                    accept=${ACCEPTED_REFERENCE_TYPES.join(',')}
                                     multiple
                                     class="hidden"
-                                    ?disabled=${busy}
+                                    ?disabled=${busy || this.references.length >= MAX_REFERENCE_COUNT}
                                     @change=${e => this.pickReference(e)}
                                 />
                             </label>
                             ${this.references.map((src, index) => html`<span class="relative shrink-0">
-                                <img
-                                    src=${src}
-                                    alt="参考图 ${index + 1}"
-                                    title="参考图 ${index + 1}"
-                                    class="h-9 w-9 rounded object-cover"
-                                />
+                                <button
+                                    type="button"
+                                    class="block h-9 w-9 cursor-zoom-in overflow-hidden rounded border border-line transition-opacity hover:opacity-85"
+                                    aria-label="预览参考图 ${index + 1}"
+                                    title="点击预览参考图 ${index + 1}"
+                                    @click=${() => previewImage(src, { title: `参考图 ${index + 1}`, alt: `参考图 ${index + 1}` })}
+                                >
+                                    <img
+                                        src=${src}
+                                        alt="参考图 ${index + 1}"
+                                        class="h-full w-full object-cover"
+                                    />
+                                </button>
                                 <button
                                     type="button"
                                     aria-label="移除参考图 ${index + 1}"
@@ -377,18 +403,19 @@ class ImageGenPanel extends LitElement {
                         <textarea
                             id="imagegen-prompt"
                             class="min-h-28 w-full flex-1 resize-none rounded-lg border border-line bg-white px-3 py-2 text-[13px] leading-5"
-                            placeholder=${this.references.length ? '描述要如何改编参考图…' : '描述要生成的图片…'}
+                            placeholder=${this.references.length ? '描述要如何改编参考图…（支持粘贴图片）' : '描述要生成的图片…（支持 Ctrl/Cmd+V 粘贴参考图）'}
                             .value=${this.prompt}
                             ?disabled=${busy}
                             @input=${e => (this.prompt = e.target.value)}
+                            @paste=${e => this.pasteReference(e)}
                         ></textarea>
                     </div>
                     <button
                         type="button"
-                        class="h-9 shrink-0 rounded-lg bg-brand px-5 text-[13px] text-white disabled:opacity-40"
+                        class="h-9 shrink-0 rounded-lg px-5 text-[13px] text-white disabled:opacity-40 ${busy ? 'bg-red-600 hover:bg-red-700' : 'bg-brand'}"
                         @click=${busy ? this.cancel : this.generate}
                     >
-                        ${busy ? '取消生成' : '生成图片'}
+                        ${busy ? '停止' : '生成图片'}
                     </button>
                 </section>
 
@@ -436,7 +463,17 @@ class ImageGenPanel extends LitElement {
                   `
                 : ''}
             <div class="relative mt-3 grid min-h-64 flex-1 place-items-center rounded-lg border border-line bg-slate-50">
-                ${this.preview ? html`<img src=${this.preview} alt="生成的图片" class="absolute inset-0 h-full w-full object-contain p-3" />` : ''}
+                ${this.preview
+                    ? html`<button
+                          type="button"
+                          class="absolute inset-0 flex h-full w-full cursor-zoom-in items-center justify-center p-3"
+                          aria-label="放大查看生成的图片"
+                          title="点击查看大图"
+                          @click=${() => previewImage(this.preview, { title: '生成结果预览', alt: '生成的图片' })}
+                      >
+                          <img src=${this.preview} alt="生成的图片" class="max-h-full max-w-full rounded object-contain" />
+                      </button>`
+                    : ''}
                 ${this.generating && !this.preview ? html`<div class="grid justify-items-center gap-3 p-4 text-center">
                     <span aria-hidden="true" class="size-7 animate-spin rounded-full border-2 border-line border-t-brand"></span>
                     <p role="status" class="text-sm font-medium">

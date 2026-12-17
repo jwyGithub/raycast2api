@@ -40,14 +40,7 @@ pub async fn request_logging(
     // current_request_id() 为键,没有 scope 时全部落在 "-" 上,日志面板
     // 与 Vision 管理都查不到这次生图。
     if path == "/v1/images/workbench/generations" {
-        return capture(
-            state,
-            request,
-            next,
-            crate::server::handlers::management::imagegen::MAX_BODY_BYTES,
-            None,
-        )
-        .await;
+        return capture(state, request, next, usize::MAX, None).await;
     }
     let route = InferenceRoute::from_path(path).filter(|route| request.method() == route.method());
     if route == Some(InferenceRoute::CountTokens) {

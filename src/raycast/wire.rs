@@ -59,8 +59,8 @@ impl RaycastMessage {
         }
     }
 
-    /// Whether this message carries the attachment marker (the builder marks
-    /// image-bearing user messages before the dispatcher uploads file ids).
+    /// Whether this message already carries uploaded attachment references on
+    /// the wire (populated after account selection from `pending_uploads`).
     pub fn has_attachments(&self) -> bool {
         self.content.attachments.is_some()
     }
@@ -69,10 +69,10 @@ impl RaycastMessage {
 #[derive(Debug, Clone, Serialize)]
 pub struct RaycastMessageContent {
     pub text: String,
-    /// Image attachment references (`{id, type:"image"}`). The builder sets
-    /// `Some(vec![])` as a marker on image-bearing user messages; the
-    /// dispatcher fills in uploaded file ids before sending, or strips the
-    /// field entirely on upload failure / vision-less models. Absent on
+    /// Uploaded attachment references (`{id, type:"file"}`). Starts as `None`
+    /// from the builder (pending uploads live on `RaycastChatRequest::pending_uploads`);
+    /// the dispatcher / image generator fills in uploaded file ids after account
+    /// selection, or leaves it `None` when no attachments succeed. Absent on
     /// text-only requests, keeping those byte-identical to the pre-image wire.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<RaycastAttachment>>,

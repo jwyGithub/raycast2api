@@ -76,7 +76,14 @@ impl ImageFixture {
         let posts = Arc::new(Mutex::new(Vec::new()));
         let requests = posts.clone();
         let generate = move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
-            assert_eq!(headers["authorization"], "Bearer fixture");
+            let auth = headers["authorization"].to_str().unwrap().to_owned();
+            assert!(
+                matches!(
+                    auth.as_str(),
+                    "Bearer fixture" | "Bearer expired" | "Bearer rca_renewed"
+                ),
+                "unexpected auth header: {auth}"
+            );
             let prompt = body["messages"].as_array().unwrap().last().unwrap()["content"]["text"]
                 .as_str()
                 .unwrap()
@@ -95,13 +102,21 @@ impl ImageFixture {
                 posts.len() == 1
             };
             async move {
+                if auth == "Bearer expired" {
+                    return (StatusCode::UNAUTHORIZED, "token expired".to_owned());
+                }
                 if prompt == "clarify" {
-                    return "data: {\"text\":\"想要什么风格？\"}\n\ndata: {\"complete\":true}"
-                        .to_owned();
+                    return (
+                        StatusCode::OK,
+                        "data: {\"text\":\"想要什么风格？\"}\n\ndata: {\"complete\":true}"
+                            .to_owned(),
+                    );
                 }
                 if prompt == "busy" && first {
-                    return "data: {\"error\":{\"http_status\":429,\"message\":\"busy\"}}"
-                        .to_owned();
+                    return (
+                        StatusCode::OK,
+                        "data: {\"error\":{\"http_status\":429,\"message\":\"busy\"}}".to_owned(),
+                    );
                 }
                 let path = match prompt.as_str() {
                     "missing" => "missing",
@@ -138,12 +153,13 @@ impl ImageFixture {
                         json!({"usage":{"total_cost":0.25,"total_credits":2.5,"future_field":7}}),
                     );
                 }
-                frames
+                let body = frames
                     .into_iter()
                     .enumerate()
                     .map(|(i, p)| format!("id: {i}\ndata:{p}"))
                     .collect::<Vec<_>>()
-                    .join("\n\n")
+                    .join("\n\n");
+                (StatusCode::OK, body)
             }
         };
         let downloads = Arc::new(AtomicUsize::new(0));
@@ -156,23 +172,37 @@ impl ImageFixture {
         let register_count = registers.clone();
         let proxy = Router::new()
             .route("/models", get(|| async { Json(json!({"models":[
-                {"id":"other-draw","model":"other-draw","provider":"test","abilities":{"image_generation":{"model":IMAGE_MODEL}}},
-                {"id":"draw","model":"draw","provider":"test","abilities":{"image_generation":{"model":IMAGE_MODEL}}},
+                {"id":"other-draw","model":"other-draw","provider":"test","abilities":{"image_generation":{"model":IMAGE_MODEL},"vision":{"formats":["image/png","image/jpeg","image/webp","image/gif"]}}},
+                {"id":"draw","model":"draw","provider":"test","abilities":{"image_generation":{"model":IMAGE_MODEL},"vision":{"formats":["image/png","image/jpeg","image/webp","image/gif"]}}},
                 {"id":"unnamed","model":"unnamed","provider":"test","abilities":{"image_generation":true}},
                 {"id":"disabled","model":"disabled","provider":"test","abilities":{"image_generation":{"enabled":false,"model":"gpt-image-disabled"}}}
             ]})) }))
             .route("/generate", post(generate))
+            .route(
+                "/oauth/token",
+                post(|| async {
+                    Json(json!({
+                        "access_token": "rca_renewed",
+                        "refresh_token": "refresh-rotated"
+                    }))
+                }),
+            )
             .route("/put", axum::routing::any(|| async { StatusCode::OK }))
             .route(
                 "/register",
-                post(move || {
-                    register_count.fetch_add(1, Ordering::Relaxed);
+                post(move |headers: axum::http::HeaderMap| {
+                    let auth = headers["authorization"].to_str().unwrap().to_owned();
                     let put_url = format!("http://127.0.0.1:{proxy_port}/put");
+                    let register_count = register_count.clone();
                     async move {
+                        if auth == "Bearer expired" {
+                            return (StatusCode::UNAUTHORIZED, Json(json!({"error":"expired"})));
+                        }
+                        let seq = register_count.fetch_add(1, Ordering::Relaxed) + 1;
                         (
                             StatusCode::OK,
                             Json(json!({
-                                "id":"file-reference",
+                                "id": format!("file-reference-{seq}"),
                                 "direct_upload":{"url":put_url,"headers":{}}
                             })),
                         )
@@ -207,6 +237,7 @@ impl ImageFixture {
         inner.dispatcher.client.models_url = Some(format!("http://{origin}/models"));
         inner.dispatcher.client.chat_url = Some(format!("http://{origin}/generate"));
         inner.dispatcher.client.files_url = Some(format!("http://{origin}/register"));
+        inner.dispatcher.client.oauth_url = Some(format!("http://{origin}/oauth/token"));
         inner
             .accounts
             .upsert(

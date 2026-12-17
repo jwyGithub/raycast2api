@@ -9,10 +9,31 @@ const source = readFileSync(join(__dirname, '../src/page/views/imagegen.js'), 'u
 
 function workbench() {
     let Panel, tick, now = 0;
+    const previews = [];
+    const handlers = [];
     runInNewContext(source.replace(/^import .*;\r?\n/gm, ''), {
         LitElement: class {}, customElements: { define: (_, component) => { Panel = component; } },
-        message() {}, html: (parts, ...values) => String.raw({ raw: parts }, ...values),
+        message() {},
+        previewImage(src, options) { previews.push({ src, options }); },
+        closeImagePreview() {},
+        html: (parts, ...values) =>
+            String.raw(
+                { raw: parts },
+                ...values.map(v => {
+                    if (typeof v === 'function') {
+                        handlers.push(v);
+                        return `__fn_${handlers.length - 1}__`;
+                    }
+                    return Array.isArray(v) ? v.join('') : v ?? '';
+                })
+            ),
         AbortController, TextDecoder, URL,
+        FileReader: class {
+            readAsDataURL(file) {
+                this.result = file.dataUrl || `data:${file.type};base64,MOCK`;
+                queueMicrotask(() => this.onload?.());
+            }
+        },
         performance: { now: () => now },
         setInterval(fn) { tick = fn; return fn; },
         clearInterval(fn) { if (tick === fn) tick = null; }
@@ -32,13 +53,13 @@ function workbench() {
         for (const byte of bytes) stream.enqueue(Uint8Array.of(byte));
         await new Promise(resolve => setImmediate(resolve));
     };
-    return { panel, calls, send, advance(ms) { now += ms; tick?.(); } };
+    return { panel, calls, send, previews, handlers, advance(ms) { now += ms; tick?.(); } };
 }
 
 test('workbench shows live stages and loads the preview before final cost arrives', async () => {
     const { panel, calls, send, advance } = workbench();
     const run = panel.generate();
-    assert.match(panel.render(), /取消生成/);
+    assert.match(panel.render(), />[\s\n]*停止[\s\n]*</);
     assert.equal(calls[0].path, 'workbench/generations');
     assert.equal(calls[0].options.accept, 'text/event-stream');
     assert.deepEqual({ ...calls[0].body }, {
@@ -143,7 +164,7 @@ test('removing one reference keeps the others and the wire order follows the pan
 test('oversized, non-image or over-count files are rejected before any request', async () => {
     const { panel, calls } = workbench();
     // 从被测源码提取常量,常量改动不会留下莫名失败的测试。
-    const limit = Number(source.match(/const MAX_REFERENCE_BYTES = ([\d_]+);/)[1].replaceAll('_', ''));
+    const limit = eval(source.match(/const MAX_REFERENCE_BYTES = ([^;]+);/)[1]);
     const maxCount = Number(source.match(/const MAX_REFERENCE_COUNT = (\d+);/)[1]);
     await panel.pickReference({ target: { files: [{ type: 'image/png', size: limit + 1 }], value: '' } });
     assert.equal(panel.references.length, 0);
@@ -151,11 +172,61 @@ test('oversized, non-image or over-count files are rejected before any request',
     await panel.pickReference({ target: { files: [{ type: 'text/plain', size: 10 }], value: '' } });
     assert.equal(panel.references.length, 0);
     assert.equal(calls.length, 0);
+    await panel.pickReference({ target: { files: [{ type: 'image/avif', size: 10 }], value: '' } });
+    assert.equal(panel.references.length, 0);
+    assert.equal(calls.length, 0);
     // 张数上限:已满后再选直接拒绝,已选内容不动(沙箱 Array 不同源,
     // 比较用 JSON 序列化而不是 deepEqual)。
     panel.references = Array.from({ length: maxCount }, (_, at) => `d${at}`);
+    assert.match(panel.render(), /<input[\s\S]*?disabled/);
     await panel.pickReference({ target: { files: [{ type: 'image/png', size: 10 }], value: '' } });
     assert.equal(JSON.stringify(panel.references), JSON.stringify(Array.from({ length: maxCount }, (_, at) => `d${at}`)));
     assert.equal(calls.length, 0);
 });
+
+test('clicking reference or generated image opens the image preview modal', async () => {
+    const { panel, send, previews, handlers } = workbench();
+    panel.references = ['data:image/png;base64,REF1'];
+    const run = panel.generate();
+    await send('started', {});
+    await send('image', { image_url });
+    await send('completed', { image_url, total_cost_usd: 0.1 });
+    await run;
+
+    handlers.length = 0;
+    const html = panel.render();
+    const refClick = Number(html.match(/aria-label="预览参考图 1"[\s\S]*?@click=__fn_(\d+)__/)[1]);
+    const previewClick = Number(html.match(/aria-label="放大查看生成的图片"[\s\S]*?@click=__fn_(\d+)__/)[1]);
+    handlers[refClick]();
+    handlers[previewClick]();
+    assert.equal(previews.length, 2);
+    assert.equal(previews[0].src, 'data:image/png;base64,REF1');
+    assert.equal(previews[1].src, panel.preview);
+});
+
+test('pasting images into the prompt textarea appends references without hijacking plain text paste', async () => {
+    const { panel, handlers } = workbench();
+    const html = panel.render();
+    const pasteIdx = Number(html.match(/id="imagegen-prompt"[\s\S]*?@paste=__fn_(\d+)__/)[1]);
+
+    // 纯文本粘贴:不调用 preventDefault,也不新增参考图。
+    let textPrevented = false;
+    await handlers[pasteIdx]({
+        clipboardData: { items: [{ kind: 'string', type: 'text/plain', getAsFile: () => null }] },
+        preventDefault() { textPrevented = true; }
+    });
+    assert.equal(textPrevented, false);
+    assert.equal(panel.references.length, 0);
+
+    // 粘贴图片:preventDefault 并进入参考图列表,复用同样的类型/大小校验。
+    let imagePrevented = false;
+    const pngFile = { type: 'image/png', size: 128, dataUrl: 'data:image/png;base64,PASTED' };
+    await handlers[pasteIdx]({
+        clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }] },
+        preventDefault() { imagePrevented = true; }
+    });
+    assert.equal(imagePrevented, true);
+    assert.equal(JSON.stringify(panel.references), JSON.stringify(['data:image/png;base64,PASTED']));
+});
+
 

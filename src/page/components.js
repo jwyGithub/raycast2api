@@ -6,4 +6,5 @@ import './components/table.js';
 import './components/dialog.js';
 
 export { message } from './components/message.js';
+export { previewImage, closeImagePreview } from './components/image-preview.js';
 
