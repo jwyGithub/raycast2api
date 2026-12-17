@@ -142,18 +142,20 @@ test('removing one reference keeps the others and the wire order follows the pan
 
 test('oversized, non-image or over-count files are rejected before any request', async () => {
     const { panel, calls } = workbench();
-    const limit = 1_400_000;
+    // 从被测源码提取常量,常量改动不会留下莫名失败的测试。
+    const limit = Number(source.match(/const MAX_REFERENCE_BYTES = ([\d_]+);/)[1].replaceAll('_', ''));
+    const maxCount = Number(source.match(/const MAX_REFERENCE_COUNT = (\d+);/)[1]);
     await panel.pickReference({ target: { files: [{ type: 'image/png', size: limit + 1 }], value: '' } });
     assert.equal(panel.references.length, 0);
     assert.equal(calls.length, 0);
     await panel.pickReference({ target: { files: [{ type: 'text/plain', size: 10 }], value: '' } });
     assert.equal(panel.references.length, 0);
     assert.equal(calls.length, 0);
-    // 张数上限:已满 4 张后再选直接拒绝,已选内容不动(沙箱 Array 不同源,
+    // 张数上限:已满后再选直接拒绝,已选内容不动(沙箱 Array 不同源,
     // 比较用 JSON 序列化而不是 deepEqual)。
-    panel.references = ['d1', 'd2', 'd3', 'd4'];
+    panel.references = Array.from({ length: maxCount }, (_, at) => `d${at}`);
     await panel.pickReference({ target: { files: [{ type: 'image/png', size: 10 }], value: '' } });
-    assert.equal(JSON.stringify(panel.references), JSON.stringify(['d1', 'd2', 'd3', 'd4']));
+    assert.equal(JSON.stringify(panel.references), JSON.stringify(Array.from({ length: maxCount }, (_, at) => `d${at}`)));
     assert.equal(calls.length, 0);
 });
 

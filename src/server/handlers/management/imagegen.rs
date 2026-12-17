@@ -18,7 +18,10 @@ use crate::raycast::capabilities::{model_supports_image_generation, reasoning_ef
 use crate::server::image_generation::{GenerationEvent, GenerationMode, generate};
 use crate::server::state::SharedState;
 
-pub(crate) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// 请求体上限:图生图最多 4 张参考图(前端单张 1.4MB,base64 后约 1.87MB
+/// / 张,4 张 ≈ 7.5MB)加提示词,取 10MiB 余量。路由级常量,同时供
+/// request_logging 的捕获路径使用(单一来源)。管理端点低并发,放大安全。
+pub(crate) const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 /// `POST /v1/images/endpoints` — 可选端点 + 有生图能力的模型 + 可用账号。
 pub async fn endpoints(
@@ -151,12 +154,28 @@ pub async fn run(
         }
     }
 
-    // 参考图解码:与 chat 协议同一入口(resolve_data_url),非 data: URL
-    // 或非图片负载在请求前就拒绝,给页面一个明确的 400。
+    // 参考图解码:与 chat 协议共用 resolve_data_url 解码(注意:chat 包装层
+    // 额外接受 https:// 引用,这里刻意只收 data URL —— 浏览器读文件即得)。
+    // 非 data: URL / 非图片负载 / 上游不支持的媒体类型都在请求前拒绝,给
+    // 页面一个明确的 400。
     let mut reference_images = Vec::with_capacity(params.images.len());
     for url in &params.images {
         match crate::core::attachment::resolve_data_url(url) {
-            Some(attachment) => reference_images.push(attachment),
+            Some(attachment) => {
+                let media_type = match &attachment {
+                    crate::core::message::Attachment::Inline { media_type, .. } => media_type,
+                    crate::core::message::Attachment::Remote { .. } => unreachable!(
+                        "resolve_data_url only produces Inline attachments"
+                    ),
+                };
+                if !crate::core::attachment::VISION_FORMATS.contains(&media_type.as_str()) {
+                    return Err(GatewayError::BadRequest(format!(
+                        "参考图格式 {media_type} 不受支持:可选 {}",
+                        crate::core::attachment::VISION_FORMATS.join("/")
+                    )));
+                }
+                reference_images.push(attachment);
+            }
             None => {
                 return Err(GatewayError::BadRequest(
                     "参考图必须是 data:image/*;base64,... 形式".into(),

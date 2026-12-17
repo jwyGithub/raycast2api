@@ -11,8 +11,9 @@ const endpointLabels = {
     nano_banana_lite: 'nano_banana_lite'
 };
 
-// 图生图参考图:base64 后随请求体走 JSON,压在 2 MiB 的请求上限内留出
-// 提示词空间。超限的文件提示用户裁剪/压缩后再传。多张共享同一总额。
+// 图生图参考图:base64 后随请求体走 JSON。服务端路由上限 10 MiB,前端按
+// 单张 1.4 MB(约 1.87 MB base64)× 4 张 ≈ 7.5 MB 预算约束,留出提示词
+// 余量;超限的文件提示用户裁剪/压缩后再传。
 const MAX_REFERENCE_BYTES = 1_400_000;
 const MAX_REFERENCE_COUNT = 4;
 

@@ -28,6 +28,8 @@ pub(crate) struct ImageFixture {
     pub app: Router,
     pub posts: Arc<Mutex<Vec<Value>>>,
     pub downloads: Arc<AtomicUsize>,
+    /// ai/files 注册(POST /register)调用次数:fileId 缓存命中轮不计入。
+    pub registers: Arc<AtomicUsize>,
     pub download_started: Arc<tokio::sync::Notify>,
     pub direct: Arc<AtomicUsize>,
     servers: [tokio::task::JoinHandle<()>; 2],
@@ -148,6 +150,10 @@ impl ImageFixture {
         let get_count = downloads.clone();
         let download_started = Arc::new(tokio::sync::Notify::new());
         let notify = download_started.clone();
+        // ai/files 注册计数:fileId 缓存命中的轮次必须零注册,测试据此钉住
+        // "同图只上传一次"的契约。
+        let registers = Arc::new(AtomicUsize::new(0));
+        let register_count = registers.clone();
         let proxy = Router::new()
             .route("/models", get(|| async { Json(json!({"models":[
                 {"id":"other-draw","model":"other-draw","provider":"test","abilities":{"image_generation":{"model":IMAGE_MODEL}}},
@@ -160,6 +166,7 @@ impl ImageFixture {
             .route(
                 "/register",
                 post(move || {
+                    register_count.fetch_add(1, Ordering::Relaxed);
                     let put_url = format!("http://127.0.0.1:{proxy_port}/put");
                     async move {
                         (
@@ -230,6 +237,7 @@ impl ImageFixture {
             app,
             posts,
             downloads,
+            registers,
             download_started,
             direct,
             vision_dir,

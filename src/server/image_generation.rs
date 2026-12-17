@@ -149,18 +149,28 @@ pub(super) fn generate(
             // 参考图上传:按当前账号上传(换号重试时各自持有各自的 fileId),
             // 失败按账号重试,全部账号失败才报错 —— 与 chat 附件的静默剥图
             // 不同,带图重绘丢图等于丢任务。
+            // 每次尝试整体重赋 attachments:上一个账号的 fileId 因 ACL 绑定
+            // 对本账号无效,不能残留;部分上传失败同样不能把半个账号的 id
+            // 混进下一个尝试。
             if has_reference_images {
+                let mut ids = Vec::with_capacity(pending_references.len());
                 for upload in &pending_references {
                     let id = match state
                         .dispatcher
                         .upload_image(
-                            &client,
-                            &account,
-                            &crate::util::new_device_id(),
-                            &thread_id,
-                            &image_formats,
+                            crate::account::dispatcher::ReferenceUpload {
+                                client: &client,
+                                account: &account,
+                                device_id: &crate::util::new_device_id(),
+                                thread_id: &thread_id,
+                                image_formats: &image_formats,
+                            },
                             &upload.attachment,
-                            Some((&request_id, &input.model, &target.model)),
+                            Some(crate::account::dispatcher::ReferenceVisionLog {
+                                request_id: &request_id,
+                                requested_model: &input.model,
+                                upstream_model: &target.model,
+                            }),
                         )
                         .await
                     {
@@ -170,13 +180,11 @@ pub(super) fn generate(
                             continue 'accounts;
                         }
                     };
-                    if let Some(message) = upstream.messages.get_mut(upload.message_index) {
-                        message
-                            .content
-                            .attachments
-                            .get_or_insert_with(Vec::new)
-                            .push(crate::raycast::wire::RaycastAttachment::image(id));
-                    }
+                    ids.push(crate::raycast::wire::RaycastAttachment::image(id));
+                }
+                if let Some(message) = upstream.messages.get_mut(pending_references[0].message_index)
+                {
+                    message.content.attachments = Some(ids);
                 }
             }
             let body = serde_json::to_string(&upstream)?;

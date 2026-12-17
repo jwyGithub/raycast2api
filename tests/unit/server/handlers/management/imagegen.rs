@@ -214,8 +214,10 @@ async fn workbench_uploads_reference_images_and_references_them_on_the_wire() {
             {"id":"file-reference", "type":"file"}
         ])
     );
-    // 上传只发生一次(第二张同内容命中 fileId 缓存),没有多余的上游调用。
+    // 上传只发生一次(第二张同内容命中 fileId 缓存,注册计数 1),没有
+    // 多余的上游调用。
     assert_eq!(sent.len(), 1);
+    assert_eq!(fixture.registers.load(Ordering::Relaxed), 1, "cache hit must not re-register");
     // 参考图按识图记录落盘(便于在 Vision 管理回看本次生图用了什么图);
     // 每张参考图一行,同内容共享同一落盘文件。
     let id = events.last().unwrap().1["request_id"].as_str().unwrap();
@@ -239,5 +241,72 @@ async fn workbench_rejects_a_malformed_reference_image_upfront() {
         .await;
     let value = json_response(response, StatusCode::BAD_REQUEST).await;
     assert!(value["message"].as_str().unwrap().contains("data:image"));
+    assert!(fixture.posts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn workbench_retry_after_rotation_replaces_attachments_instead_of_stacking() {
+    let fixture = ImageFixture::new().await;
+    let state = &fixture.state;
+    let second = "other@example.com";
+    let proxy = state.accounts.usable_accounts()[0].proxy.clone();
+    state
+        .accounts
+        .upsert(
+            &serde_json::from_value(json!({
+                "user":{"email":second}, "device_id":"2".repeat(64), "access_token":"fixture"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    state.accounts.set_use_status(second, "enable").unwrap();
+    state
+        .proxies
+        .set_account_proxy_options(second, &proxy, Some(false))
+        .unwrap();
+    let image = format!("data:image/png;base64,{}", crate::test_images::PNG);
+    let events = sse_events(
+        fixture
+            .post(
+                "/v1/images/workbench/generations",
+                "test-key",
+                // 首账号 429(busy)→ 轮换 second 重试:每次尝试必须整体重赋
+                // attachments,不能把上一账号的过期 fileId 叠进 wire。
+                json!({"account":EMAIL, "model":"draw", "endpoint":"flux", "prompt":"busy", "images":[image]}),
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(events.last().unwrap().0, "completed");
+    // 两个账号各自上传一次(缓存按账号隔离,不命中对方)。
+    assert_eq!(fixture.registers.load(Ordering::Relaxed), 2);
+    let sent = fixture.posts.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    // 两个尝试的 wire 都只带 1 个引用,且来自当次上传(同 mock id,但
+    // 数量必须恰为 1 —— 叠加缺陷会让它变成 2)。
+    for attempt in sent.iter() {
+        assert_eq!(
+            attempt["messages"][0]["content"]["attachments"],
+            json!([{"id":"file-reference", "type":"file"}])
+        );
+    }
+}
+
+#[tokio::test]
+async fn workbench_rejects_unsupported_reference_formats_upfront() {
+    let fixture = ImageFixture::new().await;
+    // AVIF 能通过 data URL 解码,但不在 VISION_FORMATS 内:前置 400,
+    // 零上游调用(此前该错误要到流内选号后才报,已发 started/waiting)。
+    let avif = format!("data:image/avif;base64,{}", crate::test_images::PNG);
+    let response = fixture
+        .post(
+            "/v1/images/workbench/generations",
+            "test-key",
+            json!({"model":"draw", "endpoint":"flux", "prompt":"draw", "images":[avif]}),
+        )
+        .await;
+    let value = json_response(response, StatusCode::BAD_REQUEST).await;
+    assert!(value["message"].as_str().unwrap().contains("image/avif"));
+    assert!(value["message"].as_str().unwrap().contains("image/png"));
     assert!(fixture.posts.lock().unwrap().is_empty());
 }

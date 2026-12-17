@@ -174,7 +174,14 @@ class AccountConsole extends LitElement {
             if (!this.authenticated || this.sessionEpoch !== session) throw new Error('会话已结束。');
             return blob;
         }
-        const result = await response.json().catch(() => ({}));
+        let result = await response.json().catch(() => null);
+        if (!response.ok && result == null) {
+            // 非 JSON 错误体(axum 413 / JSON 拒绝等)带真实诊断,拍平成
+            // "请求失败 (status)" 会让用户无从下手。
+            const text = await response.text().catch(() => '');
+            throw new Error(text.trim().slice(0, 300) || '请求失败 (' + response.status + ')');
+        }
+        result = result ?? {};
         if (!this.authenticated || this.sessionEpoch !== session) throw new Error('会话已结束。');
         if (!response.ok || result.code >= 400) throw new Error(result.message || '请求失败 (' + response.status + ')');
         return result.data;

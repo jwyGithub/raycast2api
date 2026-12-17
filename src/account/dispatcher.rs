@@ -118,6 +118,23 @@ fn enrich_no_account(error: GatewayError, accounts: &AccountStore) -> GatewayErr
     }
 }
 
+/// 生图参考图上传的 vision 日志上下文;`None` = 不落盘。
+pub(crate) struct ReferenceVisionLog<'a> {
+    pub request_id: &'a str,
+    pub requested_model: &'a str,
+    pub upstream_model: &'a str,
+}
+
+/// 生图参考图上传的调用上下文:绑定传输客户端、目标账号/会话与格式白名单。
+pub(crate) struct ReferenceUpload<'a> {
+    pub client: &'a RaycastClient,
+    pub account: &'a AccountRow,
+    pub device_id: &'a str,
+    pub thread_id: &'a str,
+    /// 目标模型接受的媒体类型(abilities.vision.formats)。
+    pub image_formats: &'a [String],
+}
+
 /// 账号池 + 上游传输。克隆代价低(内部均为 `Arc`/句柄)。
 #[derive(Clone)]
 pub struct AccountDispatcher {
@@ -506,17 +523,19 @@ impl AccountDispatcher {
     /// 附件完全相同的 `ai/files` 注册 + 预签名 PUT 流程和 fileId 缓存。
     /// 返回上游文件 id。上传失败返回 Err,由调用方决定降级方式(生图场景
     /// 直接报错,不静默剥图 —— 带图重绘丢图等于丢任务)。
-    /// `vision` 为 `Some` 时按识图记录落盘(request_id / 模型名 / 账号)。
     pub(crate) async fn upload_image(
         &self,
-        client: &RaycastClient,
-        account: &AccountRow,
-        device_id: &str,
-        thread_id: &str,
-        image_formats: &[String],
+        upload: ReferenceUpload<'_>,
         attachment: &crate::core::message::Attachment,
-        vision: Option<(&str, &str, &str)>,
+        vision: Option<ReferenceVisionLog<'_>>,
     ) -> Result<String, GatewayError> {
+        let ReferenceUpload {
+            client,
+            account,
+            device_id,
+            thread_id,
+            image_formats,
+        } = upload;
         let attachment = match attachment {
             crate::core::message::Attachment::Remote { url } => {
                 let clients = client.fetch_clients(crate::proxies::Transport::Got)?;
@@ -547,16 +566,35 @@ impl AccountDispatcher {
             );
             (id, false)
         } else {
-            let id = client
+            // 401 续期对齐 send_chat:过期 token 的账号不该只烧掉一次尝试。
+            // upload_file 原样重试一次(注册+PUT 都要重走,幂等)。
+            let filename = crate::core::attachment::upload_filename(media_type, data);
+            let mut upload_account = account.clone();
+            let mut id = client
                 .upload_file(
-                    &account.access_token,
+                    &upload_account.access_token,
                     device_id,
                     thread_id,
-                    &crate::core::attachment::upload_filename(media_type, data),
+                    &filename,
                     media_type,
                     data,
                 )
-                .await?;
+                .await;
+            if let Err(GatewayError::TokenInvalid { .. }) = &id {
+                self.renew(&mut upload_account).await?;
+                let client = client.for_account(&upload_account)?;
+                id = client
+                    .upload_file(
+                        &upload_account.access_token,
+                        device_id,
+                        thread_id,
+                        &filename,
+                        media_type,
+                        data,
+                    )
+                    .await;
+            }
+            let id = id?;
             // 上传成功后写入缓存;失败仅是下一轮多传一次。
             if let Some(cache) = &self.file_cache {
                 cache.put(&account.email, thread_id, &content_hash, &id);
@@ -573,21 +611,19 @@ impl AccountDispatcher {
         };
         // Vision 日志按内容落盘,缓存命中轮与重传轮同样记录(与 chat 附件
         // 语义一致:每轮的请求记录都能看到图)。失败不阻断生图。
-        if let Some((request_id, requested_model, upstream_model)) = vision {
-            if let Some(vision) = &self.vision {
-                vision.record(crate::vision::NewVisionLog {
-                    request_id,
-                    account_email: &account.email,
-                    requested_model: Some(requested_model),
-                    upstream_model: Some(upstream_model),
-                    kind: "vision",
-                    arguments: None,
-                    media_type,
-                    data,
-                    cache_hit: !fresh,
-                    upstream_url: None,
-                });
-            }
+        if let (Some(log), Some(vision)) = (vision, &self.vision) {
+            vision.record(crate::vision::NewVisionLog {
+                request_id: log.request_id,
+                account_email: &account.email,
+                requested_model: Some(log.requested_model),
+                upstream_model: Some(log.upstream_model),
+                kind: "vision",
+                arguments: None,
+                media_type,
+                data,
+                cache_hit: !fresh,
+                upstream_url: None,
+            });
         }
         Ok(id)
     }
