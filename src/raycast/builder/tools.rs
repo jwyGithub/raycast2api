@@ -1,12 +1,13 @@
 use crate::core::tools::{ToolChoice, ToolDef};
 use serde_json::{Value, json};
 
-pub const IMAGE_TOOLS: [&str; 6] = [
+pub const IMAGE_TOOLS: [&str; 7] = [
     "gpt_image",
     "dalle",
     "stable_diffusion",
     "nano_banana",
     "flux",
+    "flux-kontext",
     "nano_banana_lite",
 ];
 

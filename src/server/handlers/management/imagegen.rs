@@ -86,6 +86,11 @@ pub struct RunParams {
     pub endpoint: String,
     /// 生图提示词。
     pub prompt: String,
+    /// 参考图(图生图):`data:<mime>;base64,<payload>` 形式的内联图片,
+    /// 可多张,按顺序挂到用户消息的 attachments;空/缺省 = 纯文生图。
+    /// 与 chat 协议同一解码路径。
+    #[serde(default)]
+    pub images: Vec<String>,
     /// 目标模型 ID(必须带生图能力)。缺省用列表里第一个。
     pub model: Option<String>,
     /// 发起账号 email。缺省用可用账号列表的第一个;账号配置了代理则
@@ -146,9 +151,23 @@ pub async fn run(
         }
     }
 
+    // 参考图解码:与 chat 协议同一入口(resolve_data_url),非 data: URL
+    // 或非图片负载在请求前就拒绝,给页面一个明确的 400。
+    let mut reference_images = Vec::with_capacity(params.images.len());
+    for url in &params.images {
+        match crate::core::attachment::resolve_data_url(url) {
+            Some(attachment) => reference_images.push(attachment),
+            None => {
+                return Err(GatewayError::BadRequest(
+                    "参考图必须是 data:image/*;base64,... 形式".into(),
+                ));
+            }
+        }
+    }
     let input = ImagePrompt {
         model: model.id.clone(),
         prompt,
+        reference_images,
     };
     let model_id = model.id.clone();
     let events = generate(

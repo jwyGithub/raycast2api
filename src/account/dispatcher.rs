@@ -502,6 +502,96 @@ impl AccountDispatcher {
         });
     }
 
+    /// 生图参考图上传(图生图工作台):按账号出口解析远程图片,走与 chat
+    /// 附件完全相同的 `ai/files` 注册 + 预签名 PUT 流程和 fileId 缓存。
+    /// 返回上游文件 id。上传失败返回 Err,由调用方决定降级方式(生图场景
+    /// 直接报错,不静默剥图 —— 带图重绘丢图等于丢任务)。
+    /// `vision` 为 `Some` 时按识图记录落盘(request_id / 模型名 / 账号)。
+    pub(crate) async fn upload_image(
+        &self,
+        client: &RaycastClient,
+        account: &AccountRow,
+        device_id: &str,
+        thread_id: &str,
+        image_formats: &[String],
+        attachment: &crate::core::message::Attachment,
+        vision: Option<(&str, &str, &str)>,
+    ) -> Result<String, GatewayError> {
+        let attachment = match attachment {
+            crate::core::message::Attachment::Remote { url } => {
+                let clients = client.fetch_clients(crate::proxies::Transport::Got)?;
+                crate::core::attachment::fetch_url(&clients, url)
+                    .await
+                    .ok_or_else(|| GatewayError::BadRequest("远程图片下载失败".into()))?
+            }
+            inline => inline.clone(),
+        };
+        let crate::core::message::Attachment::Inline { media_type, data } = &attachment else {
+            return Err(GatewayError::BadRequest("图片内容无效".into()));
+        };
+        if !image_formats.contains(media_type) {
+            return Err(GatewayError::BadRequest("模型不支持该图片格式".into()));
+        }
+        let content_hash = crate::raycast::builder::inline_identity(data);
+        // 缓存命中:同账号同会话的同一张图,零上传直接引用(真客户端每轮只
+        // 回放 fileId 的行为)。
+        let (id, fresh) = if let Some(cache) = &self.file_cache
+            && let Some(id) = cache.get(&account.email, thread_id, &content_hash)
+        {
+            crate::trace_info!(
+                "dispatcher",
+                "{} -> imagegen reference cache hit file={} bytes={}",
+                account.email,
+                id,
+                data.len()
+            );
+            (id, false)
+        } else {
+            let id = client
+                .upload_file(
+                    &account.access_token,
+                    device_id,
+                    thread_id,
+                    &crate::core::attachment::upload_filename(media_type, data),
+                    media_type,
+                    data,
+                )
+                .await?;
+            // 上传成功后写入缓存;失败仅是下一轮多传一次。
+            if let Some(cache) = &self.file_cache {
+                cache.put(&account.email, thread_id, &content_hash, &id);
+            }
+            crate::trace_info!(
+                "dispatcher",
+                "{} -> imagegen reference uploaded file={} type={} bytes={}",
+                account.email,
+                id,
+                media_type,
+                data.len()
+            );
+            (id, true)
+        };
+        // Vision 日志按内容落盘,缓存命中轮与重传轮同样记录(与 chat 附件
+        // 语义一致:每轮的请求记录都能看到图)。失败不阻断生图。
+        if let Some((request_id, requested_model, upstream_model)) = vision {
+            if let Some(vision) = &self.vision {
+                vision.record(crate::vision::NewVisionLog {
+                    request_id,
+                    account_email: &account.email,
+                    requested_model: Some(requested_model),
+                    upstream_model: Some(upstream_model),
+                    kind: "vision",
+                    arguments: None,
+                    media_type,
+                    data,
+                    cache_hit: !fresh,
+                    upstream_url: None,
+                });
+            }
+        }
+        Ok(id)
+    }
+
     async fn upload_attachments(
         &self,
         client: &RaycastClient,

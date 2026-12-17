@@ -87,9 +87,12 @@ pub(super) fn generate(
     GatewayError,
 > {
     let mut request = CanonicalRequest::new(Protocol::Images, &input.model);
-    request
-        .messages
-        .push(Message::text(Role::User, &input.prompt));
+    // 参考图挂在 canonical user 消息上:builder 的 replay/pending_uploads
+    // 机制自动识别,线上形态与真客户端一致(attachments 引用,纯文本不带
+    // 该字段)。
+    let mut message = Message::text(Role::User, &input.prompt);
+    message.attachments = input.reference_images;
+    request.messages.push(message);
     let region = state.regions.machine_identity();
     let mut upstream = build_chat_request(&request, &target.provider, &target.model, &region, true);
     pin_image_tool(&mut upstream.tools, &endpoint);
@@ -125,8 +128,15 @@ pub(super) fn generate(
             (accounts, None, true)
         }
     };
-    let body = serde_json::to_string(&upstream)?;
     let request_id = crate::log::context::current_request_id();
+    let thread_id = upstream.thread_id.clone();
+    let image_formats = std::mem::take(&mut upstream.image_formats);
+    // 参考图不在选号前上传:文件 ACL 绑定账号,fileId 必须选号后回填。
+    // wire 消息与 canonical 消息按下标一一对应(replay.rs 契约),每个
+    // pending upload 按自己的 message_index 落位。
+    let pending_references: Vec<crate::raycast::builder::PendingUpload> =
+        std::mem::take(&mut upstream.pending_uploads);
+    let has_reference_images = !pending_references.is_empty();
     Ok(async_stream::try_stream! {
         let mut last_error = GatewayError::NoAccount("no available Raycast account".into());
         'accounts: for (index, account) in accounts.into_iter().enumerate() {
@@ -136,6 +146,40 @@ pub(super) fn generate(
             let client = match state.dispatcher.client.for_account(&account) {
                 Ok(client) => client, Err(error) => { last_error = error; continue; }
             };
+            // 参考图上传:按当前账号上传(换号重试时各自持有各自的 fileId),
+            // 失败按账号重试,全部账号失败才报错 —— 与 chat 附件的静默剥图
+            // 不同,带图重绘丢图等于丢任务。
+            if has_reference_images {
+                for upload in &pending_references {
+                    let id = match state
+                        .dispatcher
+                        .upload_image(
+                            &client,
+                            &account,
+                            &crate::util::new_device_id(),
+                            &thread_id,
+                            &image_formats,
+                            &upload.attachment,
+                            Some((&request_id, &input.model, &target.model)),
+                        )
+                        .await
+                    {
+                        Ok(id) => id,
+                        Err(error) => {
+                            last_error = error;
+                            continue 'accounts;
+                        }
+                    };
+                    if let Some(message) = upstream.messages.get_mut(upload.message_index) {
+                        message
+                            .content
+                            .attachments
+                            .get_or_insert_with(Vec::new)
+                            .push(crate::raycast::wire::RaycastAttachment::image(id));
+                    }
+                }
+            }
+            let body = serde_json::to_string(&upstream)?;
             crate::trace_info!("imagegen", "generation attempt account={} endpoint={} model={} route={}", account.email, endpoint, target.model, account.proxy);
             let updates = match client.generate_image(&account.access_token, &body, &state.log, &request_id,
                     call.as_ref().map(|call| (call, account.email.as_str()))).await {

@@ -104,3 +104,56 @@ test('a late stream failure preserves the preview until reset', async () => {
     assert.equal(panel.preview, '');
     assert.equal(panel.failure, '');
 });
+
+test('selected reference images ride the request as data URLs and clear on demand', async () => {
+    const { panel, calls, send } = workbench();
+    const first = 'data:image/png;base64,AAAA';
+    const second = 'data:image/jpeg;base64,BBBB';
+    panel.references = [first, second];
+    const run = panel.generate();
+    assert.deepEqual({ ...calls[0].body }, {
+        prompt: 'draw', model: 'draw', endpoint: 'flux', account: 'artist@example.com', effort: 'high', images: [first, second]
+    });
+    await send('started', {});
+    await send('completed', { image_url, request_id: 'abc', endpoint: 'flux', model: 'draw', account: 'artist@example.com', total_cost_usd: 0.25 });
+    await run;
+    assert.match(panel.render(), /参考图/);
+    // 全部移除后请求体不再携带 images 字段。
+    panel.references = [];
+    panel.prompt = 'draw again';
+    const next = panel.generate();
+    assert.ok(!('images' in calls[1].body));
+    await send('started', {});
+    await send('completed', { image_url, request_id: 'abc', endpoint: 'flux', model: 'draw', account: 'artist@example.com', total_cost_usd: 0.25 });
+    await next;
+});
+
+test('removing one reference keeps the others and the wire order follows the panel order', async () => {
+    const { panel, calls, send } = workbench();
+    panel.references = ['data:image/png;base64,A', 'data:image/png;base64,B', 'data:image/png;base64,C'];
+    panel.removeReference(1);
+    assert.deepEqual(panel.references, ['data:image/png;base64,A', 'data:image/png;base64,C']);
+    const run = panel.generate();
+    assert.deepEqual(calls[0].body.images, ['data:image/png;base64,A', 'data:image/png;base64,C']);
+    await send('started', {});
+    await send('completed', { image_url, request_id: 'abc', endpoint: 'flux', model: 'draw', account: 'artist@example.com', total_cost_usd: 0.25 });
+    await run;
+});
+
+test('oversized, non-image or over-count files are rejected before any request', async () => {
+    const { panel, calls } = workbench();
+    const limit = 1_400_000;
+    await panel.pickReference({ target: { files: [{ type: 'image/png', size: limit + 1 }], value: '' } });
+    assert.equal(panel.references.length, 0);
+    assert.equal(calls.length, 0);
+    await panel.pickReference({ target: { files: [{ type: 'text/plain', size: 10 }], value: '' } });
+    assert.equal(panel.references.length, 0);
+    assert.equal(calls.length, 0);
+    // 张数上限:已满 4 张后再选直接拒绝,已选内容不动(沙箱 Array 不同源,
+    // 比较用 JSON 序列化而不是 deepEqual)。
+    panel.references = ['d1', 'd2', 'd3', 'd4'];
+    await panel.pickReference({ target: { files: [{ type: 'image/png', size: 10 }], value: '' } });
+    assert.equal(JSON.stringify(panel.references), JSON.stringify(['d1', 'd2', 'd3', 'd4']));
+    assert.equal(calls.length, 0);
+});
+

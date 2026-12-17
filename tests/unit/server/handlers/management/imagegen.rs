@@ -1,4 +1,5 @@
-use crate::test_images::{EMAIL, ImageFixture, sse_events};
+use crate::test_images::{EMAIL, ImageFixture, json_response, sse_events};
+use axum::http::StatusCode;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -182,4 +183,61 @@ async fn workbench_reports_account_retry_before_generation() {
     );
     assert_eq!(events.last().unwrap().0, "completed");
     assert_eq!(fixture.posts.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn workbench_uploads_reference_images_and_references_them_on_the_wire() {
+    let fixture = ImageFixture::new().await;
+    let state = &fixture.state;
+    let image = format!("data:image/png;base64,{}", crate::test_images::PNG);
+    let events = sse_events(
+        fixture
+            .post(
+                "/v1/images/workbench/generations",
+                "test-key",
+                // 两张参考图(同内容重复一张,缓存必然命中第二张):wire 上
+                // 按顺序带两个 fileId,共享同一用户消息。
+                json!({"model":"draw", "endpoint":"flux", "prompt":"edit this", "images":[image, image]}),
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(events.last().unwrap().0, "completed", "{events:?}");
+    // 上游请求:参考图以 attachments 引用进入用户消息,文本保持纯 text。
+    let sent = fixture.posts.lock().unwrap();
+    let message = &sent[0]["messages"][0];
+    assert_eq!(message["content"]["text"], "edit this");
+    assert_eq!(
+        message["content"]["attachments"],
+        json!([
+            {"id":"file-reference", "type":"file"},
+            {"id":"file-reference", "type":"file"}
+        ])
+    );
+    // 上传只发生一次(第二张同内容命中 fileId 缓存),没有多余的上游调用。
+    assert_eq!(sent.len(), 1);
+    // 参考图按识图记录落盘(便于在 Vision 管理回看本次生图用了什么图);
+    // 每张参考图一行,同内容共享同一落盘文件。
+    let id = events.last().unwrap().1["request_id"].as_str().unwrap();
+    let rows = state
+        .vision
+        .list((1, 10), Some("vision"), Some(EMAIL), Some(id))
+        .unwrap();
+    assert_eq!(rows.total, 2);
+    assert_eq!(rows.items[0].media_type, "image/png");
+}
+
+#[tokio::test]
+async fn workbench_rejects_a_malformed_reference_image_upfront() {
+    let fixture = ImageFixture::new().await;
+    let response = fixture
+        .post(
+            "/v1/images/workbench/generations",
+            "test-key",
+            json!({"model":"draw", "endpoint":"flux", "prompt":"draw", "images":["https://example.com/a.png"]}),
+        )
+        .await;
+    let value = json_response(response, StatusCode::BAD_REQUEST).await;
+    assert!(value["message"].as_str().unwrap().contains("data:image"));
+    assert!(fixture.posts.lock().unwrap().is_empty());
 }

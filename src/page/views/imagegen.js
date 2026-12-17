@@ -7,8 +7,14 @@ const endpointLabels = {
     stable_diffusion: 'stable_diffusion（SD 3.5 Large）',
     nano_banana: 'nano_banana',
     flux: 'flux',
+    'flux-kontext': 'flux-kontext（图像编辑）',
     nano_banana_lite: 'nano_banana_lite'
 };
+
+// 图生图参考图:base64 后随请求体走 JSON,压在 2 MiB 的请求上限内留出
+// 提示词空间。超限的文件提示用户裁剪/压缩后再传。多张共享同一总额。
+const MAX_REFERENCE_BYTES = 1_400_000;
+const MAX_REFERENCE_COUNT = 4;
 
 const stages = {
     submitting: '正在提交请求',
@@ -75,6 +81,7 @@ class ImageGenPanel extends LitElement {
         effort: { state: true },
         account: { state: true },
         prompt: { state: true },
+        references: { state: true },
         generating: { state: true },
         stage: { state: true },
         elapsed: { state: true },
@@ -94,6 +101,7 @@ class ImageGenPanel extends LitElement {
             effort: '',
             account: '',
             prompt: '',
+            references: [],
             generating: false,
             stage: '',
             elapsed: 0,
@@ -140,6 +148,42 @@ class ImageGenPanel extends LitElement {
         const found = this.accounts.find(a => a.email === email);
         if (!found) return email;
         return found.proxy === 'direct' ? email : `${email}（${found.proxy}）`;
+    }
+    /** 选择参考图(可多选):逐个读为 data URL;单文件超限或张数超限
+        直接拒绝新图,已选的保持不动。 */
+    async pickReference(event) {
+        const files = [...(event.target.files || [])];
+        event.target.value = '';
+        if (!files.length) return;
+        const next = [...this.references];
+        for (const file of files) {
+            if (!file.type.startsWith('image/')) {
+                message('参考图必须是图片文件。');
+                continue;
+            }
+            if (file.size > MAX_REFERENCE_BYTES) {
+                message(`参考图不能超过 ${(MAX_REFERENCE_BYTES / 1024 / 1024).toFixed(1)} MB，请先压缩。`);
+                continue;
+            }
+            if (next.length >= MAX_REFERENCE_COUNT) {
+                message(`最多 ${MAX_REFERENCE_COUNT} 张参考图。`);
+                break;
+            }
+            const reader = new FileReader();
+            const dataUrl = await new Promise((resolve, reject) => {
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(new Error('读取图片失败。'));
+                reader.readAsDataURL(file);
+            }).catch(error => {
+                message(error.message || '读取图片失败。');
+                return '';
+            });
+            if (dataUrl) next.push(dataUrl);
+        }
+        this.references = next;
+    }
+    removeReference(index) {
+        this.references = this.references.filter((_, at) => at !== index);
     }
     stop() {
         clearInterval(this.timer);
@@ -188,6 +232,7 @@ class ImageGenPanel extends LitElement {
             const response = await this.request('workbench/generations', {
                 endpoint: this.endpoint,
                 prompt: this.prompt.trim(),
+                ...(this.references.length ? { images: this.references } : {}),
                 ...(this.model ? { model: this.model } : {}),
                 ...(this.effort ? { effort: this.effort } : {}),
                 ...(this.account ? { account: this.account } : {})
@@ -293,12 +338,45 @@ class ImageGenPanel extends LitElement {
                             @select-change=${e => (this.endpoint = e.detail.value)}
                         ></ui-select>
                     </div>
+                    <div class="grid gap-1.5">
+                        <span class="text-xs text-muted">参考图（可选，图生图，最多 ${MAX_REFERENCE_COUNT} 张）</span>
+                        <div class="flex items-center gap-2">
+                            <label
+                                class="h-9 shrink-0 cursor-pointer rounded-lg border border-line px-3 text-[13px] leading-9 select-none ${busy || this.references.length >= MAX_REFERENCE_COUNT ? 'pointer-events-none opacity-40' : ''}"
+                            >
+                                ${this.references.length ? '再加一张' : '选择图片'}
+                                <input
+                                    type="file"
+                                    accept="image/*"
+                                    multiple
+                                    class="hidden"
+                                    ?disabled=${busy}
+                                    @change=${e => this.pickReference(e)}
+                                />
+                            </label>
+                            ${this.references.map((src, index) => html`<span class="relative shrink-0">
+                                <img
+                                    src=${src}
+                                    alt="参考图 ${index + 1}"
+                                    title="参考图 ${index + 1}"
+                                    class="h-9 w-9 rounded object-cover"
+                                />
+                                <button
+                                    type="button"
+                                    aria-label="移除参考图 ${index + 1}"
+                                    class="absolute -right-1.5 -top-1.5 grid size-4 place-items-center rounded-full bg-slate-600 text-[10px] leading-none text-white ${busy ? 'pointer-events-none opacity-40' : ''}"
+                                    ?disabled=${busy}
+                                    @click=${() => this.removeReference(index)}
+                                >×</button>
+                            </span>`)}
+                        </div>
+                    </div>
                     <div class="flex flex-1 flex-col gap-1.5">
                         <label for="imagegen-prompt" class="text-xs text-muted">生图提示词</label>
                         <textarea
                             id="imagegen-prompt"
                             class="min-h-28 w-full flex-1 resize-none rounded-lg border border-line bg-white px-3 py-2 text-[13px] leading-5"
-                            placeholder="描述要生成的图片…"
+                            placeholder=${this.references.length ? '描述要如何改编参考图…' : '描述要生成的图片…'}
                             .value=${this.prompt}
                             ?disabled=${busy}
                             @input=${e => (this.prompt = e.target.value)}

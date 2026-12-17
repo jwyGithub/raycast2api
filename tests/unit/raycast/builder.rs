@@ -321,6 +321,7 @@ fn image_generation_remote_tool_injection_follows_model_ability() {
             {"type": "remote_tool", "name": "stable_diffusion"},
             {"type": "remote_tool", "name": "nano_banana"},
             {"type": "remote_tool", "name": "flux"},
+            {"type": "remote_tool", "name": "flux-kontext"},
             {"type": "remote_tool", "name": "nano_banana_lite"}
         ])
     );

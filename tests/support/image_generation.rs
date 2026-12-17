@@ -156,6 +156,22 @@ impl ImageFixture {
                 {"id":"disabled","model":"disabled","provider":"test","abilities":{"image_generation":{"enabled":false,"model":"gpt-image-disabled"}}}
             ]})) }))
             .route("/generate", post(generate))
+            .route("/put", axum::routing::any(|| async { StatusCode::OK }))
+            .route(
+                "/register",
+                post(move || {
+                    let put_url = format!("http://127.0.0.1:{proxy_port}/put");
+                    async move {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "id":"file-reference",
+                                "direct_upload":{"url":put_url,"headers":{}}
+                            })),
+                        )
+                    }
+                }),
+            )
             .route("/json", get(|| async { Json(json!({"countryCode":"US","timezone":"America/New_York"})) }))
             .route("/{file}", get(move |axum::extract::Path(file): axum::extract::Path<String>| {
                 get_count.fetch_add(1, Ordering::Relaxed);
@@ -183,6 +199,7 @@ impl ImageFixture {
         inner.dispatcher = inner.dispatcher.clone().with_vision(inner.vision.clone());
         inner.dispatcher.client.models_url = Some(format!("http://{origin}/models"));
         inner.dispatcher.client.chat_url = Some(format!("http://{origin}/generate"));
+        inner.dispatcher.client.files_url = Some(format!("http://{origin}/register"));
         inner
             .accounts
             .upsert(

@@ -51,6 +51,10 @@ impl GenerateRequest {
                 ));
             }
         }
-        Ok(ImagePrompt { model, prompt })
+        Ok(ImagePrompt {
+            model,
+            prompt,
+            reference_images: Vec::new(),
+        })
     }
 }
