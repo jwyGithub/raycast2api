@@ -99,6 +99,8 @@ async fn managed_images_use_authorized_model_and_settle_only_once_after_download
     let args: Value = serde_json::from_str(vision.items[0].arguments.as_deref().unwrap()).unwrap();
     assert_eq!(args["via"], "images");
     assert_eq!(args["upstream_arguments"]["size"], 1);
+    assert_eq!(args["upstream_calls"][0]["arguments"]["size"], 1);
+    assert_eq!(args["upstream_calls"][0]["status"], "completed");
     let log = state.log.detail(&row.request_id).unwrap();
     assert!(log.response_text.unwrap().contains("future_field"));
     assert!(log.upstream_json.unwrap().contains("gpt_image"));

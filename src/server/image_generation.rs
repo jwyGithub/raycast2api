@@ -323,6 +323,9 @@ pub(super) fn generate(
                             if let Some(raw) = &generation.arguments {
                                 arguments["upstream_arguments"] = serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.clone()));
                             }
+                            if !generation.calls.is_empty() {
+                                arguments["upstream_calls"] = json!(generation.calls);
+                            }
                             let (image_url, image) = if let Some(url) = current_preview.take() {
                                 state.vision.finish_generation(&request_id, &arguments.to_string());
                                 (format!("/v1/vision/images/{}", previews[&url]), None)

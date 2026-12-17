@@ -45,6 +45,10 @@ pub(crate) struct Frame {
     pub ping: bool,
     pub raw_usage: Option<Value>,
     pub image_arguments: Option<String>,
+    /// `tool_calls` 帧里该生图调用的 id,与 `image_arguments` 同时出现。
+    pub image_call_id: Option<String>,
+    /// 生图工具失败帧 `(call id, 提示文本)`,例如内容安全拦截。
+    pub tool_failed: Option<(String, String)>,
 }
 
 pub(crate) fn parse_frame(payload: &str, notifications: &mut Vec<String>) -> Frame {
@@ -53,6 +57,9 @@ pub(crate) fn parse_frame(payload: &str, notifications: &mut Vec<String>) -> Fra
     };
     let raw_usage = value.get("usage").filter(|v| v.is_object()).cloned();
     let image_arguments = image_arguments(&value);
+    let image_call_id =
+        image_call(&value).and_then(|call| call.get("id")?.as_str().map(str::to_owned));
+    let tool_failed = tool_failed(&value);
     let ping = value.get("notification_type").and_then(Value::as_str) == Some("ping");
     let events = serde_json::from_value(value)
         .map(|data| events_from_data(data, notifications))
@@ -62,6 +69,8 @@ pub(crate) fn parse_frame(payload: &str, notifications: &mut Vec<String>) -> Fra
         ping,
         raw_usage,
         image_arguments,
+        image_call_id,
+        tool_failed,
     }
 }
 
@@ -254,21 +263,38 @@ pub fn extract_image_tool_arguments(payload: &str) -> Option<String> {
     image_arguments(&value)
 }
 
-fn image_arguments(value: &Value) -> Option<String> {
+fn image_call(value: &Value) -> Option<&Value> {
     if value.get("notification_type")?.as_str()? != "tool_calls" {
         return None;
     }
-    value
-        .get("tool_calls")?
-        .as_array()?
-        .iter()
-        .find(|call| {
-            let name = call.get("name").and_then(|n| n.as_str());
-            name.is_some_and(|name| IMAGE_TOOLS.contains(&name))
-        })
-        .and_then(|call| call.get("arguments"))
-        .and_then(|arguments| arguments.as_str())
+    value.get("tool_calls")?.as_array()?.iter().find(|call| {
+        let name = call.get("name").and_then(|n| n.as_str());
+        name.is_some_and(|name| IMAGE_TOOLS.contains(&name))
+    })
+}
+
+fn image_arguments(value: &Value) -> Option<String> {
+    image_call(value)?
+        .get("arguments")?
+        .as_str()
         .map(str::to_owned)
+}
+
+/// `notification_type:"tool_failed"` + `image_generation:true` → `(call id, notification)`.
+fn tool_failed(value: &Value) -> Option<(String, String)> {
+    if value.get("notification_type")?.as_str()? != "tool_failed"
+        || !value.get("image_generation")?.as_bool()?
+    {
+        return None;
+    }
+    Some((
+        value.get("id")?.as_str()?.to_owned(),
+        value
+            .get("notification")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    ))
 }
 
 /// Pull a bare usage object out of a raw SSE payload that arrived *after* the

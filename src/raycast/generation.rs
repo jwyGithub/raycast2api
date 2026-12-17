@@ -32,6 +32,9 @@ pub(crate) struct Generation {
     pub text: String,
     pub usage: Option<Value>,
     pub arguments: Option<String>,
+    /// 上游本轮按顺序发起的全部生图工具调用 `{id, arguments, status, error?}`;
+    /// 模型被拦截后会自行改写重试,`arguments` 只保留最后一次。
+    pub calls: Vec<Value>,
     pub finished: bool,
     pub attempt: Option<Arc<Attempt>>,
 }
@@ -155,7 +158,18 @@ fn read_generation<'a>(
                     let frame = parse_frame(&payload, &mut notifications);
                     if let Some(usage) = frame.raw_usage { result.observe_usage(usage, attempt.as_deref()); }
                     if workbench && frame.ping { yield Ok(ImageUpdate::Ping); }
+                    if let Some((id, message)) = frame.tool_failed
+                        && let Some(call) = result.calls.iter_mut().find(|call| call["id"] == id)
+                    {
+                        call["status"] = "failed".into();
+                        call["error"] = message.into();
+                    }
                     if let Some(args) = frame.image_arguments {
+                        result.calls.push(serde_json::json!({
+                            "id": frame.image_call_id,
+                            "arguments": serde_json::from_str(&args).unwrap_or_else(|_| Value::String(args.clone())),
+                            "status": "started",
+                        }));
                         result.arguments = Some(args);
                         if workbench { yield Ok(ImageUpdate::Preparing); }
                     }
@@ -168,6 +182,9 @@ fn read_generation<'a>(
                             CanonicalEvent::ImageGenerated { url } if failure.is_none() => {
                                 result.created = crate::util::unix_secs();
                                 result.urls.push(url.clone());
+                                if let Some(call) = result.calls.iter_mut().rev().find(|call| call["status"] == "started") {
+                                    call["status"] = "completed".into();
+                                }
                                 yield Ok(ImageUpdate::Available(url));
                             }
                             CanonicalEvent::Finish { .. } => result.finished = true,

@@ -66,6 +66,8 @@ async fn dashboard_sends_and_downloads_via_selected_proxy_and_preserves_usage() 
     assert_eq!(rows.total, 1);
     let args: Value = serde_json::from_str(rows.items[0].arguments.as_deref().unwrap()).unwrap();
     assert_eq!(args["upstream_arguments"]["size"], 1);
+    assert_eq!(args["upstream_calls"][0]["arguments"]["size"], 1);
+    assert_eq!(args["upstream_calls"][0]["status"], "completed");
     state.vision.delete(rows.items[0].id).unwrap();
     // A second eligible account must not regenerate a result after the download fails.
     let second = "other@example.com";

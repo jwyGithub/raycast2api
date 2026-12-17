@@ -270,3 +270,18 @@ fn empty_references_payload_keeps_web_search_marker() {
         matches!(events.as_slice(), [CanonicalEvent::WebSearchReferences(refs)] if refs.is_empty())
     );
 }
+
+#[test]
+fn image_tool_failed_frame_is_extracted_with_call_id() {
+    let mut notes = Vec::new();
+    let frame = parse_frame(
+        r#"{"notification":"blocked","notification_type":"tool_failed","id":"call_1","image_generation":true,"text":""}"#,
+        &mut notes,
+    );
+    assert_eq!(frame.tool_failed, Some(("call_1".into(), "blocked".into())));
+    let frame = parse_frame(
+        r#"{"notification_type":"tool_calls","tool_calls":[{"name":"gpt_image","arguments":"{}","id":"call_2"}]}"#,
+        &mut notes,
+    );
+    assert_eq!(frame.image_call_id.as_deref(), Some("call_2"));
+}
