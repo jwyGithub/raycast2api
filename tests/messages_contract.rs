@@ -786,6 +786,91 @@ fn incomplete_finish_reasons_map_to_messages_stop_reasons() {
 }
 
 #[test]
+fn late_thought_signature_is_dropped_not_reopened_as_empty_block() {
+    // Upstream (observed 2026-12-17 on gemini-4-neon text and vision turns)
+    // rides the thought_signature on the terminating empty payload, after the
+    // text block has closed. Reopening a thinking block there appends a
+    // signature-only block that Claude Code persists as a phantom "Thinking"
+    // fold on a finished reply — the encoder must drop it instead.
+    let mut encoder = StreamEncoder::new();
+
+    let text = encoder.push(CanonicalEvent::TextDelta("answer".into()));
+    assert_eq!(text[0].data["content_block"]["type"], "text");
+
+    // Signature with no block open: dropped, no frames.
+    assert!(
+        encoder
+            .push(CanonicalEvent::ThoughtSignature("late-sig".into()))
+            .is_empty()
+    );
+
+    // Signature while a TEXT block is open: also dropped (Anthropic only
+    // attaches signatures to thinking blocks).
+    let _ = encoder.push(CanonicalEvent::TextDelta(" more".into()));
+    assert!(
+        encoder
+            .push(CanonicalEvent::ThoughtSignature("late-sig-2".into()))
+            .is_empty()
+    );
+
+    // The stream must end as a plain text message — no trailing thinking block.
+    let _ = encoder.push(CanonicalEvent::Finish {
+        reason: FinishReason::Stop,
+        usage: Usage::default(),
+    });
+    let closing = encoder.finalize();
+    assert_eq!(
+        events(&closing),
+        ["content_block_stop", "message_delta", "message_stop"]
+    );
+}
+
+#[test]
+fn thought_signature_rides_open_thinking_block() {
+    // The legitimate shape: reasoning delta opens the thinking block, the
+    // signature (same or later payload, block still open) attaches to it.
+    let mut encoder = StreamEncoder::new();
+
+    let think = encoder.push(CanonicalEvent::ReasoningDelta("pondering".into()));
+    assert_eq!(think[0].data["content_block"]["type"], "thinking");
+
+    let sig = encoder.push(CanonicalEvent::ThoughtSignature("sig-1".into()));
+    assert_eq!(events(&sig), ["content_block_delta"]);
+    assert_eq!(
+        sig[0].data["delta"],
+        json!({ "type": "signature_delta", "signature": "sig-1" })
+    );
+
+    // Text then closes the thinking block and continues as usual.
+    let text = encoder.push(CanonicalEvent::TextDelta("answer".into()));
+    assert_eq!(
+        events(&text),
+        [
+            "content_block_stop",
+            "content_block_start",
+            "content_block_delta"
+        ]
+    );
+}
+
+#[test]
+fn same_payload_reasoning_then_signature_opens_block_before_sig() {
+    // Parser emits ReasoningDelta before ThoughtSignature for the same payload
+    // (the delta must open the thinking block the signature attaches to).
+    // Replaying the event pair through the encoder yields the delta then the
+    // signature on the SAME open block index — no second block.
+    let mut encoder = StreamEncoder::new();
+    let think = encoder.push(CanonicalEvent::ReasoningDelta("thought".into()));
+    let sig = encoder.push(CanonicalEvent::ThoughtSignature("sig".into()));
+
+    assert_eq!(think[0].data["index"], 0);
+    assert_eq!(sig[0].data["index"], 0);
+    assert_eq!(events(&think), ["content_block_start", "content_block_delta"]);
+    assert_eq!(events(&sig), ["content_block_delta"]);
+    assert_eq!(sig[0].data["delta"]["type"], "signature_delta");
+}
+
+#[test]
 fn web_search_references_render_as_server_tool_blocks() {
     // Anthropic's hosted-web-search shape: one `server_tool_use` block (the
     // search) followed by its `web_search_tool_result` (the citations), both

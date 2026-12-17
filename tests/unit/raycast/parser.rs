@@ -200,6 +200,23 @@ fn reasoning_and_signature_events() {
 }
 
 #[test]
+fn same_payload_signature_comes_after_reasoning_delta() {
+    // The Anthropic encoder can only attach a signature to an OPEN thinking
+    // block, so for a payload carrying both the delta must be emitted first
+    // (observed: gemini-4-neon imagegen workbench payloads ride
+    // extra_content.openai.thought_signature next to reasoning text).
+    let events = parse_events(
+        r#"{"reasoning":"thought","text":"","extra_content":{"openai":{"thought_signature":"sig"}}}"#,
+        &mut Vec::new(),
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [CanonicalEvent::ReasoningDelta(t), CanonicalEvent::ThoughtSignature(s)]
+            if t == "thought" && s == "sig"
+    ));
+}
+
+#[test]
 fn finish_with_usage() {
     let events = parse_events(
         r#"{"text":"","finish_reason":"stop","usage":{"input_tokens":5,"output_tokens":7,"cached_tokens":1}}"#,

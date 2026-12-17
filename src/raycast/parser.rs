@@ -154,11 +154,6 @@ fn events_from_data(data: RaycastSseData, notifications: &mut Vec<String>) -> Ve
 
     let mut events = Vec::new();
 
-    // Reasoning end delivers the thought signature (with empty reasoning/text).
-    if let Some(signature) = data.thought_signature() {
-        events.push(CanonicalEvent::ThoughtSignature(signature));
-    }
-
     if let Some(url) = data.image.as_deref()
         && !url.is_empty()
     {
@@ -172,6 +167,16 @@ fn events_from_data(data: RaycastSseData, notifications: &mut Vec<String>) -> Ve
         && !reasoning.is_empty()
     {
         events.push(CanonicalEvent::ReasoningDelta(reasoning.to_string()));
+    }
+
+    // Reasoning end delivers the thought signature. Emitted AFTER this
+    // payload's reasoning delta: the Anthropic encoder can only attach a
+    // signature to an open thinking block, so the delta must open the block
+    // first. A signature on a payload with no reasoning (the terminating
+    // empty frame, after every content block has closed) reaches the encoder
+    // with nothing open and is dropped there — replay doesn't need it.
+    if let Some(signature) = data.thought_signature() {
+        events.push(CanonicalEvent::ThoughtSignature(signature));
     }
 
     // Web-search citations ride their own payload (`{references:[...], text:""}`)

@@ -202,6 +202,15 @@ pub struct SseFrame {
 /// `content_block_start` / `content_block_stop`, so the encoder tracks which
 /// block (if any) is currently open and closes it before opening the next of a
 /// different kind. Whole tool calls open, fill, and close a block in one step.
+///
+/// Thought signatures are only deliverable while a thinking block is open:
+/// Anthropic attaches `signature_delta` to a thinking block, and emitting one
+/// standalone would force the encoder to open a signature-only thinking block
+/// AFTER the text block — a tail block Claude Code persists as an empty
+/// "Thinking" fold that never resolves (observed 2026-12-17; upstream sends
+/// the signature on the terminating empty payload after all text closed).
+/// The signature is dropped in that position — replay doesn't need it (see
+/// `raycast::builder::messages`: the backend never validates it).
 #[derive(Debug)]
 pub struct StreamEncoder {
     next_index: u64,
@@ -271,10 +280,16 @@ impl StreamEncoder {
                 frames
             }
             CanonicalEvent::ThoughtSignature(signature) => {
-                let mut frames = self.ensure_block("thinking");
-                frames
-                    .push(self.delta(json!({ "type": "signature_delta", "signature": signature })));
-                frames
+                // Deliverable only while a thinking block is open — see the
+                // struct doc. A signature arriving after the thinking block
+                // closed (the terminating empty payload) would otherwise
+                // reopen a thinking block and append a phantom "Thinking"
+                // fold to an already-finished reply; drop it instead.
+                if self.open == Some("thinking") {
+                    vec![self.delta(json!({ "type": "signature_delta", "signature": signature }))]
+                } else {
+                    Vec::new()
+                }
             }
             CanonicalEvent::TextDelta(text) => {
                 let mut frames = self.ensure_block("text");
