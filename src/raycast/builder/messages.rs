@@ -146,10 +146,12 @@ pub(super) fn derive_message_id(messages: &[Message]) -> String {
 /// 452KB request let it pass verbatim). Neither official client replays it
 /// either — the Raycast app drops it across turns, Codex even mid-loop — and
 /// the Raycast backend never validates `thought_signature` on replay (both
-/// captures succeed with signatures entirely absent). The signature therefore
-/// rides only on the terminal assistant message of the CURRENT turn, where it
-/// keeps the tool round-trip alive; a naive "keep the loop after the last
-/// user message" gate failed because client-adjacent user texts like
+/// captures succeed with signatures entirely absent). The signature is
+/// therefore best-effort: whatever the client echoes back rides only on the
+/// terminal assistant message of the CURRENT turn (the captured wire shape).
+/// The gateway's own Messages stream drops late signatures (`StreamEncoder`),
+/// so clients may legitimately send none. A naive "keep the loop after the
+/// last user message" gate failed because client-adjacent user texts like
 /// "Tool loaded." (emitted alongside tool results) masquerade as a new turn.
 ///
 /// Image attachments: the newest [`super::replay::IMAGE_REPLAY_LIMIT`] attachment identities

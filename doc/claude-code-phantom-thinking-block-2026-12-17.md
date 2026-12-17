@@ -75,7 +75,7 @@ stored: thinking[len=0,sig=67]    ← 幻影块持久化实证
 ```
 上游终止帧: {"text":"","finish_reason":"STOP","extra_content":{"google":{"thought_signature":X}}}
    ↓ parser
-events = [Finish(带 usage 但帧序在签名后), ThoughtSignature(X)]     ← 内容块早已关闭
+events = [ThoughtSignature(X), Finish(带 usage)]     ← 签名在 Finish 之前发出，但内容块早已关闭
    ↓ StreamEncoder(修复前)
 ensure_block("thinking") → close(text@1) → start(thinking@2, 空块) → signature_delta → (finalize) stop
    ↓ Claude Code
@@ -124,6 +124,7 @@ CanonicalEvent::ThoughtSignature(signature) => {
 | `thought_signature_rides_open_thinking_block`（messages_contract） | thinking 块开时 `signature_delta` 正常发出，text 关块继续 |
 | `same_payload_reasoning_then_signature_opens_block_before_sig`（messages_contract） | 同帧对经编码器后 delta 与签名同块同 index |
 | `same_payload_signature_comes_after_reasoning_delta`（unit/raycast/parser） | parser 同帧顺序：ReasoningDelta → ThoughtSignature |
+| `gemini_vision_capture_replays_without_phantom_tail_thinking_block`（messages_contract） | `01MA1QSGWPB4` 帧序经 parser + 编码器端到端回放，块序为 thinking@0 → text@1，无 @2 |
 
 全套 412 passed / 0 failed。
 

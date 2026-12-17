@@ -865,9 +865,57 @@ fn same_payload_reasoning_then_signature_opens_block_before_sig() {
 
     assert_eq!(think[0].data["index"], 0);
     assert_eq!(sig[0].data["index"], 0);
-    assert_eq!(events(&think), ["content_block_start", "content_block_delta"]);
+    assert_eq!(
+        events(&think),
+        ["content_block_start", "content_block_delta"]
+    );
     assert_eq!(events(&sig), ["content_block_delta"]);
     assert_eq!(sig[0].data["delta"]["type"], "signature_delta");
+}
+
+#[test]
+fn gemini_vision_capture_replays_without_phantom_tail_thinking_block() {
+    // Frame order of captured request 01MA1QSGWPB4 (gemini vision turn):
+    // reasoning increments -> text -> terminating empty frame carrying the
+    // top-level extra_content signature. Pre-fix block order was
+    // thinking@0 -> text@1 -> thinking@2 (phantom); it must stay 0 -> 1.
+    let frames = [
+        r#"{"reasoning":"look","text":""}"#,
+        r#"{"reasoning":"ing","text":""}"#,
+        r#"{"text":"a cat"}"#,
+        r#"{"text":"","finish_reason":"STOP","extra_content":{"google":{"thought_signature":"sig"}},"usage":{"prompt_tokens":1,"completion_tokens":1}}"#,
+    ];
+
+    let mut encoder = StreamEncoder::new();
+    let mut out = Vec::new();
+    for frame in frames {
+        for event in raycast2api::raycast::parser::parse_events(frame, &mut Vec::new()) {
+            out.extend(encoder.push(event));
+        }
+    }
+    out.extend(encoder.finalize());
+
+    let starts: Vec<_> = out
+        .iter()
+        .filter(|f| f.event == "content_block_start")
+        .map(|f| {
+            (
+                f.data["index"].as_u64().unwrap(),
+                f.data["content_block"]["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [(0, "thinking".to_string()), (1, "text".to_string())]
+    );
+    assert!(
+        out.iter()
+            .all(|f| f.data["delta"]["type"] != "signature_delta")
+    );
 }
 
 #[test]
