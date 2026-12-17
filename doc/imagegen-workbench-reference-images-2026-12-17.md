@@ -135,22 +135,28 @@ fail-open)、工作台下拉选不了。
 | 决策 | 理由 |
 | --- | --- |
 | `images` 复数数组而非单 `image` | 底层管道本来就是 `Vec`,多张零边际成本;用户需求明确含"多图融合"场景 |
-| 前端 4 张上限、单张 1.4MB | 请求体走 JSON + base64,management 路由 2MiB 上限(`MAX_BODY_BYTES`);4×1.4MB≈5.6MB 超限,但 base64 后逐张独立校验,实际按 2MiB 兜底 413 —— 上限是软引导,硬墙在服务端 |
+| 前端 4 张上限、单张 1.4MB;路由上限 10MiB | 4×1.4MB base64 ≈ 7.5MB,路由级 `MAX_BODY_BYTES`(限流与日志捕获单一来源)取 10MiB 余量;管理端点低并发,放大安全 |
 | 参考图按识图记 Vision 日志 | 与 chat 附件语义一致(每轮记录都能看到图);用户可在控制台回看每次生图用了什么参考图 |
 | fileId 缓存键沿用 (email, thread_id, content_hash) | thread_id 由首条 user 消息派生,生图请求同 prompt 稳定;同图重绘零重传 |
 | `flux-kontext` 的 label 标"图像编辑" | 提示用户该端点的适用场景;实际能力未抓包验证(§7) |
+| 每次账号尝试整体重赋 attachments | 上一个账号的 fileId ACL 绑定该账号,重试叠加会让 wire 带着对本账号无效的引用(评审 H1,已修并有回归测试) |
+| 上传路径 401 原地续期重试一次 | 对齐 send_chat:过期 token 不烧整个池的轮换(评审 M1,已修) |
+| 不支持的媒体类型前置 400 | avif 等在解码时已知,不必等流内选号后才报;错误信息列出可选格式(评审 M2,已修) |
 
 ## 5. 验证
 
 | 验证 | 结果 |
 | --- | --- |
-| `cargo test`(全量,16 个 suite) | 0 failed;新增 2 个 workbench 测试,builder 注入断言补 `flux-kontext` |
-| `node --test tests/imagegen_panel.test.cjs` | 6/6(原 3 + 新 3) |
-| 交叉核对脚本 | `endpointLabels` key 与 `IMAGE_TOOLS` 完全一致 |
+| `cargo test`(全量,16 个 suite) | 0 failed;新增 4 个 workbench 测试(双图端到端、重试不叠加、坏 URL 400、格式 400),builder 注入断言补 `flux-kontext` |
+| `cargo clippy --all-targets` | 零警告 |
+| `node --test tests/*.test.cjs`(全部面板) | 22/22;新增 endpoints 同步契约测试 |
+| 交叉核对 | `endpointLabels` key 与 `IMAGE_TOOLS` 集合相等已固化为 `tests/imagegen_endpoints.test.cjs` |
 | 前端语法 | vm parse 通过 |
 
-未跑真实上游:参考图上传→生图全程需要真账号网络(本次抓包显示 S3 PUT 在
-本机网络环境下即不稳),以 fixture 全链路 + 上游协议形状对拍代替。
+评审记录:提交后并行跑 `rust-code-reviewer` + `rust-api-ergonomics-reviewer`
+(CLAUDE.md 约定),产出 2 High / 4 Medium / 6 Low;High 与 Medium 全部修复
+(`ceaa279`),Low 已修 4 项(契约测试、字面量提取、wire.rs 注释漂移、调用
+上下文收敛),其余为观察项。
 
 ## 6. 与真实客户端的行为差异(诚实清单)
 
@@ -187,3 +193,19 @@ fail-open)、工作台下拉选不了。
    `attachments` 字段缺席即证明模型从未见到图。
 3. **SSE 文本重组**:`*-res.dat` 按 `data:` 行抽 JSON 拼接 `text` 字段,即
    模型完整回复 —— 用于确认"模型看到了什么"。
+
+## 9. 评审补遗(2026-12-17,`ceaa279`)
+
+双评审确认、已修复的缺陷,记录在此防止回退:
+
+- **重试叠加(原 H1)**:账号轮换重试时 `upstream.messages` 上的 attachments
+  不重置,上一个账号的 fileId(ACL 绑定旧账号)被带进新账号的请求体。修复 =
+  每次尝试整体重赋 `attachments = Some(ids)`;回归测试
+  `workbench_retry_after_rotation_replaces_attachments_instead_of_stacking`
+  在旧代码上必然失败(429 → 轮换场景,断言每次尝试恰 1 个引用)。
+- **预算矛盾(原 H2)**:前端单张 1.4MB × 4 张的组合 base64 后 ≈7.5MB,而
+  路由上限 2MiB —— UI 允许的选图组合服务端必然 413 且错误无指导。修复 =
+  路由上限提至 10MiB(`MAX_BODY_BYTES` 单一来源同时管限流和日志捕获)。
+- **注册计数断言(原 M1b)**:`/register` mock 原本无计数器,"缓存命中只上传
+  一次"的注释形同虚设(注册跑两次断言照样全过)。修复 = fixture 暴露
+  `registers: Arc<AtomicUsize>`,测试断言 `== 1`。
