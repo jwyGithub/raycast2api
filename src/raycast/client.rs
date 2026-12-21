@@ -10,8 +10,9 @@ use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderValue};
 
 use super::endpoints::{
-    RAYCAST_AI_CREDITS_DETAILS_URL, RAYCAST_AI_CREDITS_URL, RAYCAST_API_URL, RAYCAST_FILES_URL,
-    RAYCAST_ME_URL, RAYCAST_MODELS_URL, RAYCAST_TRIAL_STATUS_URL, USER_AGENT, USER_AGENT_POST,
+    API_USER_AGENT, RAYCAST_AI_CREDITS_DETAILS_URL, RAYCAST_AI_CREDITS_URL, RAYCAST_API_URL,
+    RAYCAST_FILES_URL, RAYCAST_ME_URL, RAYCAST_MODELS_URL, RAYCAST_TRIAL_STATUS_URL,
+    STREAM_USER_AGENT,
 };
 use crate::config::Settings;
 use crate::error::GatewayError;
@@ -208,8 +209,8 @@ impl RaycastClient {
         headers.insert(
             "User-Agent",
             HeaderValue::from_static(match transport {
-                Transport::ChatFetch => USER_AGENT_POST,
-                Transport::Got => USER_AGENT,
+                Transport::ChatFetch => STREAM_USER_AGENT,
+                Transport::Got => API_USER_AGENT,
             }),
         );
         // Automatic headers the real client's HTTP stack adds on top of the

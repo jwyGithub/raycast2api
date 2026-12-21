@@ -42,11 +42,11 @@ pub const OAUTH_CLIENT_ID: &str = "FRsHICIAlyPB_v2m4tfVqHtVUS40Ieco_da0Y6zBwgA";
 /// (如 1.94.2) 会让所有 Advanced AI 档模型被降级(见 doc/model-degradation.md
 /// 的隔离测试)。OS build 尾号随本机 Windows 补丁更新(26100.10251),跟网关
 /// 作者本机真实客户端保持同一 build,避免同账号两侧版本不一致。
-/// 与 [`USER_AGENT_POST`] 必须同版本同 build(见 tests/unit/raycast/client.rs
+/// 与 [`STREAM_USER_AGENT`] 必须同版本同 build(见 tests/unit/raycast/client.rs
 /// 的 user_agent_constants_share_version_and_build drift guard)。
 /// 2026-12-21 重推导自 2.18.1.0(运行中 node 后端 PEB 环境变量
 /// RAYCAST_VERSION/RAYCAST_OS_ARCH/RAYCAST_OS_VERSION,bundle 模板未变)。
-pub const USER_AGENT: &str = "Raycast/2.18.1.0 (x-Windows-amd64 10.0.26100.10251)";
+pub const API_USER_AGENT: &str = "Raycast/2.18.1.0 (x-Windows-amd64 10.0.26100.10251)";
 
 /// User-Agent sent on the `fetch` chat transport ([`Transport::ChatFetch`]):
 /// the signed chat_completions and ai_chat_title POSTs — the real client
@@ -55,5 +55,5 @@ pub const USER_AGENT: &str = "Raycast/2.18.1.0 (x-Windows-amd64 10.0.26100.10251
 /// 2.18.1.0 bundle: template
 /// `Raycast/${appVersion} (x-${platform} Version ${platformVersion})` with
 /// hardcoded `platform: "Windows"`). Both the main chat and the title POST
-/// carry it. 与 [`USER_AGENT`] 必须同版本同 build(见 drift guard 测试)。
-pub const USER_AGENT_POST: &str = "Raycast/2.18.1.0 (x-Windows Version 10.0.26100.10251)";
+/// carry it. 与 [`API_USER_AGENT`] 必须同版本同 build(见 drift guard 测试)。
+pub const STREAM_USER_AGENT: &str = "Raycast/2.18.1.0 (x-Windows Version 10.0.26100.10251)";

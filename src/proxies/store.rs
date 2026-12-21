@@ -573,7 +573,7 @@ impl ProxyStore {
         let started = std::time::Instant::now();
         let response = client
             .post(url)
-            .header("User-Agent", crate::raycast::endpoints::USER_AGENT_POST)
+            .header("User-Agent", crate::raycast::endpoints::STREAM_USER_AGENT)
             .json(&serde_json::json!({}))
             .timeout(timeout)
             .send()

@@ -64,7 +64,7 @@
 
 ### 4.3 修复与验证
 
-- `src/config.rs` 的 `USER_AGENT` 更新为真实客户端版本;注册脚本(`raycast_register.mjs` / `raycast_auto_register.mjs`)的 2.3.1.0 一并对齐。
+- `src/raycast/endpoints.rs` 的 `API_USER_AGENT`/`STREAM_USER_AGENT`(当时位于 `src/config.rs`,单常量)更新为真实客户端版本;注册脚本(`raycast_register.mjs` / `raycast_auto_register.mjs`)的 2.3.1.0 一并对齐。
 - 实验室网关(独立实例,池中仅抓包账号)端到端复测:gpt-6.1-sol 正常完成,上游流中无降级通知。
 
 ### 4.4 维护提示

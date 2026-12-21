@@ -110,7 +110,7 @@ async fn both_transports_use_account_proxy_and_failure_never_reaches_direct() {
 /// from the same `appVersion`/`platformVersion` at runtime); the gateway can,
 /// if only one constant is bumped — and per doc/model-degradation.md the
 /// failure is silent (HTTP 200, models quietly degraded). See
-/// `USER_AGENT` / `USER_AGENT_POST` in src/raycast/endpoints.rs.
+/// `API_USER_AGENT` / `STREAM_USER_AGENT` in src/raycast/endpoints.rs.
 #[test]
 fn user_agent_constants_share_version_and_build() {
     let version = |ua: &str| -> String {
@@ -126,13 +126,13 @@ fn user_agent_constants_share_version_and_build() {
             .to_owned()
     };
     assert_eq!(
-        version(super::super::endpoints::USER_AGENT),
-        version(super::super::endpoints::USER_AGENT_POST),
+        version(super::super::endpoints::API_USER_AGENT),
+        version(super::super::endpoints::STREAM_USER_AGENT),
         "UA constants claim different client versions — bump both"
     );
     assert_eq!(
-        build(super::super::endpoints::USER_AGENT),
-        build(super::super::endpoints::USER_AGENT_POST),
+        build(super::super::endpoints::API_USER_AGENT),
+        build(super::super::endpoints::STREAM_USER_AGENT),
         "UA constants claim different OS builds — bump both"
     );
 }
