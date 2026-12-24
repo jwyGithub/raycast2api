@@ -31,9 +31,10 @@ fn agent_preamble_user_message_still_first_turn() {
     // codex agent 首轮:AGENTS.md 指令作为第一条 user 前置 + 真实 prompt,
     // 生产流量形状是 [user, user]——旧"恰好一条 user"判定在这上面永不触发。
     let mut request = base_request();
-    request
-        .messages
-        .insert(0, super::super::wire::RaycastMessage::text("user", "# AGENTS.md instructions"));
+    request.messages.insert(
+        0,
+        super::super::wire::RaycastMessage::text("user", "# AGENTS.md instructions"),
+    );
     assert!(is_first_turn(&request));
     // 标题文本取最后一条 user(真实 prompt),不是前置指令。
     assert_eq!(
@@ -67,10 +68,7 @@ fn tool_history_disqualifies_first_turn() {
     let mut request = base_request();
     request
         .messages
-        .push(super::super::wire::RaycastMessage::text(
-            "tool",
-            "result",
-        ));
+        .push(super::super::wire::RaycastMessage::text("tool", "result"));
     assert!(!is_first_turn(&request));
 }
 
@@ -85,15 +83,17 @@ fn compaction_summary_history_disqualifies_first_turn() {
     );
     let mut request = base_request();
     // 服务端 rebuild 形状:摘要插在中间。
-    request
-        .messages
-        .insert(1, super::super::wire::RaycastMessage::text("user", &summary));
+    request.messages.insert(
+        1,
+        super::super::wire::RaycastMessage::text("user", &summary),
+    );
     assert!(!is_first_turn(&request));
     // 客户端回放形状:摘要是首条。
     let mut replayed = base_request();
-    replayed
-        .messages
-        .insert(0, super::super::wire::RaycastMessage::text("user", &summary));
+    replayed.messages.insert(
+        0,
+        super::super::wire::RaycastMessage::text("user", &summary),
+    );
     assert!(!is_first_turn(&replayed));
 }
 

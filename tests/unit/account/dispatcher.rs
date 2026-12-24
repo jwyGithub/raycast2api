@@ -388,10 +388,7 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
             crate::core::message::Role::User,
             "# AGENTS.md instructions ...",
         ),
-        crate::core::message::Message::text(
-            crate::core::message::Role::User,
-            "hello there",
-        ),
+        crate::core::message::Message::text(crate::core::message::Role::User, "hello there"),
     ];
     let request = crate::raycast::builder::build_chat_request(
         &canonical,
