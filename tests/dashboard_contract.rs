@@ -487,6 +487,7 @@ async fn console_page_and_assets_are_served_without_auth() {
     let app = app(Some("password"), Some("api-key"));
     for (path, content_type) in [
         ("/", "text/html"),
+        ("/favicon.ico", "image/x-icon"),
         ("/style.css", "text/css"),
         ("/utils.js", "text/javascript"),
         ("/components.js", "text/javascript"),
