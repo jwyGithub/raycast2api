@@ -116,7 +116,13 @@ class LogsPanel extends LitElement {
         this.detailTab = 'inbound_json';
         try {
             const detail = await this.request('detail', { request_id: requestId });
-            if (version === this.detailVersion) this.detail = detail;
+            if (version === this.detailVersion) {
+                this.detail = detail;
+                // 无入站侧的日志行(如后台标题请求):默认页签跳到第一个有内容的页。
+                if (!detail.inbound_json) {
+                    this.detailTab = detail.upstream_json ? 'upstream_json' : 'response_text';
+                }
+            }
         } catch (error) {
             if (version === this.detailVersion) {
                 this.detailError = error.message || '加载详情失败';

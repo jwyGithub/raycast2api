@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS statistics (
     account_email TEXT NOT NULL, requested_model TEXT NOT NULL,
     upstream_provider TEXT NOT NULL, upstream_model TEXT NOT NULL,
     requested_effort TEXT, requested_thinking_json TEXT, upstream_effort TEXT,
-    call_type TEXT NOT NULL CHECK(call_type IN ('inference', 'compact')),
+    call_type TEXT NOT NULL CHECK(call_type IN ('inference', 'compact', 'title')),
     status TEXT NOT NULL CHECK(status IN ('in_progress', 'completed', 'failed', 'cancelled', 'interrupted')),
     http_status INTEGER, error_message TEXT, usage_json TEXT,
     upstream_locale TEXT, upstream_timezone TEXT, client_session TEXT
@@ -50,6 +50,7 @@ CREATE INDEX IF NOT EXISTS idx_statistics_account ON statistics(account_email, r
 CREATE INDEX IF NOT EXISTS idx_statistics_model ON statistics(requested_model, requested_at);
 CREATE INDEX IF NOT EXISTS idx_statistics_upstream_model ON statistics(upstream_model, requested_at);
 CREATE INDEX IF NOT EXISTS idx_statistics_key ON statistics(api_key, requested_at);
+CREATE INDEX IF NOT EXISTS idx_statistics_session ON statistics(client_session, requested_at);
 ";
 
 pub struct StatisticsStore {
@@ -60,26 +61,78 @@ impl StatisticsStore {
     pub fn new(db: Db) -> Self {
         crate::storage::db::blocking(|| {
             db.lock().immediate_transaction(|conn| {
-                conn.batch_execute(SCHEMA)?;
-                for column in ["upstream_locale", "upstream_timezone", "client_session"] {
-                    let exists = diesel::select(
-                        sql::<Bool>(
-                            "EXISTS (SELECT 1 FROM pragma_table_info('statistics') WHERE name = ",
+                // 旧库先补列、再重建约束,最后跑 SCHEMA(建缺失表 + 补回重建
+                // 时随旧表一起消失的全部索引);新库两步全跳过,直接走 SCHEMA。
+                let table_exists = diesel::select(sql::<Bool>(
+                    "EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='statistics')",
+                ))
+                .get_result::<bool>(conn)?;
+                if table_exists {
+                    for column in ["upstream_locale", "upstream_timezone", "client_session"] {
+                        let exists = diesel::select(
+                            sql::<Bool>(
+                                "EXISTS (SELECT 1 FROM pragma_table_info('statistics') WHERE name = ",
+                            )
+                            .bind::<Text, _>(column)
+                            .sql(")"),
                         )
-                        .bind::<Text, _>(column)
-                        .sql(")"),
-                    )
-                    .get_result::<bool>(conn)?;
-                    if !exists {
-                        conn.batch_execute(&format!(
-                            "ALTER TABLE statistics ADD COLUMN {column} TEXT"
-                        ))?;
+                        .get_result::<bool>(conn)?;
+                        if !exists {
+                            conn.batch_execute(&format!(
+                                "ALTER TABLE statistics ADD COLUMN {column} TEXT"
+                            ))?;
+                        }
+                    }
+                    // call_type 的 CHECK 约束随枚举扩展(2026-12-23 增加 'title'):
+                    // SQLite 无法原地改约束,检测旧表 SQL 后做整表重建。列名显式
+                    // 写两侧,防止未来加列时位置错位静默串列;检测串用
+                    // "'title')" 匹配 CHECK 定义,避免被普通列名(如 title_text)
+                    // 误命中。一次性,行数与统计保留策略一致(无过期),大库上
+                    // 耗时与表大小成正比。
+                    let schema_sql: String = diesel::select(sql::<Text>(
+                        "(SELECT sql FROM sqlite_master WHERE type='table' AND name='statistics')",
+                    ))
+                    .first::<String>(conn)?;
+                    if !schema_sql.contains("'title')") {
+                        crate::trace_info!(
+                            "statistics",
+                            "rebuilding statistics table for call_type 'title' constraint (one-time migration)"
+                        );
+                        conn.batch_execute(
+                            "DROP TABLE IF EXISTS statistics_migration;
+                             CREATE TABLE statistics_migration (
+                                id TEXT PRIMARY KEY NOT NULL, request_id TEXT NOT NULL,
+                                api_key TEXT, api_key_masked TEXT, requested_at INTEGER NOT NULL,
+                                started_at INTEGER NOT NULL, finished_at INTEGER, request_ip TEXT,
+                                account_email TEXT NOT NULL, requested_model TEXT NOT NULL,
+                                upstream_provider TEXT NOT NULL, upstream_model TEXT NOT NULL,
+                                requested_effort TEXT, requested_thinking_json TEXT, upstream_effort TEXT,
+                                call_type TEXT NOT NULL CHECK(call_type IN ('inference', 'compact', 'title')),
+                                status TEXT NOT NULL CHECK(status IN ('in_progress', 'completed', 'failed', 'cancelled', 'interrupted')),
+                                http_status INTEGER, error_message TEXT, usage_json TEXT,
+                                upstream_locale TEXT, upstream_timezone TEXT, client_session TEXT
+                             );
+                             INSERT INTO statistics_migration
+                                (id, request_id, api_key, api_key_masked, requested_at, started_at,
+                                 finished_at, request_ip, account_email, requested_model,
+                                 upstream_provider, upstream_model, requested_effort,
+                                 requested_thinking_json, upstream_effort, call_type, status,
+                                 http_status, error_message, usage_json, upstream_locale,
+                                 upstream_timezone, client_session)
+                             SELECT id, request_id, api_key, api_key_masked, requested_at, started_at,
+                                 finished_at, request_ip, account_email, requested_model,
+                                 upstream_provider, upstream_model, requested_effort,
+                                 requested_thinking_json, upstream_effort, call_type, status,
+                                 http_status, error_message, usage_json, upstream_locale,
+                                 upstream_timezone, client_session
+                             FROM statistics;
+                             DROP TABLE statistics;
+                             ALTER TABLE statistics_migration RENAME TO statistics;",
+                        )?;
                     }
                 }
-                // Create the index after adding client_session to older databases.
-                conn.batch_execute(
-                    "CREATE INDEX IF NOT EXISTS idx_statistics_session ON statistics(client_session, requested_at);",
-                )
+                conn.batch_execute(SCHEMA)?;
+                Ok::<(), diesel::result::Error>(())
             })
         })
         .expect("failed to initialize statistics schema");

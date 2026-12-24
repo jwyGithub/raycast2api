@@ -348,7 +348,8 @@ impl AccountDispatcher {
                         peek_first_payload(response, self.client.settings.upstream_timeout()).await;
                     let Some(err) = peeked else {
                         // 行为对齐:首轮对话后异步补发标题请求(真客户端
-                        // `ai_chat_title`),后台任务,失败静默,不占统计。
+                        // `ai_chat_title`),后台任务,失败静默。统计/日志记为
+                        // call_type="title"(见 send_title_background)。
                         // 挂在 peek 成功后:流内错误轮次不发标题(真客户端
                         // 在 run 失败时同样跳过标题生成)。
                         self.maybe_spawn_title(&client, &request, &account, &device_id, call);
@@ -426,6 +427,11 @@ impl AccountDispatcher {
                                 message
                             );
                             self.remove_account(&account.email, &reason);
+                            // 风控标记(流内形态)与 HTTP 403 同一处置:立即
+                            // 终止,不换号;订阅缺失才继续轮换。
+                            if err.parsed.is_flagged() {
+                                return Err(GatewayError::Upstream { status, message });
+                            }
                             last_error = Some(GatewayError::Upstream { status, message });
                         }
                         StreamReaction::PassThrough => {
@@ -446,7 +452,7 @@ impl AccountDispatcher {
                 }
                 Err(err) => {
                     // HTTP 层错误(非流内):账号本身不可用(风控 403 / 订阅
-                    // 缺失 402)则摘号换下一个,否则透传终止。
+                    // 缺失 402)则摘号;订阅缺失换下一个,风控标记立即终止。
                     if err.is_account_dead() {
                         crate::trace_warn!(
                             "dispatcher",
@@ -455,6 +461,13 @@ impl AccountDispatcher {
                             err
                         );
                         self.remove_account(&account.email, &format!("账号不可用 ({err})"));
+                        // 403 风控疑似出口/设备级标记:继续换号只会把池内
+                        // 其余账号逐个送到同一标记面前(2026-12-23 复盘:
+                        // 一次请求的重试链同秒烧掉三个号)。终止本请求,
+                        // 剩余账号留给出口恢复后的流量。
+                        if err.is_account_flagged() {
+                            return Err(err);
+                        }
                         last_error = Some(err);
                         continue;
                     }
@@ -523,9 +536,32 @@ impl AccountDispatcher {
         let email = account.email.clone();
         let token = account.access_token.clone();
         let device_id = device_id.to_string();
+        // 标题请求的统计/日志上下文:直接派生自主请求,不依赖 task-local
+        // (spawn 后取不到)。统计行复用主 request_id(与换号重试共享同一
+        // request_id 的既有口径一致,COUNT(DISTINCT request_id) 仍是客户端
+        // 请求数);日志行因 request_logs.request_id 唯一约束另行加后缀。
+        // locale/timezone 取自 region 已应用的请求体(主 call 的 region 尚未
+        // 写回,upstream_region 为 None)。
+        let mut context = call.request.clone();
+        context.requested_at = unix_secs() as i64;
+        let title_call = CallContext {
+            request: context,
+            requested_model: call.requested_model.clone(),
+            requested_effort: None,
+            requested_thinking_json: None,
+            upstream_provider: "openai".into(),
+            upstream_model: crate::raycast::title::TITLE_MODEL.into(),
+            upstream_effort: None,
+            upstream_region: Some(crate::geo::Region {
+                locale: request.locale.clone(),
+                timezone: request.timezone.clone(),
+            }),
+            call_type: CallType::Title,
+            accounting: None,
+        };
         tokio::spawn(async move {
             client
-                .send_title_background(&email, &token, &device_id, &body)
+                .send_title_background(title_call, &email, &token, &device_id, &body)
                 .await;
         });
     }
@@ -855,6 +891,10 @@ impl AccountDispatcher {
                         err
                     );
                     self.remove_account(&account.email, &format!("账号不可用 ({err})"));
+                    // 与 send_chat 同一策略:风控标记立即终止,不换号。
+                    if err.is_account_flagged() {
+                        return Err(err);
+                    }
                     last_error = Some(err);
                 }
                 Err(err) => return Err(err),

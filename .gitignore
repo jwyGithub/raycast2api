@@ -16,3 +16,6 @@ scripts
 account.json
 store/
 charles/
+
+# 事故复盘工作目录(含线上凭据、dump 数据)
+.re-work/

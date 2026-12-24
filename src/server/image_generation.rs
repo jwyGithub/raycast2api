@@ -54,6 +54,7 @@ fn can_retry(error: &GatewayError) -> bool {
     match error {
         GatewayError::Upstream { status, message } => {
             !message.contains(crate::raycast::parser::content_policy_hint())
+                && !error.is_account_flagged()
                 && (error.is_account_dead() || matches!(status, 401 | 407 | 408 | 429 | 500..=599))
         }
         GatewayError::TokenInvalid { .. } | GatewayError::RateLimited { .. } => true,

@@ -13,7 +13,7 @@ use serde::Serialize;
 /// 标题请求的固定模型。真客户端从服务端 `default_models` 拿辅助模型,
 /// 失败时按内置降级表回退;两者在当前订阅下都落到 `gpt-6-luna`
 /// (bundle 内置降级表 D3r:openai-gpt-5.5 系 → openai-gpt-6-luna)。
-const TITLE_MODEL: &str = "gpt-6-luna";
+pub(crate) const TITLE_MODEL: &str = "gpt-6-luna";
 
 /// 标题生成指令,逐字节取自真客户端 bundle(`L_a`,2026-12-07 2.15.1)。
 pub(crate) const TITLE_PROMPT: &str = "Generate a specific, descriptive title for this chat in 3-6 words. Return only the final title on a single line, with no surrounding quotes, markdown, or punctuation wrapping. Keep it close to the user's original request and use concrete nouns and actions. Keep the concrete identifiers the request or context names, such as pull request and issue numbers (#1234, XRAY-123), channel names, and repository names, instead of generic words like \"inquiry\", \"investigation\", or \"request\". Write it in the same language as the user message when that language can be identified confidently. Otherwise, use English. Do not infer a non-English language from a single ambiguous or misspelled word.";

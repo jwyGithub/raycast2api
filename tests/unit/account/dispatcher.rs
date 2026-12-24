@@ -203,9 +203,25 @@ fn dead_account_http_errors_are_recognised() {
     assert!(!GatewayError::NoAccount("x".into()).is_account_dead());
 }
 
+/// 风控 403 与订阅 402 的分流依据:前者必须终止换号,后者继续轮换。
+#[test]
+fn flagged_403_is_distinguished_from_subscription_402() {
+    let upstream = |status, message: &str| GatewayError::Upstream {
+        status,
+        message: message.into(),
+    };
+    assert!(upstream(403, "Account flagged for suspicious activity").is_account_flagged());
+    assert!(upstream(403, "code: account_unavailable").is_account_flagged());
+    assert!(!upstream(402, "subscription is required").is_account_flagged());
+    assert!(!upstream(403, "content policy").is_account_flagged());
+    assert!(!GatewayError::NoAccount("x".into()).is_account_flagged());
+}
+
 #[tokio::test]
 async fn statistics_follow_account_rotation_http_failures_and_sse_rejections() {
-    for failure in ["quota", "http", "token", "policy", "other"] {
+    // "flagged" = HTTP 403 风控;"flagstream" = 200 流内风控。两者都立即终止,
+    // 不把 b@example.com 拉出来送死。
+    for failure in ["quota", "http", "token", "policy", "other", "flagged", "flagstream"] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -217,6 +233,8 @@ async fn statistics_follow_account_rotation_http_failures_and_sse_rejections() {
                                 "http" => (402, json!({"error":"subscription is required"})),
                                 "token" => (401, json!({"error":"invalid token"})),
                                 "policy" => (200, json!({"error":{"http_status":403,"code":"content_policy_blocked","message":"blocked"}})),
+                                "flagged" => (403, json!({"error":{"message":"Account flagged for suspicious activity, please contact support.","subcode":"account_unavailable"}})),
+                                "flagstream" => (200, json!({"error":{"http_status":403,"subcode":"account_unavailable","message":"Account flagged for suspicious activity, please contact support."}})),
                                 _ => (200, json!({"error":{"http_status":502,"message":"other"}})),
                             };
                             (axum::http::StatusCode::from_u16(status).unwrap(), format!("data: {payload}\n\n"))
@@ -263,8 +281,8 @@ async fn statistics_follow_account_rotation_http_failures_and_sse_rejections() {
             crate::statistics::CallType::Inference,
         );
         let result = dispatcher.send_chat(&upstream, &call, None).await;
-        if failure == "policy" {
-            assert!(result.is_err());
+        if matches!(failure, "policy" | "flagged" | "flagstream") {
+            assert!(result.is_err(), "{failure} must terminate the request");
         } else {
             let stream = dispatcher.events(result.unwrap(), upstream, state.log.clone(), call);
             let _: Vec<_> = stream.collect().await;
@@ -283,9 +301,19 @@ async fn statistics_follow_account_rotation_http_failures_and_sse_rejections() {
             Some(match failure {
                 "http" => 402,
                 "token" => 401,
+                // HTTP 层 403 直接记录;流内形态记录的是传输层 200(与 quota 同)。
+                "flagged" => 403,
                 _ => 200,
             })
         );
+        if matches!(failure, "flagged" | "flagstream") {
+            // 风控终止换号:b 未被使用、仍留在池里。
+            assert_eq!(state.accounts.count_available(), 1, "{failure}");
+            assert!(
+                rows.iter().all(|row| row.account_email != "b@example.com"),
+                "{failure} must not rotate to the second account"
+            );
+        }
         if failure == "quota" {
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(failed.usage_json.as_ref().unwrap())
@@ -310,7 +338,112 @@ async fn statistics_follow_account_rotation_http_failures_and_sse_rejections() {
     }
 }
 
-/// `fetch_models` 现在做换号:第一个账号被上游拒绝(402)时用下一个账号成功。
+/// 首轮推理成功后补发的标题请求要落统计与日志:`call_type = "title"` 的
+/// 统计行 + `<主请求>-title` 的上游侧日志行(有请求头、有响应)。
+#[tokio::test]
+async fn first_turn_inference_records_background_title_in_stats_and_logs() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().route("/", axum::routing::post(
+                || async { (axum::http::StatusCode::OK, "data: {\"finish_reason\":\"stop\",\"usage\":{\"input_tokens\":3,\"total_credits\":2.5}}\n\n".to_string()) },
+            ))).await.unwrap();
+    });
+    let state = crate::server::state::compact_test_state();
+    state
+        .accounts
+        .upsert(
+            &serde_json::from_value(json!({
+                "user":{"email":"a@example.com"},
+                "device_id":TEST_DEVICE_ID,
+                "access_token":"tok"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    state.accounts.set_use_status("a@example.com", "enable").unwrap();
+    let mut dispatcher = state.dispatcher.clone();
+
+    dispatcher.client.chat_url = Some(format!("http://{address}/"));
+    let mut canonical = crate::core::request::CanonicalRequest::new(
+        crate::core::protocol::Protocol::Responses,
+        "client",
+    );
+    // 单条 user 消息 = 首轮,触发标题补发。
+    canonical.messages = vec![crate::core::message::Message::text(
+        crate::core::message::Role::User,
+        "hello there",
+    )];
+    let request = crate::raycast::builder::build_chat_request(
+        &canonical,
+        "openai",
+        "upstream",
+        &crate::geo::Region {
+            locale: "en-US".to_string(),
+            timezone: "America/Los_Angeles".to_string(),
+        },
+        false,
+    );
+    let call = CallContext::new(
+        &canonical,
+        &request.provider,
+        &request.model,
+        crate::statistics::CallType::Inference,
+    );
+    let rid = call.request.request_id.clone();
+    let response = dispatcher
+        .send_chat(&request, &call, None)
+        .await
+        .unwrap();
+    let stream = dispatcher.events(response, request, state.log.clone(), call);
+    let _: Vec<_> = futures_util::StreamExt::collect(stream).await;
+
+    // 标题请求是 spawn 出的后台任务:轮询统计直到 title 行落库。
+    let title_row = {
+        let mut found = None;
+        for _ in 0..100 {
+            if let Some(row) = state
+                .statistics
+                .list(&Default::default())
+                .unwrap()
+                .items
+                .into_iter()
+                .find(|row| row.call_type == "title")
+            {
+                found = Some(row);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        found.expect("title statistics row must be recorded")
+    };
+    assert_eq!(title_row.account_email, "a@example.com");
+    assert_eq!(title_row.upstream_model, "gpt-6-luna");
+    assert_eq!(title_row.status, "completed");
+    assert_eq!(
+        title_row.request_id, rid,
+        "title row shares the main request_id (same counting semantics as rotation rows)"
+    );
+    assert!(
+        title_row.upstream_locale.as_deref().is_some_and(|l| !l.is_empty()),
+        "title row keeps the egress geo for correlation"
+    );
+
+    let log = state
+        .log
+        .detail(&format!("{rid}-title"))
+        .expect("title log row must exist");
+    assert_eq!(log.path.as_deref(), Some("ai_chat_title"));
+    assert!(log.upstream_headers.is_some(), "title row keeps its request headers");
+    assert!(log.upstream_json.is_some(), "title row keeps its request body");
+    assert!(log.response_headers.is_some(), "title row keeps its response headers");
+    assert!(log.response_text.is_some(), "title row keeps its drained response");
+
+    // 多轮(有 assistant 回复)不再补发。
+    server.abort();
+}
+
+
 #[tokio::test]
 async fn fetch_models_rotates_past_dead_account() {
     let _ = json!({});

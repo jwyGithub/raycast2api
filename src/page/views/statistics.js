@@ -189,7 +189,7 @@ class StatisticsPanel extends LitElement {
             },
             {
                 label: '类型',
-                render: item => (item.call_type === 'inference' ? '正式推理' : item.call_type === 'compact' ? '压缩摘要' : item.call_type)
+                render: item => (item.call_type === 'inference' ? '正式推理' : item.call_type === 'compact' ? '压缩摘要' : item.call_type === 'title' ? '标题生成' : item.call_type)
             },
             { label: '状态', render: item => this.statusBadge(item.status) },
             { label: 'HTTP', class: 'font-mono', render: item => item.http_status ?? '—' },
@@ -248,7 +248,8 @@ class StatisticsPanel extends LitElement {
                             [
                                 ['', '全部类型'],
                                 ['inference', '正式推理'],
-                                ['compact', '压缩摘要']
+                                ['compact', '压缩摘要'],
+                                ['title', '标题生成']
                             ]
                         ]
                     ].map(
@@ -361,7 +362,9 @@ class StatisticsPanel extends LitElement {
                                                       ? '正式推理'
                                                       : detail.call_type === 'compact'
                                                         ? '压缩摘要'
-                                                        : detail.call_type
+                                                        : detail.call_type === 'title'
+                                                          ? '标题生成'
+                                                          : detail.call_type
                                               ],
                                               ['调用状态', this.statusBadge(detail.status)],
                                               ['HTTP 状态', detail.http_status],

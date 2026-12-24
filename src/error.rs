@@ -60,17 +60,33 @@ pub enum GatewayError {
 impl GatewayError {
     /// Whether an upstream HTTP-level error means the *account* is unusable
     /// (flagged 403 / subscription missing 402) rather than a transient or
-    /// request-specific failure.
+    /// request-specific failure. Superset of [`Self::is_account_flagged`]:
+    /// 402 订阅缺失是账号自身问题,可以换号;403 风控标记疑似出口/设备级,
+    /// 必须终止(见 [`Self::is_account_flagged`])。
     pub fn is_account_dead(&self) -> bool {
+        self.is_account_flagged() || self.is_subscription_missing()
+    }
+
+    /// 订阅缺失:账号没有(或已失去)Raycast Pro,换号重试有意义。
+    fn is_subscription_missing(&self) -> bool {
         let GatewayError::Upstream { status, message } = self else {
             return false;
         };
-        // 订阅缺失:402 + "subscription is required"。
-        if *status == 402 || message.contains("subscription is required") {
-            return true;
-        }
-        // 风控封禁:403 + subcode / message 特征。
-        message.contains("account_unavailable") || message.contains("flagged for suspicious")
+        *status == 402 || message.to_lowercase().contains("subscription is required")
+    }
+
+    /// 风控封禁(403 flagged / `account_unavailable`)。与 402 订阅缺失语义
+    /// 不同:风控疑似出口/设备级标记,同一请求换号重试会把池内其余账号
+    /// 逐个暴露给同一标记(2026-12-23 复盘:三号同秒被重试链烧光),调用方
+    /// 应立即终止请求而不是轮换。与流内判定的 [`crate::raycast::wire::
+    /// RaycastSseError::is_flagged`] 保持同一消息特征(大小写不敏感)。
+    pub fn is_account_flagged(&self) -> bool {
+        let GatewayError::Upstream { status, message } = self else {
+            return false;
+        };
+        *status == 403
+            && (message.contains("account_unavailable")
+                || message.to_lowercase().contains("flagged for suspicious"))
     }
 
     /// Map the error to an HTTP status, an OpenAI error `type`, and a message.
@@ -203,6 +219,10 @@ impl IntoResponse for GatewayError {
                     GatewayError::InvalidParameter { .. } => Some("invalid_value"),
                     GatewayError::Admission { code, .. } => Some(code),
                     GatewayError::UsageTrackingUnavailable => Some("usage_tracking_unavailable"),
+                    GatewayError::Upstream { status: 403, .. } if self.is_account_flagged() => {
+                        // 账号被上游风控标记:终止而非轮换(见 is_account_flagged)。
+                        Some("account_flagged")
+                    }
                     _ => None,
                 },
             },
@@ -236,6 +256,15 @@ impl IntoResponse for GatewayError {
                 );
             }
             GatewayError::NoAccount(_) | GatewayError::UsageTrackingUnavailable => {
+                response.headers_mut().insert(
+                    axum::http::HeaderName::from_static("x-should-retry"),
+                    axum::http::HeaderValue::from_static("false"),
+                );
+            }
+            // 账号被风控标记:立即终止且不换号重试(dispatcher 提前返回),
+            // 客户端如果照常对 5xx 指数退避,每次重试都会吃掉池里的下一个
+            // 账号 —— 与 503 NoAccount 同一理由,必须带上不重试标记。
+            error if error.is_account_flagged() => {
                 response.headers_mut().insert(
                     axum::http::HeaderName::from_static("x-should-retry"),
                     axum::http::HeaderValue::from_static("false"),

@@ -155,6 +155,112 @@ fn schema_migration_preserves_existing_statistics() {
     );
 }
 
+/// 旧约束表(CHECK 无 'title')→ 重建:数据原样保留、title 可插入、全部
+/// 索引(含重建时随旧表消失的)补回。这是启动时对线上 store.db 跑的路径。
+#[test]
+fn check_constraint_rebuild_preserves_rows_indexes_and_accepts_title() {
+    use diesel::{RunQueryDsl, connection::SimpleConnection};
+
+    let db = Db::open(":memory:").unwrap();
+    // 先按当前 SCHEMA 建库、写两行数据,再把表换回旧约束形态(模拟升级前
+    // 的线上库:旧 CHECK + 尾部三列)。
+    let store = StatisticsStore::new(db.clone());
+    store
+        .start(
+            "legacy-a",
+            &call("request-a", CallType::Inference),
+            Some("a@example.com"),
+        )
+        .unwrap();
+    store
+        .start(
+            "legacy-b",
+            &call("request-b", CallType::Compact),
+            Some("b@example.com"),
+        )
+        .unwrap();
+    let old_sql = diesel::select(diesel::dsl::sql::<diesel::sql_types::Text>(
+        "(SELECT sql FROM sqlite_master WHERE type='table' AND name='statistics')",
+    ))
+    .first::<String>(&mut *db.lock())
+    .unwrap();
+    let legacy_sql = old_sql.replace(
+        "CHECK(call_type IN ('inference', 'compact', 'title'))",
+        "CHECK(call_type IN ('inference', 'compact'))",
+    );
+    assert_ne!(legacy_sql, old_sql, "test premise: constraint rewritten");
+    db.lock()
+        .batch_execute(&format!(
+            "ALTER TABLE statistics RENAME TO statistics_data;
+             {legacy_sql};
+             INSERT INTO statistics
+                (id, request_id, api_key, api_key_masked, requested_at, started_at, finished_at,
+                 request_ip, account_email, requested_model, upstream_provider, upstream_model,
+                 requested_effort, requested_thinking_json, upstream_effort, call_type, status,
+                 http_status, error_message, usage_json, upstream_locale, upstream_timezone,
+                 client_session)
+             SELECT id, request_id, api_key, api_key_masked, requested_at, started_at, finished_at,
+                 request_ip, account_email, requested_model, upstream_provider, upstream_model,
+                 requested_effort, requested_thinking_json, upstream_effort, call_type, status,
+                 http_status, error_message, usage_json, upstream_locale, upstream_timezone,
+                 client_session
+             FROM statistics_data;
+             DROP TABLE statistics_data;"
+        ))
+        .unwrap();
+    drop(store);
+
+    // 启动迁移:重建 + 索引补齐。
+    let migrated = StatisticsStore::new(db.clone());
+    for (id, expected_type, expected_email) in [
+        ("legacy-a", "inference", "a@example.com"),
+        ("legacy-b", "compact", "b@example.com"),
+    ] {
+        let row = migrated.detail(id).unwrap().unwrap();
+        assert_eq!(row.call_type, expected_type, "{id} preserved");
+        assert_eq!(row.account_email, expected_email, "{id} preserved");
+    }
+    // 'title' 现在可插入(重建后的约束接受)。
+    migrated
+        .start(
+            "title-row",
+            &call("request-title", CallType::Title),
+            Some("a@example.com"),
+        )
+        .unwrap();
+    let row = migrated.detail("title-row").unwrap().unwrap();
+    assert_eq!(row.call_type, "title");
+    // 全部索引存在(重建丢表连带丢索引,SCHEMA 必须补回)。
+    #[derive(diesel::QueryableByName)]
+    struct IndexRow {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        name: String,
+    }
+    let indexes: Vec<String> = diesel::dsl::sql_query(
+        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='statistics'",
+    )
+    .load::<IndexRow>(&mut *db.lock())
+    .unwrap()
+    .into_iter()
+    .map(|row| row.name)
+    .collect();
+    for expected in [
+        "idx_statistics_session",
+        "idx_statistics_requested_at",
+        "idx_statistics_started_at",
+        "idx_statistics_request_id",
+        "idx_statistics_account",
+        "idx_statistics_model",
+        "idx_statistics_upstream_model",
+        "idx_statistics_key",
+    ] {
+        assert!(
+            indexes.iter().any(|name| name == expected),
+            "missing index {expected} after rebuild (have: {indexes:?})"
+        );
+    }
+}
+
 #[test]
 fn original_effort_and_thinking_survive_protocol_normalization() {
     let request = MessagesInbound::parse(

@@ -60,6 +60,10 @@ pub(crate) fn client_session_from_headers(headers: &axum::http::HeaderMap) -> Op
 pub(crate) enum CallType {
     Inference,
     Compact,
+    /// 对齐真客户端形态的后台标题请求(`source:"ai_chat_title"`)。计入
+    /// 统计便于核账:上游把它算进账号每日请求配额,面板上不可见会导致
+    /// 试用号 "50/day" 消耗对不上。
+    Title,
 }
 
 impl CallType {
@@ -67,6 +71,7 @@ impl CallType {
         match self {
             Self::Inference => "inference",
             Self::Compact => "compact",
+            Self::Title => "title",
         }
     }
 }

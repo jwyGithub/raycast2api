@@ -321,15 +321,26 @@ impl RaycastClient {
     /// same signed chat transport and endpoint as [`Self::chat`], non-streaming
     /// body, response discarded. Never fails the caller — the title has no
     /// gateway-visible effect, so any transport/HTTP error is swallowed after
-    /// logging. Bypasses `send()`/statistics entirely: a title request is not
-    /// an inference attempt and must not appear in usage stats.
+    /// logging.
+    ///
+    /// Recorded as `call_type = "title"` in statistics (same `request_id` as
+    /// the originating request, consistent with rotation/retry rows) and as an
+    /// upstream-only row in request logs (path `ai_chat_title`, log id
+    /// `<主请求>-title` — the log table requires a distinct id): the upstream
+    /// counts it against the account's daily request quota, so leaving it
+    /// invisible makes trial "N/day" burn rates unexplainable. It is never
+    /// billed to a gateway API key (`CallType::Title` carries no accounting).
     pub(crate) async fn send_title_background(
         &self,
+        call: CallContext,
         email: &str,
         token: &str,
         device_id: &str,
         body: &str,
     ) {
+        // 日志行 id:request_logs.request_id 唯一,与主请求行区分。
+        let log_id = format!("{}-title", call.request.request_id);
+        let attempt = Attempt::start(self.statistics.clone(), &call, Some(email));
         let request = match self
             .build_chat_post(token, device_id, body)
             .timeout(std::time::Duration::from_secs(15))
@@ -341,9 +352,18 @@ impl RaycastClient {
                     "title-build-failed",
                     &format!("background title request build failed: {error}"),
                 );
+                if let Some(attempt) = &attempt {
+                    attempt.finish("failed", Some(&format!("build failed: {error}")));
+                }
                 return;
             }
         };
+        // 上游侧日志行:标题请求没有入站侧,先插骨架行(无 body)再记上游
+        // 请求头与正文 —— write_upstream 只做 UPDATE,骨架行必须先落。
+        if let Some(log) = &self.log {
+            log.insert_request_without_body(&log_id, "POST", "ai_chat_title");
+            log.record_upstream_request(&log_id, &request);
+        }
         // Execute once on the account's primary chat channel.
         let channels = match self.request_channels(Transport::ChatFetch) {
             Ok(channels) => channels,
@@ -352,10 +372,16 @@ impl RaycastClient {
                     "title-channel-failed",
                     &format!("background title request has no channel: {error}"),
                 );
+                if let Some(attempt) = &attempt {
+                    attempt.finish("failed", Some(&format!("no channel: {error}")));
+                }
                 return;
             }
         };
         let Some((_, client)) = channels.into_iter().next() else {
+            if let Some(attempt) = &attempt {
+                attempt.finish("failed", Some("no chat channel available"));
+            }
             return;
         };
         let started = std::time::Instant::now();
@@ -363,9 +389,42 @@ impl RaycastClient {
         {
             Ok(Ok(response)) => {
                 let status = response.status().as_u16();
-                // Drain (bounded) so the connection returns to the pool.
-                let _ =
-                    tokio::time::timeout(std::time::Duration::from_secs(5), response.bytes()).await;
+                if let Some(log) = &self.log {
+                    log.record_response_headers(&log_id, response.headers());
+                }
+                // Drain (bounded) so the connection returns to the pool; the
+                // bytes double as the log row's response body.
+                let drained = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    response.bytes(),
+                )
+                .await
+                .ok()
+                .and_then(|bytes| bytes.ok())
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                if let (Some(log), Some(text)) = (&self.log, &drained) {
+                    log.update_response(&log_id, text);
+                }
+                if let Some(attempt) = &attempt {
+                    // 与主请求同源的上报:上游若在响应里带 usage(标题响应有
+                    // usage JSON),记入统计行,配额核账可见。
+                    if let Some(text) = &drained {
+                        attempt.observe_payload(text);
+                    }
+                    attempt.set_http_status(status);
+                    if (200..300).contains(&status) {
+                        attempt.finish("completed", None);
+                    } else {
+                        attempt.finish(
+                            "failed",
+                            Some(
+                                drained
+                                    .as_deref()
+                                    .unwrap_or("upstream title request rejected"),
+                            ),
+                        );
+                    }
+                }
                 crate::trace_info!(
                     "title",
                     "background title sent account={email} status={status} elapsed={}ms",
@@ -377,12 +436,18 @@ impl RaycastClient {
                     "title",
                     "background title request failed account={email}: {error}",
                 );
+                if let Some(attempt) = &attempt {
+                    attempt.finish("failed", Some(&format!("upstream request error: {error}")));
+                }
             }
             Err(_) => {
                 crate::trace_info!(
                     "title",
                     "background title request timed out account={email}",
                 );
+                if let Some(attempt) = &attempt {
+                    attempt.finish("failed", Some("upstream response header timeout"));
+                }
             }
         }
     }
