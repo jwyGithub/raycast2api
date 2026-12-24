@@ -1,6 +1,6 @@
 //! Decode upstream SSE payloads into canonical events, raw usage and image tool arguments.
 
-use crate::core::event::CanonicalEvent;
+use crate::core::event::{CanonicalEvent, WebSearch};
 use crate::core::message::ToolCall;
 use crate::core::response::FinishReason;
 use crate::core::usage::Usage;
@@ -49,6 +49,12 @@ pub(crate) struct Frame {
     pub image_call_id: Option<String>,
     /// 生图工具失败帧 `(call id, 提示文本)`,例如内容安全拦截。
     pub tool_failed: Option<(String, String)>,
+    /// `tool_calls` 帧里的 web_search 调用(id + verbatim arguments 字符串)。
+    /// 下一次搜索的 `references`/`tool_completed` 载荷与它配对,由流层合并。
+    pub web_search_call: Option<ToolCall>,
+    /// `tool_completed` 帧的 `content` 字符串(冒号 key 的 references JSON),
+    /// 客户端下一轮回放时原样作为 tool 消息的 `content.text`。
+    pub web_search_result: Option<String>,
 }
 
 pub(crate) fn parse_frame(payload: &str, notifications: &mut Vec<String>) -> Frame {
@@ -60,6 +66,7 @@ pub(crate) fn parse_frame(payload: &str, notifications: &mut Vec<String>) -> Fra
     let image_call_id =
         image_call(&value).and_then(|call| call.get("id")?.as_str().map(str::to_owned));
     let tool_failed = tool_failed(&value);
+    let (web_search_call, web_search_result) = web_search_metadata(&value);
     let ping = value.get("notification_type").and_then(Value::as_str) == Some("ping");
     let events = serde_json::from_value(value)
         .map(|data| events_from_data(data, notifications))
@@ -71,6 +78,54 @@ pub(crate) fn parse_frame(payload: &str, notifications: &mut Vec<String>) -> Fra
         image_arguments,
         image_call_id,
         tool_failed,
+        web_search_call,
+        web_search_result,
+    }
+}
+
+/// Extract the web-search round-trip metadata a single payload carries:
+/// - `tool_calls` 通知帧 → the `web_search` call (id + verbatim arguments
+///   string), which the replay must echo with its original id;
+/// - `tool_completed` 通知帧 → the result `content` string the real client
+///   replays verbatim as the tool message's `content.text`.
+///
+/// The frame order (`tool_calls` → `references` → `tool_completed`) is
+/// correlated one level up, in the stream layer.
+fn web_search_metadata(value: &Value) -> (Option<ToolCall>, Option<String>) {
+    let notification_type = value.get("notification_type").and_then(Value::as_str);
+    match notification_type {
+        Some("tool_calls") => {
+            let call = value
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .and_then(|calls| {
+                    calls
+                        .iter()
+                        .find(|call| call.get("name").and_then(Value::as_str) == Some("web_search"))
+                })
+                .and_then(|call| {
+                    let id = call.get("id").and_then(Value::as_str)?.to_owned();
+                    let arguments = call
+                        .get("arguments")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    Some(ToolCall {
+                        id,
+                        name: "web_search".to_string(),
+                        arguments,
+                    })
+                });
+            (call, None)
+        }
+        Some("tool_completed") => {
+            let content = value
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            (None, content)
+        }
+        _ => (None, None),
     }
 }
 
@@ -90,7 +145,7 @@ fn events_from_data(data: RaycastSseData, notifications: &mut Vec<String>) -> Ve
             );
         }
         return if data.tool_calls.iter().any(|call| call.name == "web_search") {
-            vec![CanonicalEvent::WebSearchReferences(Vec::new())]
+            vec![CanonicalEvent::WebSearchReferences(WebSearch::default())]
         } else {
             Vec::new()
         };
@@ -197,7 +252,9 @@ fn events_from_data(data: RaycastSseData, notifications: &mut Vec<String>) -> Ve
                 })
             })
             .collect();
-        events.push(CanonicalEvent::WebSearchReferences(references));
+        events.push(CanonicalEvent::WebSearchReferences(
+            WebSearch::from_references(references),
+        ));
     }
 
     if let Some(text) = data.text.as_deref()

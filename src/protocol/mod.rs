@@ -42,6 +42,28 @@ pub(crate) fn chat_content(event: CanonicalEvent) -> CanonicalEvent {
     }
 }
 
+/// Extract the display query from a web_search call's verbatim arguments
+/// string: the first `queries` entry, falling back to `exact_query` /
+/// `exploratory_query`. Used by the outbounds' hosted-search wire shapes
+/// (`server_tool_use.input.query`, the Responses `web_search_call` action).
+pub(crate) fn web_search_query(arguments: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return String::new();
+    };
+    if let Some(first) = value
+        .get("queries")
+        .and_then(|queries| queries.as_array())
+        .and_then(|queries| queries.iter().find_map(|query| query.as_str()))
+    {
+        return first.to_string();
+    }
+    ["exact_query", "exploratory_query"]
+        .iter()
+        .find_map(|key| value.get(key).and_then(|value| value.as_str()))
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
 /// Render a web-search citation list as the markdown block shared by the
 /// protocols without a wire-native citation shape (Chat Completions) and as
 /// the visible source list under Responses' `web_search_call` item.

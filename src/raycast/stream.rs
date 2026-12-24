@@ -14,7 +14,8 @@ use crate::error::GatewayError;
 use async_stream::stream;
 use futures_util::{Stream, StreamExt, future::BoxFuture};
 
-use crate::core::event::CanonicalEvent;
+use crate::core::event::{CanonicalEvent, WebSearch};
+use crate::core::message::ToolCall;
 use crate::core::response::FinishReason;
 use crate::core::usage::Usage;
 use crate::log::context as debug;
@@ -60,7 +61,9 @@ pub(crate) fn canonical_events_with_retry(
             match result {
                 Ok(event) => {
                     let terminal = matches!(event, CanonicalEvent::Finish { .. } | CanonicalEvent::Error { .. });
-                    if !matches!(&event, CanonicalEvent::WebSearchReferences(references) if references.is_empty()) {
+                    if !matches!(&event, CanonicalEvent::WebSearchReferences(web_search)
+                        if web_search.references.is_empty())
+                    {
                         output_started = true;
                     }
                     yield event;
@@ -166,6 +169,20 @@ fn decode_events(
         // 已解析但暂缓下发的 Finish(reason, usage):finish 帧缺 usage 时挂起,
         // 等迟到 usage 帧或流结束再补发,保证统计拿到完整 token 数。
         let mut held_finish: Option<(FinishReason, Usage)> = None;
+        // web_search 往返捕获(对齐真实客户端回放形态,见
+        // charles/extracted_sonnet/8-req.json):上游把一次搜索拆成三个帧 —
+        //   tool_calls(调用 id + verbatim arguments) → references(引用列表)
+        //   → tool_completed(冒号 key 的结果 JSON 串)。
+        // parser 把首尾两个帧放进 Frame 元数据;这里做跨帧关联:
+        // - pending_web_call:最近一次 tool_calls 帧的调用,配给下一个
+        //   references 事件;
+        // - held_web_search:references 事件挂起,等它的 tool_completed
+        //   结果串到了再合并下发(终帧/流尾强制冲刷,防丢);
+        // - orphan_raw_result:tool_completed 先于 references 到达(罕见),
+        //   挂起配给下一个 references 事件。
+        let mut pending_web_call: Option<ToolCall> = None;
+        let mut held_web_search: Option<WebSearch> = None;
+        let mut orphan_raw_result: Option<String> = None;
         loop {
             let chunk = match tokio::time::timeout(timeout, bytes.next()).await {
                 Ok(Some(chunk)) => chunk,
@@ -215,6 +232,80 @@ fn decode_events(
                 }
 
                 let mut events = frame.events;
+
+                // web_search 跨帧关联:见 held_web_search 声明处的注释。
+                if frame.web_search_call.is_some() {
+                    pending_web_call = frame.web_search_call.clone();
+                }
+                if frame.tool_failed.is_some() {
+                    // 搜索失败没有 references:挂着的调用/孤儿串作废,免得
+                    // 串到流里后面的搜索上。
+                    pending_web_call = None;
+                    orphan_raw_result = None;
+                }
+                // 合并好的往返(web_search 已带 raw_result)。不能直接插回
+                // events — 下面的暂扣步骤会把它当成新的 references 载荷再
+                // 扣一次;必须等暂扣步骤跑完再插到最前。
+                let mut merged: Option<WebSearch> = None;
+                if let Some(web_search) = held_web_search.take() {
+                    // references 事件还在等它的 tool_completed 结果帧。
+                    if let Some(raw) = frame.web_search_result.clone() {
+                        // 到了:合并 raw_result,在本帧(tool_completed 帧,
+                        // 紧跟 references 帧)下发。
+                        let mut web_search = web_search;
+                        web_search.raw_result = Some(raw);
+                        merged = Some(web_search);
+                    } else {
+                        held_web_search = Some(web_search);
+                    }
+                } else if let Some(raw) = frame.web_search_result.clone()
+                    && (pending_web_call.is_some() || held_web_search.is_some())
+                {
+                    // tool_completed 先于 references 到达(罕见乱序):挂起,
+                    // 配给下一个 references 事件。仅在流里确有 web_search 往返
+                    // 时暂存 — 上游对其他 remote 工具也会发 tool_completed,
+                    // 其 content 不能被误配给 web_search 的回放。
+                    orphan_raw_result = Some(raw);
+                }
+                for event in &mut events {
+                    if let CanonicalEvent::WebSearchReferences(web_search) = event
+                        && !web_search.references.is_empty()
+                    {
+                        // call 已有就不覆盖:乱序时前一个往返的 references
+                        // 事件刚被冲回 events,不能把新调用配给它。
+                        if web_search.call.is_none()
+                            && let Some(call) = pending_web_call.take()
+                        {
+                            web_search.call = Some(call);
+                        }
+                        if let Some(raw) = orphan_raw_result.take() {
+                            web_search.raw_result = Some(raw);
+                        }
+                    }
+                }
+                // 非空的 references 载荷暂扣,等它的 tool_completed;空标记
+                // (tool_calls 帧发的事件)直接透传,维持 output_started 语义。
+                // 槽位被新事件顶掉前,先把还挂着的前一个按原样冲刷 —
+                // 它的 tool_completed 没来,不能静默丢引用列表。
+                if let Some(position) = events.iter().position(|event| {
+                    matches!(event, CanonicalEvent::WebSearchReferences(web_search)
+                        if !web_search.references.is_empty())
+                }) {
+                    let incoming = match events.remove(position) {
+                        CanonicalEvent::WebSearchReferences(web_search) => web_search,
+                        _ => unreachable!(),
+                    };
+                    if let Some(unfinished) = held_web_search.replace(incoming) {
+                        events.insert(
+                            position,
+                            CanonicalEvent::WebSearchReferences(unfinished),
+                        );
+                    }
+                }
+                // 合并完成的往返在本帧下发(hold 步骤已跑完,不会被二次暂扣)。
+                if let Some(web_search) = merged {
+                    events.insert(0, CanonicalEvent::WebSearchReferences(web_search));
+                }
                 // A finish frame without usage is held back: some providers
                 // (gemini, captured 2026-12-07) ride the token accounting on a
                 // later frame — the `{"complete":true}` sentinel, a dedicated
@@ -286,6 +377,21 @@ fn decode_events(
                         }
                     }
                 }
+                // 终帧冲刷:tool_completed 没来就不能让 Finish/Error 抢先
+                // 结束流(下游适配器见 Finish 即停轮询)。必须在 held_finish
+                // 处理之后跑 — 迟到 usage 补发的 Finish 也是在这里才进
+                // events 的,先跑会漏掉那条路径。
+                if held_web_search.is_some()
+                    && let Some(position) = events.iter().position(|event| {
+                        matches!(
+                            event,
+                            CanonicalEvent::Finish { .. } | CanonicalEvent::Error { .. }
+                        )
+                    })
+                {
+                    let web_search = held_web_search.take().unwrap();
+                    events.insert(position, CanonicalEvent::WebSearchReferences(web_search));
+                }
                 for event in events {
                     // The outbound adapters stop polling the stream at `Finish`,
                     // so this generator's tail code never runs on the streaming
@@ -325,12 +431,22 @@ fn decode_events(
                             text_log.flush(&id);
                             crate::trace_info!("stream", "tool_call: {} (id: {})", call.name, call.id);
                         }
-                        CanonicalEvent::WebSearchReferences(references) => {
+                        CanonicalEvent::WebSearchReferences(web_search) => {
                             text_log.flush(&id);
                             crate::trace_info!(
                                 "stream",
-                                "web_search references: {} items",
-                                references.len()
+                                "web_search references: {} items{}{}",
+                                web_search.references.len(),
+                                web_search
+                                    .call
+                                    .as_ref()
+                                    .map(|call| format!(" (call {})", call.id))
+                                    .unwrap_or_default(),
+                                if web_search.raw_result.is_some() {
+                                    " (+tool_completed content)"
+                                } else {
+                                    ""
+                                },
                             );
                         }
                         CanonicalEvent::ImageGenerationStarted { size, count } => {
@@ -370,6 +486,12 @@ fn decode_events(
 
         // 流结束:刷出残留的缓冲。
         text_log.flush(&id);
+
+        // 挂起的 references(流尾也没等到它的 tool_completed 结果帧):按
+        // 已有的内容冲刷;raw_result 缺失由 outbound 的回退路径兜底。
+        if let Some(web_search) = held_web_search.take() {
+            yield Ok(CanonicalEvent::WebSearchReferences(web_search));
+        }
 
         // 挂起的 Finish(缺 usage 的 finish 帧等到了流尾也没等来 usage 帧):
         // 原样补发,token 数为零,语义与改动前的立即下发一致。

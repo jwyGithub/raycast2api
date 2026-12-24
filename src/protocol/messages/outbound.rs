@@ -26,7 +26,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
 use serde_json::{Value, json};
 
-use crate::core::event::CanonicalEvent;
+use crate::core::event::{CanonicalEvent, WebReference, WebSearch};
 use crate::core::request::CanonicalRequest;
 use crate::core::response::{CanonicalResponse, FinishReason};
 use crate::core::usage::Usage as CanonicalUsage;
@@ -35,6 +35,46 @@ use crate::protocol::OutboundAdapter;
 use crate::util::new_uuid;
 
 use super::wire::{MessageResponse, OutputBlock, OutputUsage};
+
+/// The `web_search_result_location` entries of a `web_search_tool_result`
+/// block: one per reference, in Anthropic's hosted-search shape so clients
+/// render the citation list natively.
+fn result_locations(references: &[WebReference]) -> Vec<Value> {
+    references
+        .iter()
+        .map(|reference| {
+            json!({
+                "type": "web_search_result_location",
+                "url": reference.url,
+                "title": reference.title,
+                "encrypted_index": "Eo8BCioIAhgBIiQ2YzU4ZjAwYS1lZjQ4LTRhZDItODZkYy0xYzk0YjQ0NjAwNjg",
+                "locations": [],
+            })
+        })
+        .collect()
+}
+
+/// The `server_tool_use` id/input a search's block pair carries: the upstream
+/// call's real id when the stream captured it (else the synthetic
+/// `srvtoolu_*`), with `input` in Anthropic's standard `{query}` shape — the
+/// verbatim Raycast arguments string rides only the non-standard
+/// `raycast_arguments` round-trip field, so strict clients see a
+/// spec-conformant block either way.
+fn server_tool_use_identity(web_search: &WebSearch) -> (String, Value, Option<String>) {
+    match &web_search.call {
+        Some(call) => (
+            call.id.clone(),
+            json!({ "query": crate::protocol::web_search_query(&call.arguments) }),
+            // An empty arguments string carries nothing worth replaying verbatim.
+            (!call.arguments.is_empty()).then(|| call.arguments.clone()),
+        ),
+        None => (
+            format!("srvtoolu_{}", new_uuid()),
+            json!({ "query": "" }),
+            None,
+        ),
+    }
+}
 
 /// Zero-sized marker selecting the Anthropic Messages outbound rendering.
 pub struct MessagesOutbound;
@@ -136,30 +176,29 @@ pub fn message_response(model: &str, response: &CanonicalResponse) -> MessageRes
             input: parse_arguments(&call.arguments),
         });
     }
-    for references in &response.web_references {
+    for web_search in &response.web_references {
+        let references = &web_search.references;
         if references.is_empty() {
             continue;
         }
-        let use_id = format!("srvtoolu_{}", new_uuid());
+        let (use_id, input, raycast_arguments) = server_tool_use_identity(web_search);
         content.push(OutputBlock::ServerToolUse {
             id: use_id.clone(),
             name: "web_search",
-            input: json!({ "query": "" }),
+            input,
+            // Round-trip metadata: clients that echo assistant blocks back
+            // verbatim (Claude Code) preserve the extra field, and the
+            // inbound adapter replays the verbatim arguments string upstream —
+            // matching the real client, which keeps the `tool_calls` frame's
+            // argument string byte-for-byte (charles/extracted_sonnet/8-req.json).
+            raycast_arguments,
         });
         content.push(OutputBlock::WebSearchToolResult {
             tool_use_id: use_id,
-            content: references
-                .iter()
-                .map(|reference| {
-                    json!({
-                        "type": "web_search_result_location",
-                        "url": reference.url,
-                        "title": reference.title,
-                        "encrypted_index": "Eo8BCioIAhgBIiQ2YzU4ZjAwYS1lZjQ4LTRhZDItODZkYy0xYzk0YjQ0NjAwNjg",
-                        "locations": [],
-                    })
-                })
-                .collect(),
+            content: result_locations(references),
+            // The `tool_completed` payload's content string — the exact text
+            // replayed upstream as the tool message's `content.text`.
+            raycast_content: web_search.raw_result.clone(),
         });
     }
     // A `Message` always carries at least one content block.
@@ -328,18 +367,31 @@ impl StreamEncoder {
                 });
                 frames
             }
-            CanonicalEvent::WebSearchReferences(references) => {
+            CanonicalEvent::WebSearchReferences(web_search) => {
                 // Anthropic's native hosted-web-search shape: a
                 // `server_tool_use` block followed by its `web_search_tool_result`,
                 // both as complete blocks (Claude Code renders the citation list).
                 // The result must answer the call: one shared `tool_use_id`.
                 // Empty markers record a server-side search without exposing
                 // an incomplete tool block to the client.
+                let references = &web_search.references;
                 if references.is_empty() {
                     return Vec::new();
                 }
                 let mut frames = self.close_current();
-                let use_id = format!("srvtoolu_{}", new_uuid());
+                let (use_id, input, raycast_arguments) = server_tool_use_identity(&web_search);
+                let mut use_block = json!({
+                    "type": "server_tool_use",
+                    "id": use_id.clone(),
+                    "name": "web_search",
+                    "input": input,
+                });
+                // Round-trip metadata (same fields as the non-streaming
+                // `OutputBlock::ServerToolUse`): the verbatim arguments string,
+                // echoed back by block-preserving clients for byte-faithful replay.
+                if let Some(arguments) = raycast_arguments {
+                    use_block["raycast_arguments"] = json!(arguments);
+                }
                 let use_index = self.next_index;
                 self.next_index += 1;
                 frames.push(SseFrame {
@@ -347,45 +399,32 @@ impl StreamEncoder {
                     data: json!({
                         "type": "content_block_start",
                         "index": use_index,
-                        "content_block": {
-                            "type": "server_tool_use",
-                            "id": use_id.clone(),
-                            "name": "web_search",
-                            "input": { "query": "" }
-                        }
+                        "content_block": use_block
                     }),
                 });
                 frames.push(SseFrame {
                     event: "content_block_stop",
                     data: json!({ "type": "content_block_stop", "index": use_index }),
                 });
-                if references.is_empty() {
-                    return frames;
-                }
                 let result_index = self.next_index;
                 self.next_index += 1;
-                let content: Vec<Value> = references
-                    .iter()
-                    .map(|reference| {
-                        json!({
-                            "type": "web_search_result_location",
-                            "url": reference.url,
-                            "title": reference.title,
-                            "encrypted_index": "Eo8BCioIAhgBIiQ2YzU4ZjAwYS1lZjQ4LTRhZDItODZkYy0xYzk0YjQ0NjAwNjg",
-                            "locations": [],
-                        })
-                    })
-                    .collect();
+                let mut result_block = json!({
+                    "type": "web_search_tool_result",
+                    "tool_use_id": use_id,
+                    "content": result_locations(references),
+                });
+                // Round-trip metadata: the `tool_completed` payload's content
+                // string — the exact text the real Raycast client replays as
+                // the tool message's `content.text` on the next turn.
+                if let Some(raw) = &web_search.raw_result {
+                    result_block["raycast_content"] = json!(raw);
+                }
                 frames.push(SseFrame {
                     event: "content_block_start",
                     data: json!({
                         "type": "content_block_start",
                         "index": result_index,
-                        "content_block": {
-                            "type": "web_search_tool_result",
-                            "tool_use_id": use_id,
-                            "content": content
-                        }
+                        "content_block": result_block
                     }),
                 });
                 frames.push(SseFrame {

@@ -10,7 +10,7 @@
 //! * **streaming** — the typed SSE event sequence produced by [`StreamEncoder`],
 //! * **errors** — the OpenAI-shaped error envelope.
 
-use raycast2api::core::event::{CanonicalEvent, WebReference};
+use raycast2api::core::event::{CanonicalEvent, WebReference, WebSearch};
 use raycast2api::core::message::{Role, ToolCall};
 use raycast2api::core::request::{CanonicalRequest, ReasoningEffort};
 use raycast2api::core::response::{CanonicalResponse, FinishReason};
@@ -701,7 +701,9 @@ fn web_search_references_emit_search_item_and_markdown_sources() {
     ];
     let mut encoder = StreamEncoder::new("resp_x".into(), "gpt-x".into(), 0);
     let mut frames = vec![encoder.created()];
-    frames.extend(encoder.push(CanonicalEvent::WebSearchReferences(references.clone())));
+    frames.extend(encoder.push(CanonicalEvent::WebSearchReferences(
+        WebSearch::from_references(references.clone()),
+    )));
     frames.extend(encoder.finalize());
 
     assert_eq!(
@@ -731,7 +733,7 @@ fn web_search_references_emit_search_item_and_markdown_sources() {
 
     // Non-streaming: the `web_search_call` item lands in `output[]`.
     let response = CanonicalResponse {
-        web_references: vec![references],
+        web_references: vec![WebSearch::from_references(references)],
         ..CanonicalResponse::default()
     };
     let value = serde_json::to_value(response_object("gpt-x", &response)).unwrap();

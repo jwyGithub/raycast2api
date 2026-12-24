@@ -24,6 +24,39 @@ pub struct WebReference {
     pub summary: Option<String>,
 }
 
+/// One server-side `web_search` round-trip, as the upstream delivers it across
+/// three SSE payloads (`tool_calls` → `references` → `tool_completed`).
+///
+/// `call` and `raw_result` are the *replay* wire data: the real Raycast client
+/// echoes the call (id + verbatim arguments string) and the `tool_completed`
+/// content string back upstream as an assistant `tool_calls` + `role:"tool"`
+/// pair on the next turn. The gateway captures both so its outbound adapters
+/// can hand clients a block pair that round-trips into the identical shape
+/// (see `charles/extracted_sonnet/8-req.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WebSearch {
+    /// The reference list from the `references` payload.
+    pub references: Vec<WebReference>,
+    /// The call as the `tool_calls` notification delivered it — its id is the
+    /// `tool_call_id` the replay must carry, and `arguments` is the verbatim
+    /// JSON string.
+    pub call: Option<ToolCall>,
+    /// The `tool_completed` payload's `content` string (colon-keyed references
+    /// JSON), replayed verbatim as the tool message's `content.text`.
+    pub raw_result: Option<String>,
+}
+
+impl WebSearch {
+    /// A payload from the reference list alone, without call/result metadata.
+    pub fn from_references(references: Vec<WebReference>) -> Self {
+        Self {
+            references,
+            call: None,
+            raw_result: None,
+        }
+    }
+}
+
 /// One increment of a completion, normalized across providers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanonicalEvent {
@@ -36,9 +69,13 @@ pub enum CanonicalEvent {
     /// A complete tool call (Raycast delivers these whole, not char-by-char).
     ToolCall(ToolCall),
     /// References (web-search citations) from the upstream's server-side web
-    /// search. The upstream delivers one payload per search with the full
-    /// reference list; the parser passes each list through as one event.
-    WebSearchReferences(Vec<WebReference>),
+    /// search. One event per search: the upstream delivers the reference list
+    /// in its own payload, which the stream layer holds until the search's
+    /// `tool_completed` result arrives, merging the call/result replay
+    /// metadata (see [`WebSearch`]) into the same event. An event with empty
+    /// `references` is a marker recording that a search ran (usage-clamp
+    /// signal), not a deliverable payload — outbounds skip it.
+    WebSearchReferences(WebSearch),
     /// The upstream started generating an image (`generating_image`
     /// notification). Carries the requested size/count when present.
     ImageGenerationStarted {

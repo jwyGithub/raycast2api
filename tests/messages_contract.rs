@@ -13,7 +13,7 @@
 //! network and no HTTP plumbing. The error test only needs to read a rendered
 //! response body, so it uses a tokio runtime to drain it.
 
-use raycast2api::core::event::{CanonicalEvent, WebReference};
+use raycast2api::core::event::{CanonicalEvent, WebReference, WebSearch};
 use raycast2api::core::message::{Role, ToolCall};
 use raycast2api::core::request::{CanonicalRequest, ReasoningEffort};
 use raycast2api::core::response::{CanonicalResponse, FinishReason};
@@ -936,7 +936,9 @@ fn web_search_references_render_as_server_tool_blocks() {
         },
     ];
     let mut encoder = StreamEncoder::new();
-    let frames = encoder.push(CanonicalEvent::WebSearchReferences(references.clone()));
+    let frames = encoder.push(CanonicalEvent::WebSearchReferences(
+        WebSearch::from_references(references.clone()),
+    ));
     assert_eq!(
         events(&frames),
         [
@@ -971,10 +973,22 @@ fn web_search_references_render_as_server_tool_blocks() {
         frames[2].data["content_block"]["tool_use_id"], frames[0].data["content_block"]["id"],
         "web_search_tool_result must carry the server_tool_use id"
     );
+    // Without captured call/result metadata, no round-trip fields are emitted
+    // (the pre-capture wire shape stays byte-identical).
+    assert!(
+        frames[0].data["content_block"]
+            .get("raycast_arguments")
+            .is_none()
+    );
+    assert!(
+        frames[2].data["content_block"]
+            .get("raycast_content")
+            .is_none()
+    );
 
     // Non-streaming: same block pair inside `content[]`.
     let response = CanonicalResponse {
-        web_references: vec![references],
+        web_references: vec![WebSearch::from_references(references)],
         ..CanonicalResponse::default()
     };
     let message = serde_json::to_value(message_response("claude-x", &response)).unwrap();
@@ -987,4 +1001,182 @@ fn web_search_references_render_as_server_tool_blocks() {
         blocks[1]["tool_use_id"], blocks[0]["id"],
         "result must answer its call"
     );
+}
+
+/// The captured call/result ride the block pair as round-trip metadata
+/// (`raycast_arguments` / `raycast_content`), so block-preserving clients echo
+/// them back and the replay reconstructs the real client's upstream wire form.
+#[test]
+fn web_search_round_trip_metadata_rides_the_blocks() {
+    let raw_result =
+        r#"[{":title":"T",":url":"https://example.com",":images":[],":summary":"s"}]"#.to_string();
+    let web_search = WebSearch {
+        references: vec![WebReference {
+            title: "T".into(),
+            url: "https://example.com".into(),
+            summary: Some("s".into()),
+        }],
+        call: Some(ToolCall {
+            id: "toolu_01F7Pi2wwJUJvE1cwRxfqWEi".into(),
+            name: "web_search".into(),
+            arguments: "{\"queries\": [\"a b\"], \"country\": \"\"}".into(),
+        }),
+        raw_result: Some(raw_result.clone()),
+    };
+    let mut encoder = StreamEncoder::new();
+    let frames = encoder.push(CanonicalEvent::WebSearchReferences(web_search));
+    assert_eq!(
+        frames[0].data["content_block"]["id"],
+        "toolu_01F7Pi2wwJUJvE1cwRxfqWEi"
+    );
+    assert_eq!(
+        frames[0].data["content_block"]["raycast_arguments"],
+        "{\"queries\": [\"a b\"], \"country\": \"\"}"
+    );
+    assert_eq!(
+        frames[0].data["content_block"]["input"]["query"], "a b",
+        "input stays in Anthropic's standard {{query}} shape; the verbatim Raycast arguments ride only raycast_arguments"
+    );
+    assert_eq!(
+        frames[2].data["content_block"]["raycast_content"],
+        raw_result
+    );
+}
+
+/// Full replay round trip: the block pair echoed back (with the gateway's
+/// `raycast_*` round-trip fields preserved) flattens into the canonical
+/// assistant(tool_calls) + role:tool pair — the form the real Raycast client
+/// sends upstream (charles/extracted_sonnet/8-req.json).
+#[test]
+fn echoed_web_search_blocks_replay_as_tool_round_trip() {
+    let request = parse(json!({
+        "model": "claude-x",
+        "messages": [
+            { "role": "user", "content": "search it" },
+            { "role": "assistant", "content": [
+                { "type": "text", "text": "Searching." },
+                { "type": "server_tool_use",
+                  "id": "toolu_01F7Pi2wwJUJvE1cwRxfqWEi",
+                  "name": "web_search",
+                  "input": { "queries": ["a b"], "country": "" },
+                  "raycast_arguments": "{\"queries\": [\"a b\"], \"country\": \"\"}" },
+                { "type": "web_search_tool_result",
+                  "tool_use_id": "toolu_01F7Pi2wwJUJvE1cwRxfqWEi",
+                  "content": [ { "type": "web_search_result_location",
+                                 "url": "https://example.com", "title": "T",
+                                 "encrypted_index": "x", "locations": [] } ],
+                  "raycast_content": "[{\":title\":\"T\",\":url\":\"https://example.com\",\":images\":[],\":summary\":\"s\"}]" }
+            ] },
+            { "role": "user", "content": "summarize" }
+        ]
+    }))
+    .unwrap();
+
+    let messages = &request.messages;
+    assert_eq!(messages.len(), 4, "user / assistant / tool / user");
+    assert_eq!(messages[1].role, Role::Assistant);
+    assert_eq!(messages[1].text, "Searching.");
+    let call = &messages[1].tool_calls[0];
+    assert_eq!(call.id, "toolu_01F7Pi2wwJUJvE1cwRxfqWEi");
+    assert_eq!(call.name, "web_search");
+    // The verbatim arguments string rides along — NOT a re-serialization of
+    // the echoed input object.
+    assert_eq!(
+        call.arguments,
+        "{\"queries\": [\"a b\"], \"country\": \"\"}"
+    );
+    assert_eq!(messages[2].role, Role::Tool);
+    assert_eq!(messages[2].tool_name.as_deref(), Some("web_search"));
+    assert_eq!(
+        messages[2].tool_call_id.as_deref(),
+        Some("toolu_01F7Pi2wwJUJvE1cwRxfqWEi")
+    );
+    assert_eq!(
+        messages[2].text,
+        "[{\":title\":\"T\",\":url\":\"https://example.com\",\":images\":[],\":summary\":\"s\"}]"
+    );
+}
+
+/// Degraded replay: a client that stripped the `raycast_*` fields still
+/// round-trips — the arguments re-serialize from `input` and the result text
+/// rebuilds from the `web_search_result_location` blocks in the upstream's
+/// colon-keyed shape (summaries lost; keys and order preserved).
+#[test]
+fn echoed_web_search_blocks_without_round_trip_fields_fall_back() {
+    let request = parse(json!({
+        "model": "claude-x",
+        "messages": [
+            { "role": "assistant", "content": [
+                { "type": "server_tool_use",
+                  "id": "srvtoolu_1", "name": "web_search",
+                  "input": { "queries": ["a b"] } },
+                { "type": "web_search_tool_result",
+                  "tool_use_id": "srvtoolu_1",
+                  "content": [ { "type": "web_search_result_location",
+                                 "url": "https://example.com", "title": "T",
+                                 "locations": [] } ] }
+            ] }
+        ]
+    }))
+    .unwrap();
+
+    let messages = &request.messages;
+    assert_eq!(messages.len(), 2);
+    let call = &messages[0].tool_calls[0];
+    assert_eq!(call.id, "srvtoolu_1");
+    assert_eq!(call.name, "web_search");
+    assert!(call.arguments.contains("\"queries\""));
+    assert!(call.arguments.contains("\"a b\""));
+    assert_eq!(
+        messages[1].text,
+        "[{\":title\":\"T\",\":url\":\"https://example.com\",\":images\":[],\":summary\":\"\"}]",
+        "the fallback rebuilds the colon-keyed references JSON shape"
+    );
+}
+
+/// Replay guards: a `server_tool_use` without its `web_search_tool_result`
+/// must not reach the replay (the upstream would see a call with no answer),
+/// and an orphan result without its call is dropped the same way.
+#[test]
+fn dangling_web_search_blocks_are_dropped() {
+    // Call without result: the tool_calls entry is dropped, the text stays.
+    let request = parse(json!({
+        "model": "claude-x",
+        "messages": [
+            { "role": "assistant", "content": [
+                { "type": "text", "text": "Searching." },
+                { "type": "server_tool_use",
+                  "id": "srvtoolu_1", "name": "web_search",
+                  "input": { "queries": ["a b"] } }
+            ] }
+        ]
+    }))
+    .unwrap();
+    let messages = &request.messages;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "Searching.");
+    assert!(
+        messages[0].tool_calls.is_empty(),
+        "a server call with no result must not survive the replay"
+    );
+
+    // Result without call: the tool message is dropped entirely.
+    let request = parse(json!({
+        "model": "claude-x",
+        "messages": [
+            { "role": "assistant", "content": [
+                { "type": "text", "text": "Answer." },
+                { "type": "web_search_tool_result",
+                  "tool_use_id": "srvtoolu_404",
+                  "content": [ { "type": "web_search_result_location",
+                                 "url": "https://example.com", "title": "T",
+                                 "locations": [] } ] }
+            ] }
+        ]
+    }))
+    .unwrap();
+    let messages = &request.messages;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, Role::Assistant);
+    assert_eq!(messages[0].text, "Answer.");
 }

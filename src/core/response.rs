@@ -6,7 +6,7 @@
 //!
 //! [`CanonicalEvent`]: crate::core::event::CanonicalEvent
 
-use super::event::WebReference;
+use super::event::WebSearch;
 use super::message::ToolCall;
 use super::usage::Usage;
 
@@ -35,9 +35,10 @@ pub struct CanonicalResponse {
     pub thought_signature: Option<String>,
     /// Tool calls the model requested, if any.
     pub tool_calls: Vec<ToolCall>,
-    /// Web-search citation lists delivered during the completion, in arrival
-    /// order (one entry per upstream search payload).
-    pub web_references: Vec<Vec<WebReference>>,
+    /// Web-search round-trips delivered during the completion, in arrival
+    /// order (one entry per upstream search payload, each with its reference
+    /// list plus the replay wire metadata when the upstream supplied it).
+    pub web_references: Vec<WebSearch>,
     /// How the completion ended.
     pub finish_reason: FinishReason,
     /// Token accounting.

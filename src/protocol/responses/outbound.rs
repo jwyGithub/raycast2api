@@ -143,18 +143,27 @@ pub fn response_object_with_tools(
     if !response.text.is_empty() {
         output.push(message_item(response.text.clone()));
     }
-    for references in &response.web_references {
-        if references.is_empty() {
+    for web_search in &response.web_references {
+        if web_search.references.is_empty() {
             continue;
         }
+        // The action query rides the upstream call's verbatim arguments when
+        // captured (first `queries` entry), matching the streaming path.
+        let query = web_search
+            .call
+            .as_ref()
+            .map(|call| crate::protocol::web_search_query(&call.arguments))
+            .unwrap_or_default();
         output.push(OutputItem::WebSearchCall {
             id: format!("ws_{}", new_uuid()),
             status: "completed",
-            action: json!({ "type": "search", "query": "" }),
+            action: json!({ "type": "search", "query": query }),
         });
         // The citation list itself renders as markdown, mirroring the
         // streaming path, so the sources stay visible in any client.
-        output.push(message_item(render_references_markdown(references)));
+        output.push(message_item(render_references_markdown(
+            &web_search.references,
+        )));
     }
     for call in &response.tool_calls {
         if custom.contains(&call.name) {
@@ -379,22 +388,30 @@ impl StreamEncoder {
                 }
                 frames
             }
-            CanonicalEvent::WebSearchReferences(references) => {
+            CanonicalEvent::WebSearchReferences(web_search) => {
                 // Responses has a wire-native `web_search_call` item; emit it
                 // (added → done) so codex shows the hosted-search UI. An
                 // Empty markers record a server-side search without exposing
                 // an incomplete item to the client.
-                if references.is_empty() {
+                if web_search.references.is_empty() {
                     return Vec::new();
                 }
                 let mut frames = self.close_current();
                 let index = self.next_index;
                 self.next_index += 1;
+                // The action query rides the upstream call's verbatim
+                // arguments when captured (extracted as the `queries` list's
+                // first entry, closest to codex's single-query shape).
+                let query = web_search
+                    .call
+                    .as_ref()
+                    .map(|call| crate::protocol::web_search_query(&call.arguments))
+                    .unwrap_or_default();
                 let item = json!({
                     "id": format!("ws_{}", new_uuid()),
                     "type": "web_search_call",
                     "status": "completed",
-                    "action": { "type": "search", "query": "" },
+                    "action": { "type": "search", "query": query },
                 });
                 frames.push(self.frame(
                     "response.output_item.added",
@@ -407,8 +424,8 @@ impl StreamEncoder {
                 ));
                 // The citation list itself renders as markdown after the item,
                 // so the sources stay visible in any client.
-                if !references.is_empty() {
-                    let text = render_references_markdown(&references);
+                if !web_search.references.is_empty() {
+                    let text = render_references_markdown(&web_search.references);
                     frames.extend(self.push(CanonicalEvent::TextDelta(text)));
                 }
                 frames

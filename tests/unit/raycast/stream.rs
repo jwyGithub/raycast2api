@@ -592,3 +592,152 @@ async fn responses_adapter_completes_retry_before_output_and_reports_partial_str
         }
     }
 }
+
+/// web_search 三帧关联(对齐真实客户端回放,charles/extracted_sonnet):
+/// tool_calls 帧(调用 id + verbatim arguments)→ references 帧(引用列表)
+/// → tool_completed 帧(冒号 key 结果 JSON)。references 事件必须等它的
+/// tool_completed 到达后合并下发:call 与 raw_result 都挂上,且在 Finish
+/// 之前。
+#[tokio::test]
+async fn web_search_triplet_merges_call_and_raw_result_before_finish() {
+    let raw = r#"[{":title":"T",":url":"https://example.com",":images":[],":summary":"s"}]"#;
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[
+            json!({
+                "notification_type": "tool_calls",
+                "tool_calls": [{"name": "web_search", "id": "toolu_01F7Pi2wwJUJvE1cwRxfqWEi",
+                                "arguments": "{\"queries\": [\"a b\"], \"country\": \"\"}"}]
+            }),
+            json!({"references": [{"title": "T", "url": "https://example.com",
+                                    "images": [], "summary": "s"}], "text": ""}),
+            json!({"notification_type": "tool_completed", "content": raw}),
+            json!({"text": "done"}),
+            finish(),
+        ]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || panic!("complete stream must not be replayed"),
+    )
+    .collect()
+    .await;
+
+    // 事件序:合并事件在 tool_completed 帧下发,必须先于其后到达的 text
+    // delta 和 Finish — 不能被暂扣步骤二次吞掉(review 抓过:merged 插回
+    // events 后又被 hold 捞走,顺序全乱)。
+    let search = events
+        .iter()
+        .find_map(|event| match event {
+            CanonicalEvent::WebSearchReferences(search) if !search.references.is_empty() => {
+                Some(search)
+            }
+            _ => None,
+        })
+        .expect("merged web search event");
+    let call = search.call.as_ref().expect("call attached");
+    assert_eq!(call.id, "toolu_01F7Pi2wwJUJvE1cwRxfqWEi");
+    assert!(call.arguments.contains("\"queries\": [\"a b\"]"));
+    assert_eq!(search.raw_result.as_deref(), Some(raw));
+    assert_eq!(search.references.len(), 1);
+    let search_pos = events
+        .iter()
+        .position(|event| matches!(event, CanonicalEvent::WebSearchReferences(s) if !s.references.is_empty()))
+        .unwrap();
+    let text_pos = events
+        .iter()
+        .position(|event| matches!(event, CanonicalEvent::TextDelta(t) if t == "done"))
+        .unwrap();
+    let finish_pos = events
+        .iter()
+        .position(|event| matches!(event, CanonicalEvent::Finish { .. }))
+        .unwrap();
+    assert!(
+        search_pos < text_pos,
+        "the merged event is delivered at its tool_completed frame, before later deltas: {events:?}"
+    );
+    assert!(search_pos < finish_pos, "{events:?}");
+}
+
+/// 同一流里两次搜索:各自的 call/raw_result 不能互串,第一个不能被
+/// 第二个的 references 顶掉。
+#[tokio::test]
+async fn two_web_searches_in_one_stream_keep_their_own_round_trips() {
+    let raw1 = r#"[{":title":"one",":url":"https://one.example"}]"#;
+    let raw2 = r#"[{":title":"two",":url":"https://two.example"}]"#;
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[
+            json!({"notification_type": "tool_calls",
+                   "tool_calls": [{"name": "web_search", "id": "toolu_a", "arguments": "{\"queries\": [\"first\"]}"}]}),
+            json!({"references": [{"title": "one", "url": "https://one.example"}], "text": ""}),
+            json!({"notification_type": "tool_completed", "content": raw1}),
+            json!({"text": "mid"}),
+            json!({"notification_type": "tool_calls",
+                   "tool_calls": [{"name": "web_search", "id": "toolu_b", "arguments": "{\"queries\": [\"second\"]}"}]}),
+            json!({"references": [{"title": "two", "url": "https://two.example"}], "text": ""}),
+            json!({"notification_type": "tool_completed", "content": raw2}),
+            finish(),
+        ]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || panic!("complete stream must not be replayed"),
+    )
+    .collect()
+    .await;
+    let searches: Vec<&crate::core::event::WebSearch> = events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::WebSearchReferences(search) if !search.references.is_empty() => {
+                Some(search)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(searches.len(), 2, "{events:?}");
+    assert_eq!(searches[0].call.as_ref().unwrap().id, "toolu_a");
+    assert_eq!(searches[0].raw_result.as_deref(), Some(raw1));
+    assert_eq!(searches[1].call.as_ref().unwrap().id, "toolu_b");
+    assert_eq!(searches[1].raw_result.as_deref(), Some(raw2));
+    // 第一个合并事件在两次搜索之间的 text delta 之前下发。
+    let positions: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            matches!(event, CanonicalEvent::WebSearchReferences(s) if !s.references.is_empty())
+                .then_some(index)
+        })
+        .collect();
+    let text_pos = events
+        .iter()
+        .position(|event| matches!(event, CanonicalEvent::TextDelta(t) if t == "mid"))
+        .unwrap();
+    assert!(positions[0] < text_pos, "{events:?}");
+    assert!(text_pos < positions[1], "{events:?}");
+}
+
+/// references 等不到 tool_completed(流尾冲刷):按已有内容补发,
+/// raw_result 缺失由 outbound 回退路径兜底。
+#[tokio::test]
+async fn web_search_references_without_tool_completed_flush_before_finish() {
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[
+            json!({"references": [{"title": "T", "url": "https://example.com"}], "text": ""}),
+            finish(),
+        ]),
+        log(),
+        std::time::Duration::from_secs(20),
+        || panic!("complete stream must not be replayed"),
+    )
+    .collect()
+    .await;
+    let search_pos = events
+        .iter()
+        .position(|event| matches!(event, CanonicalEvent::WebSearchReferences(s) if !s.references.is_empty()))
+        .expect("flushed before finish");
+    let finish_pos = events
+        .iter()
+        .position(|event| matches!(event, CanonicalEvent::Finish { .. }))
+        .unwrap();
+    assert!(search_pos < finish_pos, "{events:?}");
+    assert!(
+        matches!(&events[search_pos], CanonicalEvent::WebSearchReferences(s) if s.raw_result.is_none())
+    );
+}

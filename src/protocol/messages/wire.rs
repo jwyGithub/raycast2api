@@ -144,6 +144,36 @@ pub enum ContentBlock {
         #[serde(default)]
         is_error: bool,
     },
+    /// The gateway's own server-side web-search call, echoed back by the
+    /// client in the next request's assistant turn. Same wire shape as
+    /// `tool_use`, kept distinct so the replay can recover the verbatim
+    /// arguments string and pair the call with its result block.
+    ServerToolUse {
+        id: String,
+        name: String,
+        #[serde(default)]
+        input: Value,
+        /// Round-trip metadata this gateway emitted on the outbound block: the
+        /// upstream's verbatim arguments string. Absent when the client
+        /// stripped unknown fields; `input` is then re-serialized instead.
+        #[serde(default)]
+        raycast_arguments: Option<String>,
+    },
+    /// The gateway's own server-side web-search result, echoed back by the
+    /// client in the next request's assistant turn. Replayed upstream as the
+    /// `role:"tool"` message the real client sends
+    /// (`charles/extracted_sonnet/8-req.json`).
+    WebSearchToolResult {
+        tool_use_id: String,
+        #[serde(default)]
+        content: Value,
+        /// Round-trip metadata this gateway emitted on the outbound block: the
+        /// `tool_completed` payload's content string, replayed verbatim.
+        /// Absent when the client stripped unknown fields; the location blocks
+        /// are then re-serialized into the same colon-keyed JSON shape.
+        #[serde(default)]
+        raycast_content: Option<String>,
+    },
     #[serde(other)]
     Other,
 }
@@ -282,10 +312,21 @@ pub enum OutputBlock {
         id: String,
         name: &'static str,
         input: Value,
+        /// Round-trip metadata for byte-faithful replay: the upstream's
+        /// verbatim arguments string. Absent when the stream didn't capture
+        /// the call (pre-`tool_calls`-capture shape). See
+        /// [`message_response`](super::outbound::message_response).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        raycast_arguments: Option<String>,
     },
     WebSearchToolResult {
         tool_use_id: String,
         content: Vec<Value>,
+        /// Round-trip metadata for byte-faithful replay: the
+        /// `tool_completed` payload's content string — the exact text the
+        /// real client replays as the tool message's `content.text`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        raycast_content: Option<String>,
     },
 }
 

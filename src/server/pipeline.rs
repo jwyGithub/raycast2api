@@ -303,8 +303,8 @@ async fn aggregate(
                 response.thought_signature = Some(signature)
             }
             CanonicalEvent::ToolCall(call) => response.tool_calls.push(call),
-            CanonicalEvent::WebSearchReferences(references) => {
-                response.web_references.push(references)
+            CanonicalEvent::WebSearchReferences(web_search) => {
+                response.web_references.push(web_search)
             }
             // chat_content renders image results as text. The start marker carries no content.
             CanonicalEvent::ImageGenerationStarted { .. } => {}

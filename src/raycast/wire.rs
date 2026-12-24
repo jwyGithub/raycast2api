@@ -204,6 +204,14 @@ pub struct RaycastSseData {
     /// was absent, while `Some([])` still records that a search payload arrived.
     #[serde(default)]
     pub references: Option<Vec<RaycastReference>>,
+    /// Set on the `tool_completed` notification: the tool result as a JSON
+    /// **string** (for `web_search`, a colon-keyed references array —
+    /// `[{":title":..., ":url":..., ":images":[], ":summary":...}]`). The real
+    /// client stores this verbatim and replays it as the `role:"tool"`
+    /// message's `content.text` on the next turn (captured in
+    /// `charles/extracted_sonnet/8-req.json`).
+    #[serde(default)]
+    pub content: Option<String>,
 }
 
 /// One upstream web-search citation (`references[]` entry): the page the

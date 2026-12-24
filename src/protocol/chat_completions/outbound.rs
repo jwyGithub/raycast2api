@@ -41,9 +41,9 @@ impl OutboundAdapter for ChatCompletionsOutbound {
         // Web-search citations render as markdown, mirroring the streaming
         // path (this protocol has no wire-native citation shape).
         let mut text = response.text.clone();
-        for references in &response.web_references {
-            if !references.is_empty() {
-                text.push_str(&render_references_markdown(references));
+        for web_search in &response.web_references {
+            if !web_search.references.is_empty() {
+                text.push_str(&render_references_markdown(&web_search.references));
             }
         }
 
@@ -128,15 +128,15 @@ impl ChatCompletionsOutbound {
                         tool_index += 1;
                         yield sse_json(&chunk, include_usage);
                     }
-                    CanonicalEvent::WebSearchReferences(references) => {
-                        if references.is_empty() {
+                    CanonicalEvent::WebSearchReferences(web_search) => {
+                        if web_search.references.is_empty() {
                             continue;
                         }
                         // No wire-native citation shape on this protocol: render
                         // the source list as markdown so clients still show it.
                         let role = (!role_sent).then_some("assistant");
                         role_sent = true;
-                        let text = render_references_markdown(&references);
+                        let text = render_references_markdown(&web_search.references);
                         let chunk =
                             ChatCompletionChunk::delta(&id, created, &model, role, Some(text));
                         yield sse_json(&chunk, include_usage);

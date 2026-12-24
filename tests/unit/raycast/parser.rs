@@ -153,7 +153,8 @@ fn server_executed_web_search_keeps_internal_marker_without_forwarding_call() {
         &mut Vec::new(),
     );
     assert!(
-        matches!(events.as_slice(), [CanonicalEvent::WebSearchReferences(refs)] if refs.is_empty())
+        matches!(events.as_slice(), [CanonicalEvent::WebSearchReferences(search)]
+            if search.references.is_empty() && search.call.is_none() && search.raw_result.is_none())
     );
 }
 
@@ -265,7 +266,8 @@ fn references_payload_becomes_web_search_references_event() {
     let events = parse_events(payload, &mut Vec::new());
     assert_eq!(events.len(), 1);
     match &events[0] {
-        CanonicalEvent::WebSearchReferences(references) => {
+        CanonicalEvent::WebSearchReferences(search) => {
+            let references = &search.references;
             // The empty-url entry is dropped; the title-less one falls back to
             // the URL; the empty-summary one carries no summary.
             assert_eq!(references.len(), 3);
@@ -284,8 +286,50 @@ fn references_payload_becomes_web_search_references_event() {
 fn empty_references_payload_keeps_web_search_marker() {
     let events = parse_events(r#"{"references":[],"text":""}"#, &mut Vec::new());
     assert!(
-        matches!(events.as_slice(), [CanonicalEvent::WebSearchReferences(refs)] if refs.is_empty())
+        matches!(events.as_slice(), [CanonicalEvent::WebSearchReferences(search)]
+            if search.references.is_empty())
     );
+}
+
+/// The `tool_calls` frame's web_search call is captured as Frame metadata
+/// (real id + verbatim arguments string) while the client-visible event stays
+/// the empty marker (the server already ran the call; forwarding it would make
+/// harnesses answer a settled function_call).
+#[test]
+fn web_search_tool_calls_frame_captures_call_metadata() {
+    let frame = parse_frame(
+        r#"{"text":"","notification":"","notification_type":"tool_calls","tool_calls":[{"name":"web_search","arguments":"{\"queries\": [\"a b\", \"c\"], \"exploratory_query\": \"a b\", \"exact_query\": \"a b\", \"country\": \"\"}","id":"toolu_01F7Pi2wwJUJvE1cwRxfqWEi"}]}"#,
+        &mut Vec::new(),
+    );
+    let call = frame.web_search_call.expect("call captured");
+    assert_eq!(call.id, "toolu_01F7Pi2wwJUJvE1cwRxfqWEi");
+    assert_eq!(call.name, "web_search");
+    // Verbatim, not re-serialized: the spacing inside must survive.
+    assert!(call.arguments.contains("\"queries\": [\"a b\", \"c\"]"));
+    assert!(
+        matches!(frame.events.as_slice(), [CanonicalEvent::WebSearchReferences(search)]
+            if search.references.is_empty())
+    );
+}
+
+/// The `tool_completed` frame's content string — the colon-keyed references
+/// JSON the real client replays verbatim as the tool message's `content.text`
+/// — is captured as Frame metadata and produces no client-visible event.
+#[test]
+fn web_search_tool_completed_frame_captures_raw_result() {
+    let frame = parse_frame(
+        r#"{"text":"","notification":"","notification_type":"tool_completed","content":"[{\":title\":\"T\",\":url\":\"https://example.com\",\":images\":[],\":summary\":\"s\"}]"}"#,
+        &mut Vec::new(),
+    );
+    let raw = frame.web_search_result.expect("content captured");
+    // Verbatim, byte-for-byte — the replay must send exactly what the
+    // upstream produced, including the colon-keyed field names.
+    assert_eq!(
+        raw,
+        r#"[{":title":"T",":url":"https://example.com",":images":[],":summary":"s"}]"#
+    );
+    assert!(frame.events.is_empty());
+    assert!(frame.web_search_call.is_none());
 }
 
 #[test]

@@ -92,7 +92,9 @@ async fn web_search_stream_clamps_polluted_usage_on_finish() {
         request.messages = vec![Message::text(Role::User, "seed")];
         let mut source = Vec::new();
         if polluted {
-            source.push(CanonicalEvent::WebSearchReferences(references.clone()));
+            source.push(CanonicalEvent::WebSearchReferences(
+                crate::core::event::WebSearch::from_references(references.clone()),
+            ));
         }
         source.push(CanonicalEvent::Finish {
             reason: FinishReason::Stop,

@@ -188,6 +188,14 @@ fn push_assistant(
     let mut text = String::new();
     let mut thinking: Option<Thinking> = None;
     let mut tool_calls: Vec<ToolCall> = Vec::new();
+    // server_tool_use 排空守卫:本回合出现的 web_search 调用 id 与已见到的
+    // 结果 id。上游重放里,assistant 的 tool_calls 必须紧跟 role:"tool"
+    // 结果(真实客户端形态,charles/extracted_sonnet/8-req.json);客户端把
+    // web_search_tool_result 块剥掉却留下 server_tool_use 时,把悬空调用从
+    // 回放里剔除,免得上游看到一个永远没有结果的调用。
+    let mut server_calls: Vec<String> = Vec::new();
+    let mut resolved_server_results: Vec<String> = Vec::new();
+    let mut flushed_mid_turn = false;
 
     for block in blocks {
         match block {
@@ -217,11 +225,113 @@ fn push_assistant(
                     arguments: arguments_string(input),
                 });
             }
+            ContentBlock::ServerToolUse {
+                id,
+                name,
+                input,
+                raycast_arguments,
+            } => {
+                // Only this gateway's own web_search blocks replay upstream.
+                // A conversation that ran against real Anthropic carries other
+                // hosted tools (web_fetch, code_execution, ...) — replaying
+                // those as Raycast remote-tool calls would send upstream a
+                // tool it never called. Drop them (and, via the orphan guard
+                // below, their results); treat them like unknown blocks.
+                if name != "web_search" {
+                    continue;
+                }
+                tool_names.insert(id.clone(), name.clone());
+                server_calls.push(id.clone());
+                // Prefer the verbatim arguments string the gateway attached on
+                // the outbound block; clients that strip unknown fields fall
+                // back to re-serializing `input` (semantically identical, only
+                // byte-layout differs).
+                let arguments = raycast_arguments
+                    .filter(|arguments| !arguments.is_empty())
+                    .unwrap_or_else(|| arguments_string(input));
+                tool_calls.push(ToolCall {
+                    id,
+                    name,
+                    arguments,
+                });
+            }
+            ContentBlock::WebSearchToolResult {
+                tool_use_id,
+                content,
+                raycast_content,
+            } => {
+                // Orphan result (its server_tool_use was stripped by the
+                // client): drop it — the replay wire requires the call.
+                if !server_calls.contains(&tool_use_id) {
+                    continue;
+                }
+                resolved_server_results.push(tool_use_id.clone());
+                // Flush the assistant turn accumulated so far, then the tool
+                // message answering it — the replay wire carries the
+                // assistant `tool_calls` and the `role:"tool"` result as two
+                // messages, exactly like the real client.
+                push_assistant_turn(
+                    out,
+                    std::mem::take(&mut text),
+                    thinking.take(),
+                    std::mem::take(&mut tool_calls),
+                    server_calls.clone(),
+                    resolved_server_results.clone(),
+                );
+                flushed_mid_turn = true;
+                let tool_text = raycast_content
+                    .filter(|raw| !raw.is_empty())
+                    .unwrap_or_else(|| reconstruct_web_search_json(&content));
+                out.push(Message {
+                    role: Role::Tool,
+                    text: tool_text,
+                    thinking: None,
+                    tool_calls: Vec::new(),
+                    tool_name: tool_names.get(&tool_use_id).cloned(),
+                    tool_call_id: Some(tool_use_id),
+                    tool_error: false,
+                    attachments: Vec::new(),
+                });
+            }
             // `tool_result` / image / unknown blocks don't belong on an assistant turn.
             ContentBlock::ToolResult { .. } | ContentBlock::Image { .. } | ContentBlock::Other => {}
         }
     }
 
+    // 末尾守卫:剥离掉悬空的 server_tool_use 调用后再推。
+    if flushed_mid_turn && text.is_empty() && thinking.is_none() && tool_calls.is_empty() {
+        return;
+    }
+    push_assistant_turn(
+        out,
+        text,
+        thinking,
+        tool_calls,
+        server_calls,
+        resolved_server_results,
+    );
+}
+
+/// Push one assistant canonical message, dropping server_tool_use-derived
+/// calls whose `web_search_tool_result` never arrived in the same turn
+/// (see `push_assistant`). Regular `tool_use` calls are never dropped: only
+/// ids registered from `server_tool_use` blocks are guarded.
+fn push_assistant_turn(
+    out: &mut Vec<Message>,
+    text: String,
+    thinking: Option<Thinking>,
+    tool_calls: Vec<ToolCall>,
+    server_calls: Vec<String>,
+    resolved_server_results: Vec<String>,
+) {
+    let tool_calls: Vec<ToolCall> = tool_calls
+        .into_iter()
+        .filter(|call| {
+            let is_server_call = server_calls.contains(&call.id);
+            let resolved = resolved_server_results.contains(&call.id);
+            !(is_server_call && !resolved)
+        })
+        .collect();
     out.push(Message {
         role: Role::Assistant,
         text,
@@ -288,8 +398,13 @@ fn push_user(
                     attachments: Vec::new(),
                 });
             }
-            // `thinking` / `tool_use` / unknown blocks don't belong on a user turn.
-            ContentBlock::Thinking { .. } | ContentBlock::ToolUse { .. } | ContentBlock::Other => {}
+            // `thinking` / `tool_use` / server-search blocks / unknown blocks
+            // don't belong on a user turn.
+            ContentBlock::Thinking { .. }
+            | ContentBlock::ToolUse { .. }
+            | ContentBlock::ServerToolUse { .. }
+            | ContentBlock::WebSearchToolResult { .. }
+            | ContentBlock::Other => {}
         }
     }
 
@@ -308,6 +423,53 @@ fn resolve_image_source(source: &ImageSource) -> Option<Attachment> {
         }
         Some("url") => from_url_reference(source.url.as_deref()?),
         _ => None,
+    }
+}
+
+/// Rebuild the colon-keyed references JSON the real client replays as the
+/// tool message's `content.text` (`[{":title":...,":url":...,":images":[],
+/// ":summary":...}]`, the upstream `tool_completed` payload's exact shape).
+/// This is the degraded path — used when the client stripped the gateway's
+/// `raycast_content` round-trip field from the echoed
+/// `web_search_tool_result` block — so it rebuilds from the standard
+/// `web_search_result_location` entries. Key order matches the upstream
+/// payload. Summaries are ALWAYS empty on this path: the gateway's location
+/// blocks don't carry them, so the page excerpts only survive replay when
+/// the client preserves `raycast_content`.
+fn reconstruct_web_search_json(content: &Value) -> String {
+    let escaped = |value: &Value| serde_json::to_string(value).unwrap_or_default();
+    match content {
+        // An array of `web_search_result_location` blocks.
+        Value::Array(items) => {
+            let entries: Vec<String> = items
+                .iter()
+                .filter_map(|item| {
+                    let url = item.get("url").and_then(Value::as_str)?;
+                    // Anthropic's location `title` is nullable; fall back to
+                    // the URL, the same way the upstream references parser
+                    // treats a missing title.
+                    let title = item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or(url);
+                    let summary = item
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    Some(format!(
+                        "{{\":title\":{},\":url\":{},\":images\":[],\":summary\":{}}}",
+                        escaped(&Value::String(title.to_string())),
+                        escaped(&Value::String(url.to_string())),
+                        escaped(&Value::String(summary.to_string())),
+                    ))
+                })
+                .collect();
+            format!("[{}]", entries.join(","))
+        }
+        // Some client echoed the whole result as a string already.
+        Value::String(text) => text.clone(),
+        _ => "[]".to_string(),
     }
 }
 

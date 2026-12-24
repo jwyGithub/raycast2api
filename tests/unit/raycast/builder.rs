@@ -170,6 +170,69 @@ fn replay_plan_mirrors_client_rjt() {
     assert!(plan.dropped.is_empty());
 }
 
+/// 回放指纹对齐 Charles 抓包(extracted_sonnet/8-req.json):server 侧
+/// web_search 的回放必须渲染成真实客户端发给 upstream 的形态 —
+/// assistant 消息带嵌套 `tool_calls`(type:function,arguments 为字符串),
+/// tool 结果消息带 `name`/`tool_call_id`,`content` 是 `{text: 冒号 key 的
+/// references JSON 字符串}`。
+#[test]
+fn web_search_replay_wire_matches_client_capture() {
+    let arguments = "{\"queries\": [\"a b\"], \"exploratory_query\": \"a b\", \"country\": \"\"}";
+    let raw_result =
+        "[{\":title\":\"T\",\":url\":\"https://example.com\",\":images\":[],\":summary\":\"s\"}]";
+    let mut canonical =
+        crate::core::request::CanonicalRequest::new(crate::core::protocol::Protocol::Messages, "m");
+    canonical.messages = vec![
+        Message::text(Role::User, "search it"),
+        Message {
+            role: Role::Assistant,
+            text: "Searching.".into(),
+            thinking: None,
+            tool_calls: vec![crate::core::message::ToolCall {
+                id: "toolu_01F7Pi2wwJUJvE1cwRxfqWEi".into(),
+                name: "web_search".into(),
+                arguments: arguments.into(),
+            }],
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+            attachments: Vec::new(),
+        },
+        Message {
+            role: Role::Tool,
+            text: raw_result.into(),
+            thinking: None,
+            tool_calls: Vec::new(),
+            tool_call_id: Some("toolu_01F7Pi2wwJUJvE1cwRxfqWEi".into()),
+            tool_name: Some("web_search".into()),
+            tool_error: false,
+            attachments: Vec::new(),
+        },
+        Message::text(Role::User, "summarize"),
+    ];
+    let request = build_chat_request(&canonical, "anthropic", "test", &test_region(), false);
+    let json = serde_json::to_value(&request).unwrap();
+    let messages = json["messages"].as_array().unwrap();
+
+    // assistant 消息:text 保留,tool_calls 嵌套 function 形态。
+    let assistant = &messages[1];
+    assert_eq!(assistant["role"], "assistant");
+    assert_eq!(assistant["content"]["text"], "Searching.");
+    let call = &assistant["tool_calls"][0];
+    assert_eq!(call["type"], "function");
+    assert_eq!(call["id"], "toolu_01F7Pi2wwJUJvE1cwRxfqWEi");
+    assert_eq!(call["function"]["name"], "web_search");
+    // arguments 必须原样透传,不得重新序列化。
+    assert_eq!(call["function"]["arguments"], arguments);
+
+    // tool 结果消息:name + tool_call_id + content.text = 冒号 JSON 原文。
+    let tool = &messages[2];
+    assert_eq!(tool["role"], "tool");
+    assert_eq!(tool["name"], "web_search");
+    assert_eq!(tool["tool_call_id"], "toolu_01F7Pi2wwJUJvE1cwRxfqWEi");
+    assert_eq!(tool["content"]["text"], raw_result);
+}
+
 /// 回放限制:超过 20 张唯一图的更早附件按批降级,文本带客户端 2.15.1
 /// 的回放占位句(`ijt`),不是 vision-unsupported 的 `[image omitted:...]`。
 #[test]
