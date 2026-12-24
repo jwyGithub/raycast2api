@@ -310,3 +310,71 @@ Content-Type: application/json   (form-urlencoded 亦被接受)
 | `GET /pricing` | 模型定价表 | 未接入,待成本核算需求 |
 | `POST /oauth/revoke` | 吊销 token | body `{token,client_id}`;未接入 |
 | `POST /ai/credits/top_up` | 充值(花钱,勿自动调用) | body `{package_id,idempotency_key}`,响应同 /ai/credits |
+
+---
+
+## 7. 请求体对齐补充(2026-12-24:抓包 + 客户端 bundle 逆向)
+
+来源:Charles 抓包 `charles/extracted_sonnet`、`charles/extracted`、`charles/识图+生图-extracted`(client 2.18.1)与
+`charles/raycast-backend-index.mjs`(client 2.15.1)对照线上网关出站请求体得出,四处差异均已修复;第五处(工具调用描述的回放)尚未实现,见 7.3。
+下文的函数名(`p6r` / `JAt` / `X5i` / `TOt` / `vta` / `g6t`)均为 bundle 内的混淆名。
+
+### 7.1 `mid_conversation` 按模型能力发送
+
+客户端从 `GET /ai/models` 的 `abilities` 推导,而非固定发送:
+
+| `abilities` | wire 上的值 |
+| --- | --- |
+| `mid_conversation_tool_changes.supported: true`(蕴含 system messages) | `{"system_messages":true,"tool_changes":true}` |
+| 仅 `mid_conversation_system_messages.supported: true` | `{"system_messages":true}`(**没有** `tool_changes` 键) |
+| 两者都没有 | **整个字段省略** |
+| `provider_brand: "node-extension"`(BYOK) | **整个字段省略**,无论 abilities 如何 |
+
+只认 `{supported: true}` 这一种形态。2026-12-24 的线上目录里 70 个模型只有 22 个带该键
+(claude-sonnet-5-5/5-6、gpt-6.2-astra/sol 等);Gemini 全系与旧 Claude 模型都不发这个字段
+(抓包 gemini-4-neon 可证)。对应代码:`raycast::builder::ModelAbilities::from_model`。
+
+### 7.2 `tool_choice` 没有 `auto`
+
+客户端只在显式配置了非默认策略时才发该字段;`auto` 在 wire 上就是**字段缺省**。
+唯一 remote tool 可用时客户端会发 `"required"` 并附一条专用 system 指令,网关未模拟。
+三种入站协议的 `auto`(Anthropic `{type:"auto"}`、Responses / Chat Completions `"auto"`)
+在 canonical 层映射为"未设置",不再透传。对应类型:`core::tools::ToolChoice`(已无 `Auto` 变体)。 **对 lib 使用方是破坏性变更**:`core::tools::ToolChoice` 删除了公开的 `Auto` 变体,匹配该枚举或依赖其序列化输出的代码需要同步修改。同一批改动还包含另外两处:`raycast::builder::build_chat_request` 的最后一个参数由 `bool` 改为 `ModelAbilities`;`raycast::wire::RaycastMidConversation` 由带公开 `bool` 字段的结构体改为只有 `SystemMessages` 与 `Both` 两个取值的枚举。
+
+### 7.3 host 工具的 `__raycast_tool_call_description`
+
+客户端注册每个 host 执行的工具时都会改写其参数 schema(`X5i`):
+
+- 剥掉顶层 `$schema`;
+- 钉成 `type: "object"`;
+- `properties` 加入 `"__raycast_tool_call_description": {"type":"string","description":"Summary of this call for the user; see <tool_call_descriptions>."}`;
+- `required` 追加该参数名(去重)。
+
+抓包里 70 个 local_tool 全部带该参数、全部没有 `$schema`;服务端执行的 remote_tool(如 `web_search`)
+不经过这一步。参数 `type` 不是 `object` 的工具也不被改写(`X5i` 原样返回),因此不带该参数。只要 wire 上存在 host 工具,客户端就把 `<tool_call_descriptions>` 指令块追加到
+`additional_system_instructions` 末尾(`vta` / `g6t`);指令全文见 `raycast::wire::TOOL_CALL_DESCRIPTIONS_INSTRUCTION`。
+**成本**(粗略估计,未实测):带工具的请求因此多出指令块(约 140 token)和每个工具 schema 约 25 token 的输入;模型每次调用 host 工具
+要多写约 50–100 个输出 token 的描述,这部分计费照常计入用量。该行为无条件生效,没有开关。
+`__raycast_tool_call_summary` 与 `<tool_call_summaries>` 由另一个默认关闭的选项控制,抓包中未出现,网关未实现。
+
+模型在调用参数里回填的该字段属于 Raycast 界面用摘要,客户端协议没有对应位置:上游解析器
+(`raycast::parser::without_call_description`)在调用离开网关前把它剥掉,与客户端执行工具前的做法
+(`TOt`)一致;其余调用的 `arguments` 保持逐字节原样。
+
+**与真客户端的一处已知差异**:真客户端会在下一轮回放工具调用时把摘要原样写回 `arguments`,
+且与上游帧里的字符串逐字节一致;网关无状态,剥掉的摘要经客户端回传时已不存在,因此回放的调用
+不带该参数。可行的补齐方案、真实客户端的完整链路与分步实现指引见
+[tool-call-description-replay-2026-12-24.md](tool-call-description-replay-2026-12-24.md),目前未实现。
+
+### 7.4 核对通过的项(未改动)
+
+顶层字段集合与形态、`messages` 各角色的结构、`extra_content.thought_signature` 的位置、
+title 请求、remote_tool 的注入、`temperature` 仅在显式设置时发送,以及 system 提示并入
+`additional_system_instructions`,均与抓包一致。
+
+### 7.5 尚未对齐的项
+
+- **内置 local tools**:真客户端总是携带 `elicitation` / `search_tools` / `load_skills`,网关只注入 remote_tool。按决定暂不实现。
+- **生图场景的 tools 顺序**:真客户端顺序为 `dalle, gpt_image, nano_banana, nano_banana_lite, web_search, search_images, flux, flux-kontext, stable_diffusion`,与网关的注入顺序不同,仅顺序差异。
+- **JSON 键顺序**:网关经 `json!` 构造的对象按键名排序输出(未启用 serde_json 的 `preserve_order`),与客户端的书写顺序不同;解析后的语义相同。
+- **识图请求的 `content.attachments`**:抓包中没有对应样本,现有实现依据 bundle 内的 zod schema,未经实拍验证。

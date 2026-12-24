@@ -525,7 +525,7 @@ async fn compaction_preserves_current_task_and_reuses_exact_cache() {
     original.tools.push(ToolDef::Remote {
         name: "tool".into(),
     });
-    original.tool_choice = Some(crate::core::tools::ToolChoice::Auto);
+    original.tool_choice = Some(crate::core::tools::ToolChoice::Required);
     let rewritten = maybe_compact(&state, original.clone(), |summary| {
         Box::pin(async move {
             assert_eq!(summary.messages.len(), 3);

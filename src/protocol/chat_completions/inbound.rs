@@ -61,10 +61,12 @@ impl InboundAdapter for ChatCompletionsInbound {
                     .unwrap_or_else(|| json!({"type":"object","properties":{}})),
             });
         }
+        // `auto` is the protocol default, not a choice: the Raycast wire has no
+        // value for it (an absent `tool_choice` field *is* the automatic
+        // policy), so it is left unset instead of being forwarded.
         canonical.tool_choice = match request.tool_choice {
             Some(InboundToolChoice::Mode(mode)) => match mode.as_str() {
                 "none" => Some(ToolChoice::None),
-                "auto" => Some(ToolChoice::Auto),
                 "required" => Some(ToolChoice::Required),
                 _ => None,
             },

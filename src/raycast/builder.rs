@@ -5,16 +5,16 @@ mod request;
 pub use request::{PendingUpload, RaycastChatRequest};
 mod tools;
 
-pub use super::capabilities::model_supports_image_generation;
+pub use super::capabilities::{ModelAbilities, model_supports_image_generation};
+pub use super::wire::RaycastMidConversation;
 pub use replay::{ReplayPlan, attachment_identity, inline_identity, remote_identity, replay_plan};
 pub use tools::{IMAGE_ENDPOINTS, IMAGE_TOOLS, is_image_tool, pin_image_tool};
 
-use super::wire::RaycastMidConversation;
 use crate::core::request::CanonicalRequest;
 use crate::util::{current_timestamp, new_uuid};
 use messages::{build_messages, derive_message_id, derive_thread_id};
 use replay::{IMAGE_REPLAY_LIMIT, pending_uploads};
-use tools::{build_tools, tool_choice_wire};
+use tools::{append_call_descriptions, build_tools, has_host_executed_tools, tool_choice_wire};
 
 /// Raycast's base system prompt. The real client always sends this as
 /// `system_instructions` and forwards any client-supplied system prompt as
@@ -32,16 +32,24 @@ const USER_PREFERENCES_OPEN: &str = "<user-preferences>";
 const USER_PREFERENCES_CLOSE: &str = "</user-preferences>";
 
 /// Build a chat body with the resolved model, region and available remote tools.
+///
+/// `abilities` are the selected model's abilities ([`ModelAbilities::from_model`]).
+/// They decide whether the image remote tools are offered and whether — and in
+/// which shape — the `mid_conversation` field is sent.
 pub fn build_chat_request(
     canonical: &CanonicalRequest,
     provider: &str,
     model: &str,
     region: &crate::geo::Region,
-    model_supports_image_generation: bool,
+    abilities: ModelAbilities,
 ) -> RaycastChatRequest {
     let locale = &region.locale;
     let timezone = &region.timezone;
     let replay = replay_plan(&canonical.messages, IMAGE_REPLAY_LIMIT);
+    let tools = build_tools(&canonical.tools, abilities.image_generation);
+    // The client's tool-call-description instruction rides at the end of the
+    // addendum whenever a host-executed tool is on the wire.
+    let host_executed_tools = has_host_executed_tools(&tools);
     RaycastChatRequest {
         model: model.to_string(),
         provider: provider.to_string(),
@@ -60,24 +68,26 @@ pub fn build_chat_request(
         locale: locale.to_string(),
         timezone: timezone.to_string(),
         thread_id: derive_thread_id(&canonical.messages),
-        tools: build_tools(&canonical.tools, model_supports_image_generation),
-        additional_system_instructions: with_user_preferences(
-            canonical.system.as_deref(),
-            locale,
-            timezone,
-        ),
+        tools,
+        additional_system_instructions: {
+            let instructions = with_user_preferences(canonical.system.as_deref(), locale, timezone);
+            if host_executed_tools {
+                append_call_descriptions(instructions)
+            } else {
+                instructions
+            }
+        },
         reasoning_effort: canonical.reasoning_effort.map(|e| e.as_str().to_string()),
         // The real client only sends `tool_choice` when the caller explicitly
         // picked a policy (capture 2026-11-25: 8 tools on the wire, no
         // `tool_choice` field). Auto-injecting a default was a fingerprint.
         tool_choice: canonical.tool_choice.as_ref().map(tool_choice_wire),
-        // Capability negotiation the client sends on chat requests whose
-        // model supports mid-conversation system messages + tool changes
-        // (capture 2026-11-25). All catalog models currently do.
-        mid_conversation: Some(RaycastMidConversation {
-            system_messages: true,
-            tool_changes: true,
-        }),
+        // Capability negotiation the client sends on chat requests whose model
+        // advertises it (bundle `p6r`): both mid-conversation abilities, or
+        // just system messages. Models with neither — every Gemini and the
+        // older Claude models in the 2026-12-24 catalog — get no field at
+        // all, so sending it unconditionally was a fingerprint.
+        mid_conversation: abilities.mid_conversation,
         // The real client prefixes the turn uuid with `run-` (captures
         // 2026-11-13/20: `run-97c33d75-...`).
         message_id: Some(format!("run-{}", derive_message_id(&canonical.messages))),

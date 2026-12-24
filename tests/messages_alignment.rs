@@ -83,7 +83,7 @@ fn client_system_prompt_rides_as_additional_instructions() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     // Base prompt stays "markdown"; the client's system becomes the addendum,
     // prefixed with the always-present user-preferences block (2026-11-25 capture).
@@ -106,7 +106,7 @@ fn absent_system_still_carries_user_preferences_block() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert_eq!(raycast.system_instructions, "markdown");
     // No client system → the addendum is exactly the user-preferences block:
@@ -139,7 +139,7 @@ fn adaptive_thinking_enables_reasoning() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert_eq!(raycast.reasoning_effort.as_deref(), Some("high"));
 }
@@ -191,7 +191,7 @@ fn tool_result_is_labelled_with_its_tool_name() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     let wire_tool = raycast
         .messages
@@ -223,11 +223,12 @@ fn tool_choice_not_injected_when_tools_present() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert_eq!(raycast.tool_choice, None);
-    // The capability negotiation, however, is always advertised on chat.
-    assert!(raycast.mid_conversation.is_some());
+    // `mid_conversation` is the model's declared ability, passed through
+    // whatever `tool_choice` says.
+    assert_eq!(raycast.mid_conversation, test_abilities().mid_conversation);
 }
 
 #[test]
@@ -241,7 +242,7 @@ fn tool_choice_stays_unset_without_tools() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert!(raycast.tool_choice.is_none());
 }
@@ -263,4 +264,12 @@ fn multiple_user_text_blocks_join_with_newline() {
 
     assert_eq!(canonical.messages.len(), 1);
     assert_eq!(canonical.messages[0].text, "first\nsecond");
+}
+
+/// A model that advertises mid-conversation support and nothing else.
+fn test_abilities() -> raycast2api::raycast::builder::ModelAbilities {
+    raycast2api::raycast::builder::ModelAbilities {
+        mid_conversation: Some(raycast2api::raycast::wire::RaycastMidConversation::Both),
+        ..Default::default()
+    }
 }

@@ -187,6 +187,27 @@ fn tools_tool_choice_and_reasoning_map_to_canonical() {
     ));
 }
 
+/// codex sends `tool_choice:"auto"` on every request. It is the protocol
+/// default, not a choice: the Raycast wire has no value for it, so it stays
+/// unset instead of adding a field the real client never sends.
+#[test]
+fn auto_tool_choice_is_not_a_choice_on_the_raycast_wire() {
+    for (choice, expected) in [
+        (json!("auto"), None),
+        (json!("required"), Some(ToolChoice::Required)),
+        (json!("none"), Some(ToolChoice::None)),
+    ] {
+        let canonical = parse(json!({
+            "model": "gpt-x",
+            "input": "hi",
+            "tools": [{ "type": "function", "name": "t", "parameters": { "type": "object" } }],
+            "tool_choice": choice
+        }))
+        .unwrap();
+        assert_eq!(canonical.tool_choice, expected, "for {choice}");
+    }
+}
+
 #[test]
 fn additional_tools_items_are_flattened() {
     // Codex's multi-agent mode ships tools as a namespaced `additional_tools`

@@ -346,3 +346,39 @@ fn image_tool_failed_frame_is_extracted_with_call_id() {
     );
     assert_eq!(frame.image_call_id.as_deref(), Some("call_2"));
 }
+
+/// 网关让模型在每个 host 工具调用里填 `__raycast_tool_call_description`
+/// (见 builder),但它是 Raycast 界面用的摘要,客户端协议没有它的位置。
+/// 真客户端执行工具前同样先剥掉它(bundle `TOt`);留在参数里会作为未知
+/// 参数进入客户端工具,严格校验的工具会直接拒绝。只有带该参数的调用才被
+/// 重新序列化,其余调用的 arguments 保持逐字节原样。
+#[test]
+fn client_call_description_argument_never_leaves_the_gateway() {
+    // 真实回放形态(charles/extracted_sonnet/18-req.json 的 bash 调用)。
+    let payload = r#"{"tool_calls":[
+        {"id":"c1","name":"bash","arguments":"{\"command\":\"ls\",\"__raycast_tool_call_description\":\"List files in the registry\"}"},
+        {"id":"c2","name":"bash","arguments":"{ \"command\": \"ls\" }"},
+        {"id":"c3","name":"bash","arguments":"not json"},
+        {"id":"c4","name":"web_search","arguments":"{\"queries\":[\"a\"]}"},
+        {"id":"c5","name":"write","arguments":"{\"file_path\":\"__raycast_tool_call_description.md\",\"content\":\"x\"}"}
+    ]}"#;
+    let events = parse_events(payload, &mut Vec::new());
+    let calls: Vec<ToolCall> = events
+        .into_iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(calls[0].arguments, r#"{"command":"ls"}"#);
+    // 不带该参数的调用保持原样(包括空白与非法 JSON)。
+    assert_eq!(calls[1].arguments, "{ \"command\": \"ls\" }");
+    assert_eq!(calls[2].arguments, "not json");
+    assert_eq!(calls[3].arguments, r#"{"queries":["a"]}"#);
+    // 键名只出现在某个值里,并不是顶层键:解析后没有东西可删,原样返回。
+    assert_eq!(
+        calls[4].arguments,
+        r#"{"file_path":"__raycast_tool_call_description.md","content":"x"}"#
+    );
+}

@@ -32,7 +32,9 @@ impl Role {
 /// One assistant tool call (canonical, flat form).
 ///
 /// `arguments` is the raw JSON **string** the model emitted, kept verbatim so
-/// adapters can forward it without a lossy re-encode.
+/// adapters can forward it without a lossy re-encode. The one exception is a
+/// provider-only metadata argument, which the upstream parser removes before
+/// a call leaves the gateway (see `raycast::parser`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ToolCall {
     pub id: String,

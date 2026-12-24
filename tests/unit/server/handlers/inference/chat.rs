@@ -120,7 +120,24 @@ async fn tools_round_trip_through_router_pipeline_and_local_upstream() {
             let additional = captured["additional_system_instructions"].as_str().unwrap();
             assert!(additional.starts_with("<user-preferences>"));
             assert!(additional.contains("- Timezone: "));
-            assert!(additional.ends_with("Be brief"));
+            // 请求带 host 工具,所以末尾是客户端的工具调用描述指令块;
+            // 调用方 prompt 紧挨在它前面。
+            let instruction = crate::raycast::wire::TOOL_CALL_DESCRIPTIONS_INSTRUCTION;
+            assert!(additional.ends_with(instruction), "{additional}");
+            assert!(
+                additional
+                    .strip_suffix(instruction)
+                    .and_then(|rest| rest.strip_suffix("\n\n"))
+                    .is_some_and(|prompt| prompt.ends_with("Be brief")),
+                "{additional}"
+            );
+            // 请求显式带了 "tool_choice":"auto":它是协议默认值,Raycast wire
+            // 上没有对应取值,不得透传成 tool_choice 字段。
+            assert!(captured.get("tool_choice").is_none(), "{captured}");
+            assert_eq!(
+                captured["tools"][0]["function"]["parameters"]["required"],
+                serde_json::json!(["__raycast_tool_call_description"])
+            );
             assert_eq!(captured["reasoning_effort"], "high");
             assert_eq!(captured["temperature"], 0.7);
             assert_eq!(captured["tools"][0]["type"], "local_tool");

@@ -80,7 +80,7 @@ impl InboundAdapter for MessagesInbound {
                 .safeguards
                 .iter()
                 .any(|s| s.kind == "dangerous_tool_use");
-        canonical.tool_choice = request.tool_choice.map(tool_choice);
+        canonical.tool_choice = request.tool_choice.and_then(tool_choice);
         canonical.reasoning_effort = reasoning_effort(
             request
                 .output_config
@@ -522,13 +522,15 @@ fn tools(tools: Vec<InboundTool>) -> Vec<ToolDef> {
         .collect()
 }
 
-/// Map Anthropic's `tool_choice` taxonomy onto the canonical policy.
-fn tool_choice(choice: InboundToolChoice) -> ToolChoice {
+/// Map Anthropic's `tool_choice` taxonomy onto the canonical policy. `auto`
+/// is the protocol default and means "no explicit choice": the Raycast wire
+/// has no value for it (an absent field *is* the automatic policy).
+fn tool_choice(choice: InboundToolChoice) -> Option<ToolChoice> {
     match choice {
-        InboundToolChoice::Auto => ToolChoice::Auto,
-        InboundToolChoice::Any => ToolChoice::Required,
-        InboundToolChoice::None => ToolChoice::None,
-        InboundToolChoice::Tool { name } => ToolChoice::Named(name),
+        InboundToolChoice::Auto => None,
+        InboundToolChoice::Any => Some(ToolChoice::Required),
+        InboundToolChoice::None => Some(ToolChoice::None),
+        InboundToolChoice::Tool { name } => Some(ToolChoice::Named(name)),
     }
 }
 

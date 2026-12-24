@@ -8,7 +8,7 @@ use crate::{
     error::GatewayError,
     key::Accounting,
     raycast::{
-        builder::{build_chat_request, pin_image_tool},
+        builder::{ModelAbilities, build_chat_request, pin_image_tool},
         generation::ImageUpdate,
         image::{ImageConsumer, fetch_upstream_image},
         wire::RaycastRawModel,
@@ -95,7 +95,19 @@ pub(super) fn generate(
     message.attachments = input.reference_images;
     request.messages.push(message);
     let region = state.regions.machine_identity();
-    let mut upstream = build_chat_request(&request, &target.provider, &target.model, &region, true);
+    // Image tools are always offered here; the caller already checked that
+    // the model supports generation.
+    let abilities = ModelAbilities {
+        image_generation: true,
+        ..ModelAbilities::from_model(&target)
+    };
+    let mut upstream = build_chat_request(
+        &request,
+        &target.provider,
+        &target.model,
+        &region,
+        abilities,
+    );
     upstream.image_formats = crate::raycast::capabilities::model_vision_formats(&target)
         .into_iter()
         .map(str::to_owned)

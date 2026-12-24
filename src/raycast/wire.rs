@@ -9,9 +9,11 @@
 //! `reasoning` / `text` deltas, whole `tool_calls`, `usage`, and a
 //! `thought_signature` tucked inside `extra_content.<provider>`.
 //!
-//! Only the [builder](super::builder) writes these request types and only the
-//! [parser](super::parser) reads the response types, keeping every other layer
-//! ignorant of Raycast's wire format.
+//! Only the [builder](super::builder) writes the request types and only the
+//! [parser](super::parser) reads the response types. The builder also owns the
+//! tool-call-description constants defined here; the parser shares one of them,
+//! the argument it strips from tool calls before they leave the gateway. Every
+//! other layer stays ignorant of Raycast's wire format.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -137,13 +139,54 @@ pub use super::builder::{PendingUpload, RaycastChatRequest};
 
 /// Mid-conversation capabilities advertised to the backend
 /// (`mid_conversation` request field).
-#[derive(Debug, Clone, Serialize)]
-pub struct RaycastMidConversation {
+///
+/// The client emits the field only for a model that advertises at least one of
+/// the two abilities, in two shapes (bundle `p6r` → `JAt` → request builder,
+/// 2.15.1): both supported → `{system_messages:true, tool_changes:true}`;
+/// system messages only → `{system_messages:true}`, with no `tool_changes` key
+/// (the client leaves it `undefined`). A model with neither ability gets no
+/// `mid_conversation` field at all — that is `None`, not a variant here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RaycastMidConversation {
     /// The model accepts system messages between turns.
-    pub system_messages: bool,
-    /// The model accepts tool-addition notices mid-conversation.
-    pub tool_changes: bool,
+    SystemMessages,
+    /// The model also accepts tool-addition notices mid-conversation.
+    Both,
 }
+
+impl Serialize for RaycastMidConversation {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let tool_changes = matches!(self, Self::Both);
+        let mut state =
+            serializer.serialize_struct("RaycastMidConversation", 1 + usize::from(tool_changes))?;
+        state.serialize_field("system_messages", &true)?;
+        if tool_changes {
+            state.serialize_field("tool_changes", &true)?;
+        }
+        state.end()
+    }
+}
+
+/// The per-call summary argument the real client adds to every host-executed
+/// tool's schema (bundle `X5i`, constant `Gg`). The model is asked — via
+/// [`TOOL_CALL_DESCRIPTIONS_INSTRUCTION`] — to fill it with a short
+/// user-facing description of the call. A rough estimate, not measured, puts
+/// that at 50–100 output tokens per host tool call. The client strips the
+/// argument before the tool runs (`TOt`) and puts it back when it replays the
+/// call on a later turn; the gateway strips it too (see the upstream parser)
+/// but, being stateless, cannot put it back on replay.
+pub const TOOL_CALL_DESCRIPTION_ARG: &str = "__raycast_tool_call_description";
+
+/// The instruction block the client appends to `additional_system_instructions`
+/// whenever the request carries a host-executed tool (bundle constant `yta`,
+/// selected by `vta`; text verified against the 2026-12-07 captures).
+pub const TOOL_CALL_DESCRIPTIONS_INSTRUCTION: &str = r#"<tool_call_descriptions>
+When a tool takes a __raycast_tool_call_description argument, fill it with a compact Markdown explanation of this specific call, phrased as the action the user is approving, in the imperative mood with base-form verbs rather than third-person documentation phrasing.
+- For multi-step or consequential actions, write two or three sentences totaling 300–400 characters: the concrete operation, targets and destination; important behavior and effects, including reads, writes, deletion, replacement, downloads, network access, or external changes; and why it advances the user's request. A genuinely simple action may use one shorter sentence.
+- Summarize instead of merely restating the tool name or raw arguments. Use inline code for commands, paths, identifiers, and other code-like values. Never exceed 400 characters.
+- State only facts; do not mention approval, permission, confirmation, authorization, policies, or risk classifications, and do not address the user.
+</tool_call_descriptions>"#;
 
 // --- Response (SSE) -----------------------------------------------------
 

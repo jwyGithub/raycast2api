@@ -7,7 +7,7 @@ use crate::core::usage::Usage;
 
 use serde_json::Value;
 
-use super::wire::{RaycastSseData, RaycastUsage};
+use super::wire::{RaycastSseData, RaycastUsage, TOOL_CALL_DESCRIPTION_ARG};
 
 /// The sentinel some SSE producers use to mark end-of-stream.
 pub const DONE_SENTINEL: &str = "[DONE]";
@@ -265,9 +265,9 @@ fn events_from_data(data: RaycastSseData, notifications: &mut Vec<String>) -> Ve
 
     for call in data.tool_calls {
         events.push(CanonicalEvent::ToolCall(ToolCall {
+            arguments: without_call_description(call.arguments),
             id: call.id,
             name: call.name,
-            arguments: call.arguments,
         }));
     }
 
@@ -323,6 +323,42 @@ pub use super::builder::IMAGE_TOOLS;
 pub fn extract_image_tool_arguments(payload: &str) -> Option<String> {
     let value: Value = serde_json::from_str(payload).ok()?;
     image_arguments(&value)
+}
+
+/// Drop the client-only `__raycast_tool_call_description` argument from a
+/// tool call before it leaves the gateway.
+///
+/// The gateway asks the model for that argument on every host-executed tool
+/// (see the builder), but it is Raycast UI copy — a summary shown while the
+/// call waits for approval — and no client protocol has a slot for it. The
+/// real client removes it the same way before running the tool (`TOt`).
+/// Left in, it would reach the client's tool as an unknown parameter, which
+/// strict tool validators reject.
+///
+/// A call whose arguments do not mention the argument keeps them byte for
+/// byte. A call that does is re-serialized, which normalizes it: keys come
+/// out in sorted order and whitespace and escapes are canonicalized. The
+/// result is semantically equal, but not string-identical — a client that
+/// compares argument strings will see a difference. Since the argument is
+/// `required` on every host tool, this is the normal path for host tool
+/// calls, not an edge case.
+///
+/// Unlike the real client, the gateway cannot put the description back when
+/// the call is replayed on a later turn: that copy would have to survive the
+/// round trip through the client, so the replayed call goes without it.
+fn without_call_description(arguments: String) -> String {
+    // Cheapest test first: almost every call of a host-tool request carries
+    // the argument, but remote-tool calls and image payloads do not.
+    if !arguments.contains(TOOL_CALL_DESCRIPTION_ARG) {
+        return arguments;
+    }
+    let Ok(mut object) = serde_json::from_str::<serde_json::Map<String, Value>>(&arguments) else {
+        return arguments;
+    };
+    object
+        .remove(TOOL_CALL_DESCRIPTION_ARG)
+        .map(|_| Value::Object(object).to_string())
+        .unwrap_or(arguments)
 }
 
 fn image_call(value: &Value) -> Option<&Value> {

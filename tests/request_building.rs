@@ -35,14 +35,14 @@ fn thread_id_is_stable_across_turns() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     let b = build_chat_request(
         &turn2,
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert_eq!(
         a.thread_id, b.thread_id,
@@ -57,14 +57,14 @@ fn thread_id_differs_across_conversations() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     let b = build_chat_request(
         &req_with(vec![Message::text(Role::User, "topic B")]),
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert_ne!(a.thread_id, b.thread_id);
 }
@@ -77,7 +77,7 @@ fn thread_id_falls_back_when_no_user_message() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert_eq!(out.thread_id.len(), 26);
 }
@@ -90,14 +90,14 @@ fn buffer_id_is_fresh_per_request() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     let b = build_chat_request(
         &req,
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert!(a.buffer_id.is_some());
     assert_ne!(a.buffer_id, b.buffer_id, "buffer_id is minted per request");
@@ -119,14 +119,14 @@ fn message_id_is_stable_within_a_user_turn() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     let b = build_chat_request(
         &mid,
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert_eq!(
         a.message_id, b.message_id,
@@ -138,7 +138,7 @@ fn message_id_is_stable_within_a_user_turn() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert_eq!(a.message_id, a2.message_id);
 }
@@ -156,14 +156,14 @@ fn message_id_rotates_on_new_user_turn() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     let b = build_chat_request(
         &turn3,
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert_ne!(
         a.message_id, b.message_id,
@@ -203,7 +203,7 @@ fn historical_thinking_is_not_replayed() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     let bodies: Vec<&str> = out
         .messages
@@ -239,7 +239,7 @@ fn no_thinking_is_replayed_anywhere() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     // Wire layout: user, assistant (empty text + tool call), tool. No <think>.
     assert_eq!(out.messages.len(), 3);
@@ -280,7 +280,7 @@ fn historical_signature_is_dropped_with_its_thinking() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     // Wire layout: q1, a1, q2, ""+tool call, result — no <think> anywhere.
     let historical = &out.messages[1]; // the "a1" assistant turn
@@ -322,7 +322,7 @@ fn user_text_adjacent_to_tool_results_does_not_reset_signature() {
         "anthropic",
         "claude",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert!(
         !out.messages
@@ -338,4 +338,12 @@ fn user_text_adjacent_to_tool_results_does_not_reset_signature() {
         .rposition(|m| m.role == "assistant")
         .expect("assistant present");
     assert!(out.messages[last_assistant].extra_content.is_some());
+}
+
+/// A model that advertises mid-conversation support and nothing else.
+fn test_abilities() -> raycast2api::raycast::builder::ModelAbilities {
+    raycast2api::raycast::builder::ModelAbilities {
+        mid_conversation: Some(raycast2api::raycast::wire::RaycastMidConversation::Both),
+        ..Default::default()
+    }
 }

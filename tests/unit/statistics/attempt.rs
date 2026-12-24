@@ -306,7 +306,7 @@ async fn costs_settle_before_terminal_delta_and_survive_response_peeking() {
         "openai",
         "m",
         &crate::geo::test_region(),
-        false,
+        test_abilities(),
     );
     let events = state
         .dispatcher
@@ -355,7 +355,7 @@ async fn finish_without_usage_waits_for_trailing_usage_before_settlement() {
         "openai",
         "m",
         &crate::geo::test_region(),
-        false,
+        test_abilities(),
     );
     let events = state
         .dispatcher
@@ -386,7 +386,7 @@ async fn cancellation_records_unknown_usage_before_and_during_stream_polling() {
             "openai",
             "m",
             &crate::geo::test_region(),
-            false,
+            test_abilities(),
         );
         let mut events = Box::pin(state.dispatcher.events(
             response(attempt, &[json!({"text":"partial"})]),
@@ -430,7 +430,7 @@ async fn successful_finish_without_usage_remains_null_and_partial_usage_survives
             "openai",
             "m",
             &crate::geo::test_region(),
-            false,
+            test_abilities(),
         );
         let mut events = Box::pin(state.dispatcher.events(
             response(attempt, &[payload]),
@@ -999,4 +999,12 @@ fn settlement_retries_original_snapshot_and_cannot_charge_recreated_key() {
         "completed"
     );
     assert_eq!(list().used_cost, "0");
+}
+
+/// A model that advertises mid-conversation support and nothing else.
+fn test_abilities() -> crate::raycast::builder::ModelAbilities {
+    crate::raycast::builder::ModelAbilities {
+        mid_conversation: Some(crate::raycast::wire::RaycastMidConversation::Both),
+        ..Default::default()
+    }
 }

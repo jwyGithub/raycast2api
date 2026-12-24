@@ -193,6 +193,32 @@ fn tools_and_tool_choice_map_to_canonical() {
     );
 }
 
+/// `{"type":"auto"}` is Anthropic's default, not a choice. The Raycast wire
+/// has no value for it — an absent `tool_choice` *is* the automatic policy — so
+/// it stays unset; the real choices still map through.
+#[test]
+fn auto_tool_choice_is_not_a_choice_on_the_raycast_wire() {
+    let body = |tool_choice: Value| {
+        json!({
+            "model": "claude-x",
+            "messages": [{ "role": "user", "content": "hi" }],
+            "tools": [{
+                "name": "get_weather",
+                "input_schema": { "type": "object", "properties": {} }
+            }],
+            "tool_choice": tool_choice
+        })
+    };
+
+    let auto = parse(body(json!({ "type": "auto" }))).unwrap();
+    assert_eq!(auto.tool_choice, None);
+
+    let any = parse(body(json!({ "type": "any" }))).unwrap();
+    assert_eq!(any.tool_choice, Some(ToolChoice::Required));
+    let none = parse(body(json!({ "type": "none" }))).unwrap();
+    assert_eq!(none.tool_choice, Some(ToolChoice::None));
+}
+
 // --- Non-streaming: the `Message` response shape -------------------------
 
 #[test]
@@ -617,7 +643,7 @@ fn tool_result_is_error_is_kept_and_marked_upstream() {
         "anthropic",
         "claude-x",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     let err_msg = built
         .messages
@@ -1179,4 +1205,12 @@ fn dangling_web_search_blocks_are_dropped() {
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].role, Role::Assistant);
     assert_eq!(messages[0].text, "Answer.");
+}
+
+/// A model that advertises mid-conversation support and nothing else.
+fn test_abilities() -> raycast2api::raycast::builder::ModelAbilities {
+    raycast2api::raycast::builder::ModelAbilities {
+        mid_conversation: Some(raycast2api::raycast::wire::RaycastMidConversation::Both),
+        ..Default::default()
+    }
 }

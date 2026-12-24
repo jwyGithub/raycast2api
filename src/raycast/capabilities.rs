@@ -34,6 +34,67 @@ pub fn model_supports_image_generation(model: &RaycastRawModel) -> bool {
         .unwrap_or(false)
 }
 
+/// The `mid_conversation` capabilities the real client advertises for this
+/// model, or `None` when it sends no such field.
+///
+/// Mirrors the client exactly (bundle `p6r` → `JAt`, 2.15.1): the value is
+/// derived from two abilities keys, each read only as `{supported: true}`.
+/// `mid_conversation_tool_changes` implies both; a lone
+/// `mid_conversation_system_messages` yields system messages only; models with
+/// neither — every Gemini and the older Claude models in the 2026-12-24
+/// catalog — get no `mid_conversation` field at all, and BYOK `node-extension`
+/// models never do, whatever their abilities say.
+pub fn model_mid_conversation(
+    model: &RaycastRawModel,
+) -> Option<super::wire::RaycastMidConversation> {
+    use super::wire::RaycastMidConversation;
+    if model.extra.get("provider_brand").and_then(|b| b.as_str()) == Some("node-extension") {
+        return None;
+    }
+    let supports = |key: &str| {
+        model
+            .extra
+            .get("abilities")
+            .and_then(|a| a.get(key))
+            .and_then(|v| v.get("supported"))
+            .and_then(|s| s.as_bool())
+            .unwrap_or(false)
+    };
+    let tool_changes = supports("mid_conversation_tool_changes");
+    let system_messages = tool_changes || supports("mid_conversation_system_messages");
+    match (system_messages, tool_changes) {
+        (true, true) => Some(RaycastMidConversation::Both),
+        (true, false) => Some(RaycastMidConversation::SystemMessages),
+        (false, _) => None,
+    }
+}
+
+/// What the selected model can do among the abilities that change the shape
+/// of a chat request. Derived from the model catalog by
+/// [`ModelAbilities::from_model`]; callers that need to depart from the
+/// catalog — the pipeline never offers image tools to a compaction call, the
+/// image endpoint always does — adjust the fields after deriving.
+///
+/// `Default` is "plain chat": no image tools, no `mid_conversation` field.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ModelAbilities {
+    /// The model supports server-side image generation, so the image
+    /// remote tools are offered.
+    pub image_generation: bool,
+    /// The mid-conversation capabilities the client advertises for the model.
+    pub mid_conversation: Option<super::wire::RaycastMidConversation>,
+}
+
+impl ModelAbilities {
+    /// Read the abilities the catalog declares for `model`.
+    pub fn from_model(model: &RaycastRawModel) -> Self {
+        Self {
+            image_generation: model_supports_image_generation(model),
+            mid_conversation: model_mid_conversation(model),
+        }
+    }
+}
+
 pub(crate) fn is_gpt_image_model(name: &str) -> bool {
     name.starts_with("gpt-image-") || name == "chatgpt-image-latest"
 }

@@ -30,7 +30,7 @@ fn preserves_system_developer_and_conversation_order() {
         "p",
         "m",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     ))
     .unwrap();
     let additional = upstream["additional_system_instructions"].as_str().unwrap();
@@ -60,7 +60,7 @@ fn absent_system_retains_upstream_base_prompt() {
         "p",
         "m",
         &raycast2api::geo::test_region(),
-        false,
+        test_abilities(),
     );
     assert_eq!(upstream.system_instructions, "markdown");
     // The real client never sends `temperature`; an unset value must be absent
@@ -88,7 +88,7 @@ fn function_tools_and_parallel_results_round_trip_without_losing_text_or_argumen
             "p",
             "m",
             &raycast2api::geo::test_region(),
-            false,
+            test_abilities(),
         ))
         .unwrap();
         assert_eq!(upstream["reasoning_effort"], "high");
@@ -106,6 +106,30 @@ fn function_tools_and_parallel_results_round_trip_without_losing_text_or_argumen
         assert_eq!(upstream["messages"][2]["tool_call_id"], "call_2");
         assert_eq!(upstream["messages"][2]["name"], "weather");
         assert_eq!(upstream["messages"][3]["tool_call_id"], "call_1");
+    }
+}
+
+/// `"auto"` is the OpenAI default — clients spell it out on every request —
+/// and the Raycast wire has no value for it. Forwarding it put a
+/// `tool_choice:"auto"` field on the wire that the real client never sends.
+#[test]
+fn auto_tool_choice_leaves_no_tool_choice_on_the_wire() {
+    for choice in [json!("auto"), Value::Null] {
+        let canonical = parse(json!({"model":"m",
+            "tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object"}}}],
+            "tool_choice": choice,
+            "messages":[{"role":"user","content":"weather?"}]
+        }))
+        .unwrap();
+        assert_eq!(canonical.tool_choice, None, "for {choice}");
+        let upstream = build_chat_request(
+            &canonical,
+            "p",
+            "m",
+            &raycast2api::geo::test_region(),
+            test_abilities(),
+        );
+        assert!(upstream.tool_choice.is_none(), "for {choice}");
     }
 }
 
@@ -219,12 +243,20 @@ fn accepts_default_options_and_maps_stream_usage_and_effort() {
                 "p",
                 "m",
                 &raycast2api::geo::test_region(),
-                false
+                test_abilities()
             )
             .reasoning_effort
             .as_deref(),
             Some(effort)
         );
         assert_eq!(canonical.requested_effort.as_deref(), Some(effort));
+    }
+}
+
+/// A model that advertises mid-conversation support and nothing else.
+fn test_abilities() -> raycast2api::raycast::builder::ModelAbilities {
+    raycast2api::raycast::builder::ModelAbilities {
+        mid_conversation: Some(raycast2api::raycast::wire::RaycastMidConversation::Both),
+        ..Default::default()
     }
 }

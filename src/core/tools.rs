@@ -3,9 +3,9 @@
 //! Inbound adapters (②) normalize each protocol's tool schema into these types;
 //! the Raycast builder (④) renders them into Raycast's `tools[]` shape
 //! (`local_tool` with a JSON Schema, or `remote_tool` by name). The builder
-//! may also *synthesize* a `remote_tool` entry the client never sent — the
-//! `image_generation` remote tool, injected when the model advertises the
-//! ability — so canonical tools are not the complete wire tool set.
+//! may also *synthesize* remote_tool entries the client never sent (the web
+//! and image tools), and rewrites each local tool's schema to match the
+//! client's wire form, so canonical tools are not the complete wire tool set.
 
 use serde_json::Value;
 
@@ -16,7 +16,11 @@ pub enum ToolDef {
     Local {
         name: String,
         description: Option<String>,
-        /// JSON Schema for the tool's parameters.
+        /// JSON Schema for the tool's parameters, as the client sent it. On the wire
+        /// the builder rewrites it: the top-level `$schema` key is dropped and the
+        /// client's call-description argument is added — unless `type` is set to
+        /// something other than `"object"`, in which case it goes out untouched
+        /// and gets no such argument (see `raycast::builder`).
         parameters: Value,
     },
     /// A locally-executed freeform tool (codex's `exec`): the model supplies
@@ -44,11 +48,16 @@ impl ToolDef {
     }
 }
 
-/// How the model should decide whether to call a tool.
+/// An explicit tool-choice policy the caller asked for.
+///
+/// There is deliberately no "auto" variant: on the Raycast wire an automatic
+/// policy is the *absence* of the `tool_choice` field (the real client sends
+/// the field only when a non-default choice is configured, captures
+/// 2026-11-25 and 2026-12-07), so inbound adapters map their protocol's
+/// `auto` to `None`. Forwarding it would add a field the real client never
+/// sends.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum ToolChoice {
-    /// Model decides freely (the default).
-    Auto,
     /// Model must not call a tool.
     None,
     /// Model must call some tool.

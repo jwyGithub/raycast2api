@@ -41,7 +41,13 @@ fn request_with(messages: Vec<Message>) -> RaycastChatRequest {
         "m",
     );
     canonical.messages = messages;
-    build_chat_request(&canonical, "openai", "test", &test_region(), false)
+    build_chat_request(
+        &canonical,
+        "openai",
+        "test",
+        &test_region(),
+        test_abilities(),
+    )
 }
 
 /// 指纹回归:无图请求的 wire 字节必须与加图功能之前完全一致。
@@ -57,7 +63,13 @@ fn plain_text_request_wire_is_unchanged_by_image_support() {
         Message::text(Role::User, "hello"),
     ];
     canonical.system = Some("Be brief".into());
-    let request = build_chat_request(&canonical, "openai", "test", &test_region(), false);
+    let request = build_chat_request(
+        &canonical,
+        "openai",
+        "test",
+        &test_region(),
+        test_abilities(),
+    );
     let json = serde_json::to_value(&request).unwrap();
     let messages = json["messages"].as_array().unwrap();
     // 每条消息只有 role/content,content 只有 text — 没有 attachments 字段。
@@ -75,11 +87,16 @@ fn plain_text_request_wire_is_unchanged_by_image_support() {
     assert!(request.pending_uploads.is_empty());
 }
 
-/// 指纹回归(2026-11-25 抓包对齐):
-/// - `mid_conversation` 恒为 `{system_messages:true, tool_changes:true}`;
+/// 指纹回归(2026-11-25 抓包对齐 + bundle `p6r`/`JAt`):
+/// - `mid_conversation` 透传模型能力,三种形态:
+///   双能力 → `{system_messages:true, tool_changes:true}`(抓包 claude-sonnet-5-5);
+///   仅 system messages → 只有 `system_messages` 键(客户端把 `tool_changes`
+///   留成 undefined,序列化时丢弃);
+///   无能力 → 整个字段省略(抓包 gemini-4-neon:线上目录 70 个模型里 48 个
+///   是这种,此前网关对它们全部硬发双 true);
 /// - `tool_choice` 仅在调用方显式选择时出现,带工具也不默认注入。
 #[test]
-fn mid_conversation_advertised_and_tool_choice_not_auto_injected() {
+fn mid_conversation_follows_model_abilities_and_tool_choice_is_never_defaulted() {
     let mut canonical = crate::core::request::CanonicalRequest::new(
         crate::core::protocol::Protocol::ChatCompletions,
         "m",
@@ -88,18 +105,292 @@ fn mid_conversation_advertised_and_tool_choice_not_auto_injected() {
     canonical.tools = vec![crate::core::tools::ToolDef::Remote {
         name: "web_search".into(),
     }];
-    let request = build_chat_request(&canonical, "openai", "test", &test_region(), false);
-    let json = serde_json::to_value(&request).unwrap();
+    let build = |mid_conversation| {
+        serde_json::to_value(build_chat_request(
+            &canonical,
+            "openai",
+            "test",
+            &test_region(),
+            ModelAbilities {
+                mid_conversation,
+                ..Default::default()
+            },
+        ))
+        .unwrap()
+    };
+    use crate::raycast::wire::RaycastMidConversation as Mid;
+
     assert_eq!(
-        json["mid_conversation"],
+        build(Some(Mid::Both))["mid_conversation"],
         serde_json::json!({"system_messages": true, "tool_changes": true})
     );
-    assert!(json.get("tool_choice").is_none(), "no default tool_choice");
+    assert_eq!(
+        build(Some(Mid::SystemMessages))["mid_conversation"],
+        serde_json::json!({"system_messages": true})
+    );
+    assert!(build(None).get("mid_conversation").is_none());
+
+    for request in [build(Some(Mid::Both)), build(None)] {
+        assert!(
+            request.get("tool_choice").is_none(),
+            "no default tool_choice"
+        );
+    }
 
     // 显式选择时照发。
     canonical.tool_choice = Some(crate::core::tools::ToolChoice::Required);
-    let request = build_chat_request(&canonical, "openai", "test", &test_region(), false);
+    let request = build_chat_request(
+        &canonical,
+        "openai",
+        "test",
+        &test_region(),
+        test_abilities(),
+    );
     assert_eq!(request.tool_choice.as_deref(), Some("required"));
+}
+
+/// 真客户端 `X5i`(2026-12-07 抓包 70/70 个 local_tool 全部经过):
+/// 剥顶层 `$schema`、钉成 `type:"object"`、注入
+/// `__raycast_tool_call_description` 到 properties 与 required;其余键原样保留。
+#[test]
+fn host_tools_gain_the_client_call_description_argument() {
+    let mut canonical = crate::core::request::CanonicalRequest::new(
+        crate::core::protocol::Protocol::ChatCompletions,
+        "m",
+    );
+    canonical.messages = vec![Message::text(Role::User, "hi")];
+    // Claude Code 的 input_schema 形态:带 $schema 与 additionalProperties。
+    canonical.tools = vec![crate::core::tools::ToolDef::Local {
+        name: "Bash".into(),
+        description: Some("Run a command".into()),
+        parameters: serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "command": { "type": "string" } },
+            "required": ["command"]
+        }),
+    }];
+    let request = build_chat_request(
+        &canonical,
+        "anthropic",
+        "test",
+        &test_region(),
+        test_abilities(),
+    );
+    let function = &request.tools[0]["function"];
+    assert_eq!(request.tools[0]["type"], "local_tool");
+    let parameters = &function["parameters"];
+    assert!(parameters.get("$schema").is_none(), "{parameters}");
+    assert_eq!(parameters["type"], "object");
+    assert_eq!(parameters["additionalProperties"], false);
+    assert_eq!(parameters["properties"]["command"]["type"], "string");
+    assert_eq!(
+        parameters["properties"][crate::raycast::wire::TOOL_CALL_DESCRIPTION_ARG],
+        serde_json::json!({
+            "type": "string",
+            "description": "Summary of this call for the user; see <tool_call_descriptions>."
+        })
+    );
+    assert_eq!(
+        parameters["required"],
+        serde_json::json!(["command", "__raycast_tool_call_description"])
+    );
+    // 远端工具(服务端执行)不带该参数。
+    let remote = request
+        .tools
+        .iter()
+        .find(|tool| tool["type"] == "remote_tool")
+        .unwrap();
+    assert_eq!(
+        remote,
+        &serde_json::json!({"type": "remote_tool", "name": "web_search"})
+    );
+}
+
+/// `X5i` 的边界与客户端一致:非 object 类型原样返回;无 `type` 也钉成
+/// object;非对象的 properties / 非数组的 required 被替换;已含该参数的
+/// required 不重复;嵌套层的 `$schema` 不动(只剥顶层)。
+#[test]
+fn call_description_injection_mirrors_the_client_edge_cases() {
+    use crate::raycast::builder::tools::with_call_description;
+
+    let untouched = serde_json::json!({"type": "string", "description": "free text"});
+    assert_eq!(with_call_description(untouched.clone()), untouched);
+
+    let pinned = with_call_description(serde_json::json!({}));
+    assert_eq!(pinned["type"], "object");
+    assert_eq!(
+        pinned["required"],
+        serde_json::json!(["__raycast_tool_call_description"])
+    );
+
+    let replaced = with_call_description(serde_json::json!({
+        "properties": "not an object",
+        "required": ["kept", 7, null]
+    }));
+    assert_eq!(
+        replaced["properties"].as_object().unwrap().len(),
+        1,
+        "non-object properties are dropped, only the call description remains"
+    );
+    assert_eq!(
+        replaced["required"],
+        serde_json::json!(["kept", "__raycast_tool_call_description"])
+    );
+
+    let already = with_call_description(serde_json::json!({
+        "required": ["__raycast_tool_call_description"]
+    }));
+    assert_eq!(
+        already["required"],
+        serde_json::json!(["__raycast_tool_call_description"])
+    );
+
+    let nested = with_call_description(serde_json::json!({
+        "properties": { "item": { "$schema": "https://example.com/nested" } }
+    }));
+    assert_eq!(
+        nested["properties"]["item"]["$schema"],
+        "https://example.com/nested"
+    );
+}
+
+/// 指令块挂载条件对齐 bundle `vta`:仅当 wire 上有 host 执行的 local_tool
+/// 时追加到 additional_system_instructions 末尾(`g6t`:system + 后缀);
+/// 只有服务端执行的 remote_tool 时不追加。
+///
+/// 客户端的判定是"模型工具目录非空"(`hasHostExecutedTools: t.size > 0`),
+/// 与该工具的 schema 是否真的被注入了调用描述参数无关:参数类型不是
+/// `object` 的工具不被注入(`X5i` 原样返回),但指令块照样追加。
+#[test]
+fn call_description_instruction_rides_only_with_host_executed_tools() {
+    let mut canonical = crate::core::request::CanonicalRequest::new(
+        crate::core::protocol::Protocol::ChatCompletions,
+        "m",
+    );
+    canonical.messages = vec![Message::text(Role::User, "hi")];
+    canonical.system = Some("You are terse.".into());
+    let local = |parameters: serde_json::Value| crate::core::tools::ToolDef::Local {
+        name: "run".into(),
+        description: None,
+        parameters,
+    };
+    let mut build = |tools| {
+        canonical.tools = tools;
+        build_chat_request(
+            &canonical,
+            "openai",
+            "test",
+            &test_region(),
+            test_abilities(),
+        )
+    };
+    let instructions = |request: &RaycastChatRequest| {
+        request
+            .additional_system_instructions
+            .as_deref()
+            .unwrap()
+            .to_string()
+    };
+
+    let with_local = build(vec![local(serde_json::json!({"type": "object"}))]);
+    let with_local = instructions(&with_local);
+    assert!(with_local.starts_with("<user-preferences>"));
+    assert!(with_local.ends_with("</tool_call_descriptions>"));
+    // user-preferences → 调用方 system → 指令块,块间一个空行。
+    let without_instruction = strip_call_description(&with_local);
+    assert!(
+        without_instruction.ends_with("\n\nYou are terse."),
+        "{without_instruction}"
+    );
+
+    let remote_only = build(vec![crate::core::tools::ToolDef::Remote {
+        name: "web_search".into(),
+    }]);
+    assert_eq!(instructions(&remote_only), without_instruction);
+
+    // 参数类型不是 object:没有注入调用描述参数,指令块仍然追加。
+    let non_object = build(vec![local(serde_json::json!({
+        "type": "string",
+        "description": "free text"
+    }))]);
+    assert_eq!(
+        non_object.tools[0]["function"]["parameters"],
+        serde_json::json!({"type": "string", "description": "free text"})
+    );
+    assert_eq!(instructions(&non_object), with_local);
+}
+
+/// 去掉末尾的指令块,留下 user-preferences + 调用方 system。
+fn strip_call_description(instructions: &str) -> &str {
+    instructions
+        .strip_suffix(crate::raycast::wire::TOOL_CALL_DESCRIPTIONS_INSTRUCTION)
+        .expect("instruction is the trailing block")
+        .strip_suffix("\n\n")
+        .expect("blocks are separated by one blank line")
+}
+
+#[test]
+fn mid_conversation_ability_derives_from_the_model_catalog() {
+    use crate::raycast::capabilities::model_mid_conversation;
+    use crate::raycast::wire::{RaycastMidConversation, RaycastRawModel};
+
+    let model = |json: &str| -> RaycastRawModel { serde_json::from_str(json).unwrap() };
+
+    // 线上目录形态(claude-sonnet-5-5 / gpt-6.2-sol):双键 → 双 true。
+    let both = model(
+        r#"{"id":"a","model":"m","provider":"anthropic","abilities":{
+        "mid_conversation_system_messages":{"supported":true},
+        "mid_conversation_tool_changes":{"supported":true}}}"#,
+    );
+    assert_eq!(
+        serde_json::to_value(model_mid_conversation(&both)).unwrap(),
+        serde_json::json!({"system_messages":true,"tool_changes":true})
+    );
+
+    // 只有 tool_changes 能力(客户端 `JAt`:它蕴含 system messages)。
+    let tool_only = model(
+        r#"{"id":"a","model":"m","provider":"anthropic","abilities":{
+        "mid_conversation_tool_changes":{"supported":true}}}"#,
+    );
+    assert_eq!(
+        model_mid_conversation(&tool_only),
+        Some(RaycastMidConversation::Both)
+    );
+
+    // 只有 system_messages 能力:wire 上没有 tool_changes 键。
+    let system_only = model(
+        r#"{"id":"a","model":"m","provider":"anthropic","abilities":{
+        "mid_conversation_system_messages":{"supported":true}}}"#,
+    );
+    assert_eq!(
+        serde_json::to_value(model_mid_conversation(&system_only)).unwrap(),
+        serde_json::json!({"system_messages":true})
+    );
+
+    // gemini 全系 / 旧模型:两个键都没有 → 字段省略(抓包 gemini-4-neon)。
+    let none = model(
+        r#"{"id":"g","model":"gemini-4-neon","provider":"google","abilities":{
+        "tools":{"supported":true},"vision":{"supported":true}}}"#,
+    );
+    assert!(model_mid_conversation(&none).is_none());
+
+    // 客户端只认 `{supported:true}`:显式 false、裸 true 都不算。
+    let unsupported = model(
+        r#"{"id":"a","model":"m","provider":"anthropic","abilities":{
+        "mid_conversation_system_messages":{"supported":false},
+        "mid_conversation_tool_changes":true}}"#,
+    );
+    assert!(model_mid_conversation(&unsupported).is_none());
+
+    // BYOK node-extension 模型无论能力如何都不发(bundle `Bh`)。
+    let byok = model(
+        r#"{"id":"a","model":"m","provider":"anthropic",
+        "provider_brand":"node-extension","abilities":{
+        "mid_conversation_tool_changes":{"supported":true}}}"#,
+    );
+    assert!(model_mid_conversation(&byok).is_none());
 }
 
 /// 带图用户消息:pending_uploads 按消息序号排队,序列化时不出现
@@ -210,7 +501,13 @@ fn web_search_replay_wire_matches_client_capture() {
         },
         Message::text(Role::User, "summarize"),
     ];
-    let request = build_chat_request(&canonical, "anthropic", "test", &test_region(), false);
+    let request = build_chat_request(
+        &canonical,
+        "anthropic",
+        "test",
+        &test_region(),
+        test_abilities(),
+    );
     let json = serde_json::to_value(&request).unwrap();
     let messages = json["messages"].as_array().unwrap();
 
@@ -328,7 +625,13 @@ fn generated_image_markdown_is_stripped_from_replayed_assistant_text() {
             "optimize it ![generated image](data:image/png;base64,iVBOR)",
         ),
     ];
-    let request = build_chat_request(&canonical, "openai", "test", &test_region(), false);
+    let request = build_chat_request(
+        &canonical,
+        "openai",
+        "test",
+        &test_region(),
+        test_abilities(),
+    );
     assert_eq!(request.messages[1].content.text, "done");
     assert!(
         request.messages[2]
@@ -366,14 +669,26 @@ fn image_generation_remote_tool_injection_follows_model_ability() {
         c.messages = vec![Message::text(Role::User, "draw a cat")];
         c
     };
-    let without = build_chat_request(&canonical(), "openai", "test", &test_region(), false);
+    let without = build_chat_request(
+        &canonical(),
+        "openai",
+        "test",
+        &test_region(),
+        test_abilities(),
+    );
     assert!(
         !serde_json::to_string(&without.tools)
             .unwrap()
             .contains("gpt_image"),
         "no ability → no gpt_image remote tool"
     );
-    let with = build_chat_request(&canonical(), "openai", "test", &test_region(), true);
+    let with = build_chat_request(
+        &canonical(),
+        "openai",
+        "test",
+        &test_region(),
+        image_abilities(),
+    );
     assert_eq!(
         serde_json::to_value(&with.tools).unwrap(),
         serde_json::json!([
@@ -400,7 +715,13 @@ fn image_generation_remote_tool_injection_follows_model_ability() {
             name: "web_search".into(),
         },
     ];
-    let request = build_chat_request(&explicit, "openai", "test", &test_region(), true);
+    let request = build_chat_request(
+        &explicit,
+        "openai",
+        "test",
+        &test_region(),
+        image_abilities(),
+    );
     assert_eq!(
         request.tools.len(),
         3,
@@ -423,7 +744,7 @@ fn image_generation_remote_tool_injection_follows_model_ability() {
         description: None,
         parameters: serde_json::json!({"type":"object","properties":{}}),
     }];
-    let request = build_chat_request(&local, "openai", "test", &test_region(), true);
+    let request = build_chat_request(&local, "openai", "test", &test_region(), image_abilities());
     assert_eq!(request.tools.len(), 3, "gpt_image local + 2 web remote");
     assert_eq!(
         request.tools[0]["type"], "local_tool",
@@ -500,6 +821,42 @@ fn apply_region_is_byte_idempotent() {
     }
 }
 
+/// The call-description instruction sits after the `<user-preferences>` block,
+/// so the dispatcher's region rewrite keeps it and stays byte-idempotent.
+#[test]
+fn apply_region_keeps_the_call_description_instruction() {
+    let mut canonical = crate::core::request::CanonicalRequest::new(
+        crate::core::protocol::Protocol::ChatCompletions,
+        "m",
+    );
+    canonical.messages = vec![Message::text(Role::User, "hi")];
+    canonical.system = Some("Be brief".into());
+    canonical.tools = vec![crate::core::tools::ToolDef::Local {
+        name: "run".into(),
+        description: None,
+        parameters: serde_json::json!({"type": "object"}),
+    }];
+    let mut request = build_chat_request(
+        &canonical,
+        "openai",
+        "test",
+        &test_region(),
+        test_abilities(),
+    );
+
+    apply_region(&mut request, &test_region_en());
+    let once = request.additional_system_instructions.clone().unwrap();
+    assert!(once.starts_with("<user-preferences>"));
+    assert!(once.contains("Europe/Berlin"));
+    assert!(once.ends_with(crate::raycast::wire::TOOL_CALL_DESCRIPTIONS_INSTRUCTION));
+
+    apply_region(&mut request, &test_region_en());
+    assert_eq!(
+        request.additional_system_instructions.as_deref(),
+        Some(once.as_str())
+    );
+}
+
 /// Wire 上 additional_system_instructions 恒带 user-preferences 块
 /// (真客户端恒发;缺块是指纹)。
 #[test]
@@ -510,7 +867,13 @@ fn chat_request_carries_user_preferences_block() {
     );
     canonical.messages = vec![Message::text(Role::User, "hi")];
     canonical.system = Some("Be brief".into());
-    let request = build_chat_request(&canonical, "openai", "test", &test_region_en(), false);
+    let request = build_chat_request(
+        &canonical,
+        "openai",
+        "test",
+        &test_region_en(),
+        test_abilities(),
+    );
     let additional = request.additional_system_instructions.unwrap();
     assert!(additional.contains("- Display language: en-US"));
     assert!(additional.contains("- Regional format: en-US"));
@@ -528,7 +891,13 @@ fn web_remote_tools_injected_by_default() {
         "m",
     );
     canonical.messages = vec![Message::text(Role::User, "hi")];
-    let request = build_chat_request(&canonical, "openai", "test", &test_region(), false);
+    let request = build_chat_request(
+        &canonical,
+        "openai",
+        "test",
+        &test_region(),
+        test_abilities(),
+    );
     assert_eq!(
         serde_json::to_value(&request.tools).unwrap(),
         serde_json::json!([
@@ -543,11 +912,24 @@ fn web_remote_tools_injected_by_default() {
         description: None,
         parameters: serde_json::json!({"type":"object","properties":{}}),
     }];
-    let request = build_chat_request(&canonical, "openai", "test", &test_region(), false);
+    let request = build_chat_request(
+        &canonical,
+        "openai",
+        "test",
+        &test_region(),
+        test_abilities(),
+    );
+    // 调用方自带的 local_tool 同样带上客户端的调用描述参数(真客户端 X5i)。
     assert_eq!(
         serde_json::to_value(&request.tools).unwrap(),
         serde_json::json!([
-            {"type": "local_tool", "function": {"name": "web_search", "description": serde_json::Value::Null, "parameters": {"type":"object","properties":{}}}},
+            {"type": "local_tool", "function": {"name": "web_search", "description": serde_json::Value::Null, "parameters": {
+                "type":"object",
+                "properties": {crate::raycast::wire::TOOL_CALL_DESCRIPTION_ARG: {
+                    "type":"string",
+                    "description":"Summary of this call for the user; see <tool_call_descriptions>."}},
+                "required": [crate::raycast::wire::TOOL_CALL_DESCRIPTION_ARG]
+            }}},
             {"type": "remote_tool", "name": "search_images"}
         ])
     );
@@ -595,4 +977,20 @@ fn repeated_image_in_latest_turn_survives_replay_limit() {
     let plan = replay_plan(&messages, IMAGE_REPLAY_LIMIT);
     assert!(plan.kept.contains(&(0, 0)) && plan.kept.contains(&(21, 0)));
     assert!(plan.dropped.contains(&(1, 0)));
+}
+
+/// A model that advertises mid-conversation support and nothing else.
+fn test_abilities() -> crate::raycast::builder::ModelAbilities {
+    crate::raycast::builder::ModelAbilities {
+        mid_conversation: Some(crate::raycast::wire::RaycastMidConversation::Both),
+        ..Default::default()
+    }
+}
+
+/// The same model, with server-side image generation.
+fn image_abilities() -> crate::raycast::builder::ModelAbilities {
+    crate::raycast::builder::ModelAbilities {
+        image_generation: true,
+        ..test_abilities()
+    }
 }

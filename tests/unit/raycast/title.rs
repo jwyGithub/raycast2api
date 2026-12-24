@@ -17,7 +17,7 @@ fn base_request() -> RaycastChatRequest {
             locale: "zh-CN".into(),
             timezone: "Asia/Shanghai".into(),
         },
-        false,
+        test_abilities(),
     )
 }
 
@@ -76,4 +76,12 @@ fn title_body_matches_capture_shape() {
         json["additional_system_instructions"],
         "Generate a specific, descriptive title for this chat in 3-6 words. Return only the final title on a single line, with no surrounding quotes, markdown, or punctuation wrapping. Keep it close to the user's original request and use concrete nouns and actions. Keep the concrete identifiers the request or context names, such as pull request and issue numbers (#1234, XRAY-123), channel names, and repository names, instead of generic words like \"inquiry\", \"investigation\", or \"request\". Write it in the same language as the user message when that language can be identified confidently. Otherwise, use English. Do not infer a non-English language from a single ambiguous or misspelled word."
     );
+}
+
+/// A model that advertises mid-conversation support and nothing else.
+fn test_abilities() -> crate::raycast::builder::ModelAbilities {
+    crate::raycast::builder::ModelAbilities {
+        mid_conversation: Some(crate::raycast::wire::RaycastMidConversation::Both),
+        ..Default::default()
+    }
 }

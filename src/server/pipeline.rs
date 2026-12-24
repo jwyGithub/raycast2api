@@ -11,8 +11,9 @@ use crate::core::response::CanonicalResponse;
 use crate::error::GatewayError;
 use crate::key::{Accounting, Permit};
 use crate::protocol::OutboundAdapter;
+use crate::raycast::builder::ModelAbilities;
 use crate::raycast::builder::build_chat_request;
-use crate::raycast::capabilities::{model_supports_image_generation, model_vision_formats};
+use crate::raycast::capabilities::model_vision_formats;
 use crate::raycast::wire::RaycastRawModel;
 use crate::statistics::{Attempt, CallContext, CallType, REQUEST_CONTEXT};
 
@@ -158,7 +159,8 @@ pub(crate) async fn events(
     // Image-generation tool injection is an inference-time mirror of the
     // client preset; the compaction/summarize call is a deliberately plain
     // completion and must not carry the remote tool.
-    let image_gen = (call_type == CallType::Inference) && model_supports_image_generation(target);
+    let mut abilities = ModelAbilities::from_model(target);
+    abilities.image_generation &= call_type == CallType::Inference;
     // locale/timezone 先用本机身份占位;dev 网关按账号选代理,真实出口在
     // dispatcher 选号后才知道——send_chat 会按账号出口探测并幂等改写
     // (builder::apply_region),此处不探测。
@@ -181,7 +183,7 @@ pub(crate) async fn events(
         }
     }
     let region = state.regions.machine_identity();
-    let mut raycast_request = build_chat_request(request, provider, model, &region, image_gen);
+    let mut raycast_request = build_chat_request(request, provider, model, &region, abilities);
     raycast_request.image_formats = formats.into_iter().map(str::to_owned).collect();
     let mut call = CallContext::new(request, provider, model, call_type);
     call.accounting = accounting;
@@ -238,7 +240,6 @@ pub(crate) async fn events(
 }
 
 // Compatibility with the previously exported dashboard helper.
-pub use crate::raycast::capabilities::model_supports_image_generation as model_supports_image_generation_public;
 
 fn track_usage(
     state: SharedState,

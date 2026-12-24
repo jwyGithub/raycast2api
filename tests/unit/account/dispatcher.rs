@@ -97,7 +97,7 @@ async fn upload_attachments_caches_file_ids_per_account_and_thread() {
                 locale: "en-US".into(),
                 timezone: "UTC".into(),
             },
-            false,
+            test_abilities(),
         );
         request.image_formats = vec!["image/png".into()];
         request
@@ -221,7 +221,15 @@ fn flagged_403_is_distinguished_from_subscription_402() {
 async fn statistics_follow_account_rotation_http_failures_and_sse_rejections() {
     // "flagged" = HTTP 403 风控;"flagstream" = 200 流内风控。两者都立即终止,
     // 不把 b@example.com 拉出来送死。
-    for failure in ["quota", "http", "token", "policy", "other", "flagged", "flagstream"] {
+    for failure in [
+        "quota",
+        "http",
+        "token",
+        "policy",
+        "other",
+        "flagged",
+        "flagstream",
+    ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -272,7 +280,7 @@ async fn statistics_follow_account_rotation_http_failures_and_sse_rejections() {
                 locale: "zh-CN".to_string(),
                 timezone: "Asia/Shanghai".to_string(),
             },
-            false,
+            test_abilities(),
         );
         let call = CallContext::new(
             &request,
@@ -361,7 +369,10 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
             .unwrap(),
         )
         .unwrap();
-    state.accounts.set_use_status("a@example.com", "enable").unwrap();
+    state
+        .accounts
+        .set_use_status("a@example.com", "enable")
+        .unwrap();
     let mut dispatcher = state.dispatcher.clone();
 
     dispatcher.client.chat_url = Some(format!("http://{address}/"));
@@ -382,7 +393,7 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
             locale: "en-US".to_string(),
             timezone: "America/Los_Angeles".to_string(),
         },
-        false,
+        test_abilities(),
     );
     let call = CallContext::new(
         &canonical,
@@ -391,10 +402,7 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
         crate::statistics::CallType::Inference,
     );
     let rid = call.request.request_id.clone();
-    let response = dispatcher
-        .send_chat(&request, &call, None)
-        .await
-        .unwrap();
+    let response = dispatcher.send_chat(&request, &call, None).await.unwrap();
     let stream = dispatcher.events(response, request, state.log.clone(), call);
     let _: Vec<_> = futures_util::StreamExt::collect(stream).await;
 
@@ -425,7 +433,10 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
         "title row shares the main request_id (same counting semantics as rotation rows)"
     );
     assert!(
-        title_row.upstream_locale.as_deref().is_some_and(|l| !l.is_empty()),
+        title_row
+            .upstream_locale
+            .as_deref()
+            .is_some_and(|l| !l.is_empty()),
         "title row keeps the egress geo for correlation"
     );
 
@@ -434,15 +445,26 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
         .detail(&format!("{rid}-title"))
         .expect("title log row must exist");
     assert_eq!(log.path.as_deref(), Some("ai_chat_title"));
-    assert!(log.upstream_headers.is_some(), "title row keeps its request headers");
-    assert!(log.upstream_json.is_some(), "title row keeps its request body");
-    assert!(log.response_headers.is_some(), "title row keeps its response headers");
-    assert!(log.response_text.is_some(), "title row keeps its drained response");
+    assert!(
+        log.upstream_headers.is_some(),
+        "title row keeps its request headers"
+    );
+    assert!(
+        log.upstream_json.is_some(),
+        "title row keeps its request body"
+    );
+    assert!(
+        log.response_headers.is_some(),
+        "title row keeps its response headers"
+    );
+    assert!(
+        log.response_text.is_some(),
+        "title row keeps its drained response"
+    );
 
     // 多轮(有 assistant 回复)不再补发。
     server.abort();
 }
-
 
 #[tokio::test]
 async fn fetch_models_rotates_past_dead_account() {
@@ -493,4 +515,12 @@ async fn fetch_models_rotates_past_dead_account() {
     assert_eq!(models.len(), 1);
     assert_eq!(state.accounts.count_available(), 1);
     server.abort();
+}
+
+/// A model that advertises mid-conversation support and nothing else.
+fn test_abilities() -> crate::raycast::builder::ModelAbilities {
+    crate::raycast::builder::ModelAbilities {
+        mid_conversation: Some(crate::raycast::wire::RaycastMidConversation::Both),
+        ..Default::default()
+    }
 }

@@ -82,7 +82,7 @@ impl InboundAdapter for ResponsesInbound {
         canonical.messages = messages;
         flatten_tools(request.tools, &mut canonical.tools);
         canonical.tools.extend(extra_tools);
-        canonical.tool_choice = request.tool_choice.map(tool_choice);
+        canonical.tool_choice = request.tool_choice.and_then(tool_choice);
         canonical.requested_effort = request.reasoning.as_ref().and_then(|r| r.effort.clone());
         canonical.reasoning_effort = request.reasoning.map(reasoning_effort);
 
@@ -284,16 +284,22 @@ fn flatten_tools(tools: Vec<InboundTool>, out: &mut Vec<ToolDef>) {
 }
 
 /// Map Responses' `tool_choice` taxonomy onto the canonical policy.
-fn tool_choice(choice: InboundToolChoice) -> ToolChoice {
+///
+/// `"auto"` — the default, which clients such as codex spell out on every
+/// request — maps to `None`: the Raycast wire has no value for it (an absent
+/// `tool_choice` field *is* the automatic policy), so forwarding it would add
+/// a field the real client never sends. Unrecognised shapes are likewise left
+/// unset rather than forced to a policy the caller did not name.
+fn tool_choice(choice: InboundToolChoice) -> Option<ToolChoice> {
     match choice {
         InboundToolChoice::Mode(mode) => match mode.as_str() {
-            "none" => ToolChoice::None,
-            "required" => ToolChoice::Required,
-            _ => ToolChoice::Auto,
+            "none" => Some(ToolChoice::None),
+            "required" => Some(ToolChoice::Required),
+            _ => None,
         },
         InboundToolChoice::Object { kind, name } => match (kind.as_str(), name) {
-            ("function", Some(name)) => ToolChoice::Named(name),
-            _ => ToolChoice::Auto,
+            ("function", Some(name)) => Some(ToolChoice::Named(name)),
+            _ => None,
         },
     }
 }

@@ -5,11 +5,13 @@ use serde_json::Value;
 
 /// Body POSTed to the `chat_completions` endpoint.
 ///
-/// `thread_id`, `message_id`, `buffer_id`, and `current_date` are always
-/// populated per the backend contract: `thread_id` is derived per conversation
-/// (session affinity), `message_id` is derived per user turn (stable across a
-/// turn's tool round-trips), and `buffer_id` is minted fresh per request — see
-/// the builder for the derivations and the capture they were verified against.
+/// `thread_id`, `message_id`, `buffer_id`, and `current_date` are always set
+/// by `build_chat_request` per the backend contract (they are `Option` only so
+/// other constructors can leave them out): `thread_id` is derived per
+/// conversation (session affinity), `message_id` is derived per user turn
+/// (stable across a turn's tool round-trips), and `buffer_id` is minted fresh
+/// per request — see the builder for the derivations and the capture they were
+/// verified against.
 /// The remaining fields are `skip_serializing_if`-guarded, so a plain OpenAI
 /// chat request stays minimal and they light up only for richer protocols/think.
 #[derive(Debug, Clone, Serialize)]
@@ -29,24 +31,33 @@ pub struct RaycastChatRequest {
     #[serde(skip)]
     pub timezone: String,
     pub thread_id: String,
-    /// Tool definitions; empty for plain chat. `Value` keeps the door open for
-    /// forwarding local/remote tool schemas without a type change.
+    /// Tool definitions, never empty: alongside the caller's tools the builder
+    /// always offers the two web remote tools, and the image remote tools for
+    /// image-capable models. Host tools carry the client's call-description
+    /// argument. `Value` keeps the door open for forwarding local/remote tool
+    /// schemas without a type change.
     pub tools: Vec<Value>,
-    /// Appended system prompt (memory/skills). Omitted when unused.
+    /// Always set by `build_chat_request`, though the field stays optional so
+    /// other constructors can omit it. In order: the client's
+    /// `<user-preferences>` block, the caller's system prompt when there is
+    /// one, and — when a host-executed tool is offered — the client's
+    /// `<tool_call_descriptions>` instruction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub additional_system_instructions: Option<String>,
     /// `low` | `medium` | `high` — present only for think models.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
-    /// Tool-choice policy (`auto`, `none`, ...). Only sent when the caller
-    /// explicitly picked one — the real client omits the field whenever its
-    /// toolChoice preference is unset (capture 2026-11-25: 8 tools offered,
-    /// no `tool_choice` on the wire).
+    /// Tool-choice policy (`none`, `required`, or a tool name). Only sent when
+    /// the caller explicitly picked a non-default policy — the real client omits
+    /// the field whenever its toolChoice preference is unset (capture
+    /// 2026-11-25: 8 tools offered, no `tool_choice` on the wire). There is no
+    /// `auto` value: an absent field *is* the automatic policy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<String>,
-    /// Mid-conversation message capabilities. The real client sends
-    /// `{system_messages:true, tool_changes:true}` on chat requests whose
-    /// model supports both (capture 2026-11-25). Absent when unset.
+    /// Mid-conversation message capabilities, derived from the model's
+    /// declared abilities ([`super::ModelAbilities::from_model`]). `None` — the
+    /// case for every model that advertises neither ability — omits the
+    /// field, as the real client does (capture 2026-12-07: gemini-4-neon).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mid_conversation: Option<RaycastMidConversation>,
     /// UUID identifying the current user turn; stable across that turn's tool
@@ -56,7 +67,7 @@ pub struct RaycastChatRequest {
     /// UUID scratch buffer id; minted fresh per request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub buffer_id: Option<String>,
-    /// `YYYY-MM-DD` the client believes it is. Omitted when unset.
+    /// Full ISO-8601 UTC timestamp of the request, as the client sends it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_date: Option<String>,
     /// 待上传图片（内联字节或远程 URL），不参与序列化。
