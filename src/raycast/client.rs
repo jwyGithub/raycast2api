@@ -394,14 +394,12 @@ impl RaycastClient {
                 }
                 // Drain (bounded) so the connection returns to the pool; the
                 // bytes double as the log row's response body.
-                let drained = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    response.bytes(),
-                )
-                .await
-                .ok()
-                .and_then(|bytes| bytes.ok())
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                let drained =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), response.bytes())
+                        .await
+                        .ok()
+                        .and_then(|bytes| bytes.ok())
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
                 if let (Some(log), Some(text)) = (&self.log, &drained) {
                     log.update_response(&log_id, text);
                 }
