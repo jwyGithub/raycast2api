@@ -8,7 +8,7 @@
 
 * `call_type = inference`：正式推理。
 * `call_type = compact`：Responses 上下文压缩摘要。缓存命中的摘要不调用上游，因此不产生新记录。
-* `call_type = title`：首轮推理成功后补发的会话标题请求（对齐真客户端 `ai_chat_title` 行为）。上游将其计入账号每日请求配额，故纳入统计；`request_id` 与主请求相同。上游调用次数核账按行数计；按 `requested_model` 聚合时注意 title 行的 `upstream_model` 是 `gpt-6-luna`。不计入 API key 计费。
+* `call_type = title`：首轮推理成功后补发的会话标题请求（对齐真客户端 `ai_chat_title` 行为）。首轮判定 = 历史中无 assistant/tool 消息、无压缩摘要回放，且带 AGENTS.md 前置 user 消息的 agent 流量也算首轮（codex 首轮形状是 `[user(指令), user(prompt)]`）。上游将其计入账号每日请求配额，故纳入统计；`request_id` 与主请求相同。上游调用次数核账按行数计；按 `requested_model` 聚合时注意 title 行的 `upstream_model` 是 `gpt-6-luna`。不计入 API key 计费。
 * 换号、token 续期后重发、账号启用代理失败回退直连后的重发、断流重试分别生成新记录。OAuth 刷新、模型列表与账号额度查询不纳入推理统计。
 * 客户端请求数按 `COUNT(DISTINCT request_id)` 计算（title 行不膨胀此数）；上游调用次数按行数计算；费用汇总应包含摘要和失败尝试中已报告的 usage。筛选"全部类型"时包含 title 行。
 * 鉴权失败、解析失败、未选到账号等没有进入实际发送阶段的请求不生成统计。标题请求的构造失败/无通道路径会生成一条 `failed` 统计行（它有独立的上游调用编号）。

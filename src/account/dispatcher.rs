@@ -521,8 +521,10 @@ impl AccountDispatcher {
         device_id: &str,
         call: &CallContext,
     ) {
-        // 仅真实推理调用补标题:compaction/summarize 等内部调用的历史形状
-        // 可能恰好是"单条 user 消息"(巨型首消息触发压缩时),发标题反而假。
+        // 仅真实推理调用补标题:compaction/summarize 等内部调用
+        // (CallType::Compact)本身不发。压缩后的 inference 请求由
+        // is_first_turn 的摘要前缀排除兜住(压缩历史无 assistant 但
+        // 不是新会话)。
         if call.call_type != CallType::Inference {
             return;
         }
