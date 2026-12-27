@@ -1,5 +1,6 @@
 //! Compaction recipe: trigger estimate, summarization, history rewrite.
 
+use crate::core::compact::{SUMMARY_PREFIX, is_summary_text};
 use crate::core::message::{Message, Role};
 use crate::core::request::CanonicalRequest;
 
@@ -23,10 +24,6 @@ const TRIGGER_MARGIN_TOKENS: u64 = 8_000;
 
 /// (`codex-rs/prompts/templates/compact/prompt.md`).
 pub const SUMMARIZATION_PROMPT: &str = "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.\n\nInclude:\n- Current progress and key decisions made\n- Important context, constraints, or user preferences\n- What remains to be done (clear next steps)\n- Any critical data, examples, or references needed to continue\n\nBe concise, structured, and focused on helping the next LLM seamlessly continue the work.";
-
-/// The fixed prefix marking a compaction summary (Codex:
-/// `SUMMARY_PREFIX`), so `is_summary` can recognize prior summaries.
-pub const SUMMARY_PREFIX: &str = "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work. Here is the summary produced by the other language model, use the information in this summary to assist with your own analysis:";
 
 /// Rough token estimate: ~4 UTF-8 bytes per token.
 pub(super) fn approx_tokens(text: &str) -> u64 {
@@ -54,11 +51,10 @@ pub(crate) fn clamp_input_usage(input_tokens: u32, estimate: u64) -> u32 {
     }
 }
 
-/// Whether a user message is a previously produced compaction summary.
+/// Whether a message is a previously produced compaction summary. Only the
+/// text is examined; callers that care about the role check it themselves.
 pub(super) fn is_summary(message: &Message) -> bool {
-    message
-        .text
-        .starts_with(format!("{SUMMARY_PREFIX}\n").as_str())
+    is_summary_text(&message.text)
 }
 
 /// The outcome of a compaction attempt.

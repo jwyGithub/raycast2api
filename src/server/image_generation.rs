@@ -306,7 +306,7 @@ pub(super) fn generate(
                         Ok(ImageUpdate::Available(url)) if stream => {
                             if current_preview.as_ref() == Some(&url) { continue; }
                             let preview = if let Some(hash) = previews.get(&url) { hash } else {
-                                let channels = client.fetch_clients(crate::proxies::Transport::ChatFetch)?;
+                                let channels = client.fetch_clients(crate::raycast::Transport::ChatFetch)?;
                                 yield GenerationEvent::Progress(json!({"stage":"downloading"}));
                                 let image = fetch_upstream_image(&channels, &url, ImageConsumer::Dashboard).await?;
                                 let hash = capture.record_generation(&request_id,&url,Some(&arguments.to_string()),&image)

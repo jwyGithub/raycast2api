@@ -1,7 +1,8 @@
 //! 账号调度:选号、401 续期、流内错误分类与冷却/摘号、换号重试。
 //!
-//! 依赖方向 `server -> account -> raycast`:[`RaycastClient`] 只做带显式 token 的
-//! 传输,哪个账号发、失败后怎么处置都在这里决定。
+//! [`RaycastClient`] 只做带显式 token 的传输,哪个账号发、失败后怎么处置都在
+//! 这里决定。本模块依赖 `raycast` 的客户端,而 `raycast` 反过来引用本模块来
+//! 查询账号的代理设置,两者的依赖是双向的(见 `account` 模块文档)。
 
 use std::sync::Arc;
 
@@ -345,7 +346,8 @@ impl AccountDispatcher {
                 Ok(response) => {
                     // 上游部分错误(限额)藏在 200 SSE 流内:偷看首 payload。
                     let (peeked, response) =
-                        peek_first_payload(response, self.client.settings.upstream_timeout()).await;
+                        peek_first_payload(response, self.client.config.get().upstream_timeout())
+                            .await;
                     let Some(err) = peeked else {
                         // 行为对齐:首轮对话后异步补发标题请求(真客户端
                         // `ai_chat_title`),后台任务,失败静默。统计/日志记为
@@ -356,7 +358,7 @@ impl AccountDispatcher {
                         let mut response = response;
                         response
                             .extensions_mut()
-                            .insert(client.fetch_clients(crate::proxies::Transport::ChatFetch)?);
+                            .insert(client.fetch_clients(crate::raycast::Transport::ChatFetch)?);
                         // Vision 日志:生图记录的上下文挂 extensions,stream 层
                         // (ImageGenerated 处)取用;重试换号后随新响应更新。
                         if let Some(vision) = &self.vision {
@@ -587,7 +589,7 @@ impl AccountDispatcher {
         } = upload;
         let attachment = match attachment {
             crate::core::message::Attachment::Remote { url } => {
-                let clients = client.fetch_clients(crate::proxies::Transport::Got)?;
+                let clients = client.fetch_clients(crate::raycast::Transport::Got)?;
                 crate::core::attachment::fetch_url(&clients, url)
                     .await
                     .ok_or_else(|| GatewayError::BadRequest("远程图片下载失败".into()))?
@@ -738,7 +740,7 @@ impl AccountDispatcher {
             let result = async {
                 let attachment = match upload.attachment {
                     crate::core::message::Attachment::Remote { url } => {
-                        let clients = client.fetch_clients(crate::proxies::Transport::Got)?;
+                        let clients = client.fetch_clients(crate::raycast::Transport::Got)?;
                         crate::core::attachment::fetch_url(&clients, &url)
                             .await
                             .ok_or_else(|| GatewayError::BadRequest("远程图片下载失败".into()))?
@@ -916,7 +918,7 @@ impl AccountDispatcher {
         call: CallContext,
     ) -> impl Stream<Item = CanonicalEvent> + Send + 'static + use<> {
         let id = debug::current_request_id();
-        let timeout = self.client.settings.upstream_timeout();
+        let timeout = self.client.config.get().upstream_timeout();
         let dispatcher = self.clone();
         canonical_events_with_retry(response, log, timeout, move || {
             Box::pin(async move {

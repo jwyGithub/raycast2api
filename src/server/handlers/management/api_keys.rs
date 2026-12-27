@@ -20,10 +20,7 @@ pub(super) async fn create(
     State(state): State<SharedState>,
     Json(params): Json<Create>,
 ) -> Result<Json<Item>, GatewayError> {
-    state
-        .api_keys
-        .create(params, &state.settings.api_key)
-        .map(Json)
+    state.api_keys.create(params, &state.config).map(Json)
 }
 
 pub(super) async fn update(

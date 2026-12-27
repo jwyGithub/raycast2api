@@ -10,11 +10,10 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
+use crate::core::compact::SUMMARY_PREFIX;
 use crate::core::message::{Attachment, Message};
 use crate::core::request::CanonicalRequest;
 use crate::storage::redis_store::RedisKv;
-
-use super::plan::SUMMARY_PREFIX;
 
 /// How long a cached summary stays valid.
 pub(super) const SUMMARY_CACHE_TTL: Duration = Duration::from_secs(30 * 60);

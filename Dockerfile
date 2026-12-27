@@ -14,7 +14,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --user-group --create-home app
 COPY --from=builder /app/target/release/raycast2api /usr/local/bin/raycast2api
-# The gateway reads config.json / store/ relative to its CWD.
+# The gateway writes store/ relative to its CWD; settings come from environment variables.
 WORKDIR /app
 # Writable home for the SQLite store (bind-mounted over by compose).
 RUN mkdir -p /app/store && chown app:app /app/store

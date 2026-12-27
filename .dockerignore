@@ -8,7 +8,6 @@ doc
 tests
 protocol
 charles
-config.json
 account.json
 store/
 .env

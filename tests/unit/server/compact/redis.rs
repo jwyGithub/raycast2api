@@ -1,4 +1,5 @@
 use super::{cache::*, plan::*, test_support::*};
+use crate::core::compact::SUMMARY_PREFIX;
 use crate::{
     core::{
         message::{Message, Role},

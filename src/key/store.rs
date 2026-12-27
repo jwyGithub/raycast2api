@@ -11,6 +11,7 @@ use diesel::{
 
 use super::{KeyId, Permit, invalid_key, model_not_found, wire::*};
 use crate::{
+    config::RuntimeConfigHandle,
     core::page::{Page, page_params},
     error::GatewayError,
     storage::{
@@ -293,7 +294,15 @@ impl ApiKeyStore {
         Ok(Page::new(items, total, page, size))
     }
 
-    pub fn create(&self, params: Create, global: &str) -> Result<Item, GatewayError> {
+    /// Create a managed key. `global` is read while the database lock is
+    /// held, so the new key is compared with the global API key in effect at
+    /// insert time: the console saves the global key under the same lock, and
+    /// the two must never be equal.
+    pub fn create(
+        &self,
+        params: Create,
+        global: &RuntimeConfigHandle,
+    ) -> Result<Item, GatewayError> {
         let api_key = match params.mode {
             Mode::Random if params.api_key.is_none() => {
                 let mut bytes = [0; 32];
@@ -311,9 +320,6 @@ impl ApiKeyStore {
                     bad("自定义 API Key 须为 16 至 128 个不含空白的可见 ASCII 字符。")
                 })?,
         };
-        if api_key == global {
-            return Err(conflict());
-        }
         let now = unix_secs() as i64;
         let mut row = Row {
             id: new_ulid(),
@@ -343,12 +349,14 @@ impl ApiKeyStore {
         };
         blocking(|| {
             let mut conn = self.db.lock();
-            if self
-                .cache
-                .read()
-                .unwrap()
-                .values()
-                .any(|other| other.row.api_key == entry.row.api_key)
+            let current = global.get();
+            if entry.row.api_key == current.api_key
+                || self
+                    .cache
+                    .read()
+                    .unwrap()
+                    .values()
+                    .any(|other| other.row.api_key == entry.row.api_key)
             {
                 return Err(conflict());
             }

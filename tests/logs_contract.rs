@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use raycast2api::account::store::AccountStore;
-use raycast2api::config::Settings;
+use raycast2api::config::{RuntimeConfig, RuntimeConfigHandle};
 use raycast2api::log::store::RequestLogStore;
 use raycast2api::server::build_router;
 use raycast2api::server::state::AppState;
@@ -31,22 +31,17 @@ fn app() -> (axum::Router, Arc<RequestLogStore>) {
         db.clone(),
     ));
     let log_store = Arc::new(RequestLogStore::new(db.clone()));
-    let settings = Arc::new(Settings {
+    let config = Arc::new(RuntimeConfigHandle::new(RuntimeConfig {
         raycast_signature_secret: "secret".into(),
         api_key: "test-key".into(),
-        dashboard_password: None,
-        dashboard_session_secret: None,
-        bind_addr: "127.0.0.1:0".parse().unwrap(),
-        bind_addr_dual: None,
-        upstream_timeout_secs: 20,
-        accounts_db: ":memory:".into(),
-    });
+        ..Default::default()
+    }));
     let client =
-        raycast2api::raycast::client::RaycastClient::new(settings.clone(), statistics.clone());
+        raycast2api::raycast::client::RaycastClient::new(config.clone(), statistics.clone());
     let vision = test_vision_store(&db);
     let state = Arc::new(
         AppState::new(raycast2api::server::state::AppDeps {
-            settings,
+            config,
             client,
             accounts: store,
             log: log_store.clone(),

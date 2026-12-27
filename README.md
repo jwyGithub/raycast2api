@@ -31,28 +31,32 @@
 ```bash
 git clone https://github.com/jwyGithub/raycast2api.git
 cd raycast2api
-cp config.example.json config.json
 ```
 
-编辑 `config.json`，填写必需的 `raycast_signature_secret` 和全局 `api_key`。需要网页登录时，设置 `dashboard_password` 和至少 32 字节的随机 `dashboard_session_secret`，并准备可连接的 Redis。字段和默认值见[配置说明](#配置说明)。
+网关不再使用 config.json。控制台登录通过环境变量 `DASHBOARD_PASSWORD` 和至少 32 字节的随机 `DASHBOARD_SESSION_SECRET` 配置，并需要可连接的 Redis。全局 API Key、Raycast 签名密钥和上游超时在控制台的「系统设置」页填写，保存在数据库里。同一页的「规则替换」可以添加任意多条规则（默认没有，点击卡片右上角的「添加」新增，每行可以删除）：发往 Raycast 的请求体中命中「请求体内容」的部分会替换为「替换内容」（留空则删除），按序号从小到大依次生效，在请求签名之前完成。替换只在请求体的字符串值里进行，键名不受影响；规则内容按原文填写即可，含换行、引号的内容同样有效。变量和默认值见[配置说明](#配置说明)。
 
 ### Docker Compose（推荐）
 
-[Docker Compose 配置](./docker-compose.yml)默认使用 `ghcr.io/jwygithub/raycast2api:latest`，连接已有的 Redis（`host.docker.internal:6379`）。如果 Redis 地址不同，修改 Compose 中的 `REDIS_HOST` 和 `REDIS_PORT`；需要认证时，在 `.env` 中设置 `REDIS_USERNAME` 和 `REDIS_PASSWORD`。
+[Docker Compose 配置](./docker-compose.yml)默认使用 `ghcr.io/jwygithub/raycast2api:latest`，连接已有的 Redis（`host.docker.internal:6379`）。如果 Redis 地址不同，修改 Compose 中的 `REDIS_HOST` 和 `REDIS_PORT`；需要认证时，在 `.env` 中设置 `REDIS_USERNAME` 和 `REDIS_PASSWORD`。控制台登录的两个变量也写在 `.env` 里，由 [Compose 配置](./docker-compose.yml) 传入容器。
 
 ```bash
 docker compose up -d
 ```
 
-保留 `config.json` 中的监听配置 `0.0.0.0:8787`，以匹配默认端口映射。账号、日志和统计默认持久化到 `./store/store.db`，需确保 Compose 中 `user` 指定的用户可写入 `./store`。修改 `config.json` 后重启容器，修改 Compose 环境变量后重新执行 `docker compose up -d`。
+监听地址默认 `0.0.0.0:8787`，与默认端口映射一致。账号、日志和统计默认持久化到 `./store/store.db`，需确保 Compose 中 `user` 指定的用户可写入 `./store`。修改 `.env` 或 Compose 环境变量后重新执行 `docker compose up -d`。
 
 ### 源码运行
 
-使用支持 Rust 2024 Edition 的工具链。本例假设 Redis 监听本机默认端口：
+使用支持 Rust 2024 Edition 的工具链。首次启动必须能登录控制台，因为全局 API Key 和 Raycast 签名密钥要在控制台里填写。下面是首次启动所需的变量，本例假设 Redis 监听本机默认端口：
 
 ```bash
-REDIS_HOST=127.0.0.1 cargo run --release
+export REDIS_HOST=127.0.0.1
+export DASHBOARD_PASSWORD="<控制台密码>"
+export DASHBOARD_SESSION_SECRET="$(openssl rand -hex 32)"
+cargo run --release
 ```
+
+启动后打开 `http://localhost:8787/` 登录，在「系统设置」里填写全局 API Key 和 Raycast 签名密钥。服务在这两项设置之前照常启动，但网关不向上游发送任何请求，也没有 API Key 能通过鉴权。设置之后可以去掉 `DASHBOARD_PASSWORD`，仅用全局 API Key 调用接口。Windows PowerShell 里把 `export` 换成 `$env:NAME="value"`。
 
 ### 导入账号
 
@@ -140,19 +144,16 @@ curl http://localhost:8787/v1/images/generations \
 
 ## 配置说明
 
-网关从工作目录读取 `config.json`，参考[配置模板](./config.example.json)。Redis 单独通过环境变量配置。配置在启动时加载。
+控制台登录和监听地址通过环境变量提供，在启动时读取。全局 API Key、Raycast 签名密钥和上游超时只在控制台「系统设置」页管理，保存在 `ACCOUNTS_DB` 指向的 SQLite 文件里，修改后立即生效，重启后仍然有效。全局 API Key 和签名密钥不能清空；上游超时清空后回到默认的 20 秒。
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `raycast_signature_secret` | 无 | 必填，Raycast 请求签名密钥。 |
-| `api_key` | 必填 | 全局 Key，允许管理和推理。使用不含空白的可见 ASCII 字符，不能与已有托管 Key 相同。 |
-| `dashboard_password` | 无 | 控制台登录密码。未配置时无法登录控制台。 |
-| `dashboard_session_secret` | 无 | 启用控制台时必填，至少 32 字节，可用 `openssl rand -hex 32` 生成。 |
-| `host` / `port` | `0.0.0.0` / `8787` | HTTP 监听地址和端口。 |
-| `accounts_db` | `store/store.db` | 账号、托管 API Key、请求日志和调用统计共用的 SQLite 文件。 |
-| `upstream_timeout_secs` | `20` | 转发请求的超时秒数，须为正整数。流式响应持续有输出时，总时长可超过此值。 |
+| `DASHBOARD_PASSWORD` | 无 | 控制台登录密码。未配置时无法登录控制台。 |
+| `DASHBOARD_SESSION_SECRET` | 无 | 启用控制台时必填，至少 32 字节，可用 `openssl rand -hex 32` 生成。 |
+| `HOST` / `PORT` | `0.0.0.0` / `8787` | HTTP 监听地址和端口。`HOST` 必须是 IP。 |
+| `ACCOUNTS_DB` | `store/store.db` | 账号、托管 API Key、请求日志、调用统计和系统设置（含全局 API Key、签名密钥）共用的 SQLite 文件。 |
 
-可通过环境变量 `RUST_LOG` 调整日志级别，默认 `info,tower_http=info`。
+设置为空字符串的环境变量等同于未设置。可通过环境变量 `RUST_LOG` 调整日志级别，默认 `info,tower_http=info`。
 
 ### Redis 环境变量
 
@@ -164,9 +165,9 @@ curl http://localhost:8787/v1/images/generations \
 | `REDIS_DB` | `0` | Redis 数据库编号。 |
 | `REDIS_KEY_PREFIX` | `raycast2api` | Redis 键的命名空间。 |
 
-控制台的会话保存在 Redis，固定有效 24 小时。管理接口可用有效会话或网关 API Key 调用；推理和模型接口使用独立的 API Key 规则。仅运行 API 时，可省略 `dashboard_password` 和 `REDIS_HOST`；Compose 默认设置了后者，需一并移除或留空。配置 Redis 后，模型列表也会在 Redis 中共享缓存 24 小时（键 `<prefix>:models:v1`）；上游模型变化最长约一天后才可见，可用 `redis-cli DEL` 删除该键强制刷新，详见 [Redis 会话与缓存](./doc/redis.md)。
+控制台的会话保存在 Redis，固定有效 24 小时。管理接口可用有效会话或网关 API Key 调用；推理和模型接口使用独立的 API Key 规则。仅运行 API 时（全局 API Key 和签名密钥已在控制台设置过），可省略 `DASHBOARD_PASSWORD` 和 `REDIS_HOST`；Compose 默认设置了后者，需一并移除或留空。配置 Redis 后，模型列表也会在 Redis 中共享缓存 24 小时（键 `<prefix>:models:v1`）；上游模型变化最长约一天后才可见，可用 `redis-cli DEL` 删除该键强制刷新，详见 [Redis 会话与缓存](./doc/redis.md)。
 
-请勿提交 `config.json`、`.env` 或 `store/`。SQLite 文件包含账号凭据和请求内容，应限制访问。
+请勿提交 `.env` 或 `store/`。SQLite 文件包含账号凭据和请求内容，应限制访问。
 
 ## 项目架构
 
@@ -195,27 +196,28 @@ flowchart LR
 
 ```text
 src/
-    main.rs                       服务启动与后台维护任务
-    config.rs                     运行配置
+    main.rs                       程序入口：日志初始化与退出码
+    app/                          启动与关闭：读配置、建存储、后台任务、监听
+    config/                       启动参数与运行时配置
     storage/                      共享存储基础设施(SQLite 连接、diesel 表定义、Redis 连接)
     core/                         统一请求、响应与事件类型
     protocol/                     三个对话协议与 OpenAI Images 的输入与输出适配
-    raycast/                      Raycast 客户端与模型解析
+    raycast/                      Raycast 客户端、出站 HTTP 客户端、账号代理与模型解析
     account/                      账号存储、续期与额度刷新
     model/                        模型别名存储
+    settings/                     控制台的系统设置
     server/                       HTTP 路由、中间件、推理流程与会话
         handlers/
             inference/            推理与模型查询接口
-            management/           登录、账号、日志、模型和统计接口
+            management/           登录、账号、代理、日志、模型和统计接口
     log/                          请求日志
     statistics/                   调用统计
     page/                         内置管理控制台
-        views/                    账号、日志、模型与统计面板
+        views/                    账号、日志、模型、统计与系统设置面板
         components/               共享组件
 deploy/                           部署辅助脚本
 doc/                              项目文档
 tests/                            接口与行为测试
-config.example.json               应用配置模板
 docker-compose.yml                容器部署配置
 Dockerfile                        容器镜像构建
 ```

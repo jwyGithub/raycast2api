@@ -18,7 +18,9 @@ async fn statistics_record_each_network_channel_and_pending_header_cancellation(
     });
     let state = crate::server::state::compact_test_state();
     let mut client = state.dispatcher.client.clone();
-    client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    client
+        .http
+        .set(reqwest::Client::builder().no_proxy().build().unwrap());
     client.account_route = AccountRoute::Proxy(AccountProxy {
         id: "unreachable".into(),
         fallback_direct: true,
@@ -26,7 +28,7 @@ async fn statistics_record_each_network_channel_and_pending_header_cancellation(
             .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
             .build()
             .unwrap(),
-        chat_http: client.chat_http.clone(),
+        chat_http: client.chat_http.client(),
     });
     let canonical = crate::core::request::CanonicalRequest::new(
         crate::core::protocol::Protocol::Responses,
@@ -44,13 +46,14 @@ async fn statistics_record_each_network_channel_and_pending_header_cancellation(
     call.upstream_region = Some(region.clone());
     let request = client
         .http
+        .client()
         .get(format!("http://{address}/"))
         .build()
         .unwrap();
     let response = client
         .send(
             request,
-            crate::raycast::client::Transport::Got,
+            crate::raycast::Transport::Got,
             SendContext::Inference {
                 call: &call,
                 email: "a@example.com",
@@ -61,10 +64,13 @@ async fn statistics_record_each_network_channel_and_pending_header_cancellation(
         .unwrap();
     assert_eq!(state.statistics.list(&Default::default()).unwrap().total, 2);
     drop(response);
-    client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    client
+        .http
+        .set(reqwest::Client::builder().no_proxy().build().unwrap());
     client.account_route = AccountRoute::Direct;
     let request = client
         .http
+        .client()
         .get(format!("http://{address}/pending"))
         .build()
         .unwrap();
@@ -73,7 +79,7 @@ async fn statistics_record_each_network_channel_and_pending_header_cancellation(
             std::time::Duration::from_millis(30),
             client.send(
                 request,
-                crate::raycast::client::Transport::Got,
+                crate::raycast::Transport::Got,
                 SendContext::Inference {
                     call: &call,
                     email: "b@example.com",
@@ -130,11 +136,16 @@ async fn configured_timeout_limits_response_header_wait() {
     });
     let state = crate::server::state::compact_test_state();
     let mut client = state.dispatcher.client.clone();
-    std::sync::Arc::make_mut(&mut client.settings).upstream_timeout_secs = 1;
+    client
+        .config
+        .update(|config| config.upstream_timeout_secs = 1);
     client.account_route = AccountRoute::Direct;
-    client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    client
+        .http
+        .set(reqwest::Client::builder().no_proxy().build().unwrap());
     let request = client
         .http
+        .client()
         .get(format!("http://{address}/"))
         .build()
         .unwrap();
@@ -142,7 +153,7 @@ async fn configured_timeout_limits_response_header_wait() {
         std::time::Duration::from_secs(5),
         client.send(
             request,
-            crate::raycast::client::Transport::Got,
+            crate::raycast::Transport::Got,
             SendContext::Untracked,
         ),
     )
@@ -190,18 +201,19 @@ async fn account_proxy_fallback_handles_network_failure_without_replaying_http_e
     let get = |client: &crate::raycast::client::RaycastClient| {
         client
             .http
+            .client()
             .get(format!("http://{address}/"))
             .build()
             .unwrap()
     };
     // 账号勾选回退：其指定代理连接失败后直连；HTTP 429 不重放。
     client.account_route = proxy(dead(), true);
-    client.http = direct_ok();
+    client.http.set(direct_ok());
     assert_eq!(
         client
             .send(
                 get(&client),
-                crate::raycast::client::Transport::Got,
+                crate::raycast::Transport::Got,
                 SendContext::Untracked
             )
             .await
@@ -215,20 +227,20 @@ async fn account_proxy_fallback_handles_network_failure_without_replaying_http_e
         client
             .send(
                 get(&client),
-                crate::raycast::client::Transport::Got,
+                crate::raycast::Transport::Got,
                 SendContext::Untracked
             )
             .await
             .is_err()
     );
     // 指定代理返回 HTTP 429：原样返回，不尝试直连。
-    client.http = dead();
+    client.http.set(dead());
     client.account_route = proxy(direct_ok(), true);
     assert_eq!(
         client
             .send(
                 get(&client),
-                crate::raycast::client::Transport::Got,
+                crate::raycast::Transport::Got,
                 SendContext::Untracked
             )
             .await
@@ -238,9 +250,10 @@ async fn account_proxy_fallback_handles_network_failure_without_replaying_http_e
     );
     // 账号选择直连：直连失败即报错，不使用任何代理。
     client.account_route = AccountRoute::Direct;
-    client.http = dead();
+    client.http.set(dead());
     let request = client
         .http
+        .client()
         .get(format!("http://{address}/"))
         .build()
         .unwrap();
@@ -248,7 +261,7 @@ async fn account_proxy_fallback_handles_network_failure_without_replaying_http_e
         client
             .send(
                 request,
-                crate::raycast::client::Transport::Got,
+                crate::raycast::Transport::Got,
                 SendContext::Untracked
             )
             .await
@@ -277,18 +290,19 @@ async fn chat_transport_selects_the_chat_pool_not_the_got_pool() {
             .unwrap()
     };
     let ok = || reqwest::Client::builder().no_proxy().build().unwrap();
-    client.http = dead();
+    client.http.set(dead());
     client.account_route = AccountRoute::Direct;
-    client.chat_http = ok();
+    client.chat_http.set(ok());
     let request = client
         .chat_http
+        .client()
         .get(format!("http://{address}/"))
         .build()
         .unwrap();
     let response = client
         .send(
             request,
-            crate::raycast::client::Transport::ChatFetch,
+            crate::raycast::Transport::ChatFetch,
             SendContext::Untracked,
         )
         .await
@@ -297,6 +311,7 @@ async fn chat_transport_selects_the_chat_pool_not_the_got_pool() {
     // 反向:Got 走死掉的 got 池,必须失败(证明两池确实分离)。
     let request = client
         .http
+        .client()
         .get(format!("http://{address}/"))
         .build()
         .unwrap();
@@ -304,11 +319,71 @@ async fn chat_transport_selects_the_chat_pool_not_the_got_pool() {
         client
             .send(
                 request,
-                crate::raycast::client::Transport::Got,
+                crate::raycast::Transport::Got,
                 SendContext::Untracked
             )
             .await
             .is_err()
     );
     server.abort();
+}
+
+#[tokio::test]
+async fn no_request_reaches_upstream_while_the_signature_secret_is_unset() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let state = crate::server::state::compact_test_state();
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let hit_count = hits.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route(
+                "/",
+                get(move || {
+                    let hits = hit_count.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        "ok"
+                    }
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+    });
+    // 签名密钥为空:用空密钥签名只会换来 403,还可能让账号被风控标记。
+    state
+        .config
+        .update(|config| config.raycast_signature_secret = String::new());
+    let mut client = state.dispatcher.client.clone();
+    client.account_route = AccountRoute::Direct;
+    client
+        .http
+        .set(reqwest::Client::builder().no_proxy().build().unwrap());
+    let request = client
+        .http
+        .client()
+        .get(format!("http://{address}/"))
+        .build()
+        .unwrap();
+    let error = client
+        .send(
+            request,
+            crate::raycast::Transport::Got,
+            SendContext::Untracked,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("签名密钥"), "{error}");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    // 不经过 send() 的 OAuth 续期请求同样被拦截。
+    let error = client
+        .oauth_token(&serde_json::json!({"refresh_token": "fixture"}))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("签名密钥"), "{error}");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
 }

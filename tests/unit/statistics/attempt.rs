@@ -932,7 +932,7 @@ fn settlement_retries_original_snapshot_and_cannot_charge_recreated_key() {
             .api_keys
             .create(
                 serde_json::from_value::<Create>(json!({"mode":"custom","api_key":KEY})).unwrap(),
-                GLOBAL,
+                &state.config,
             )
             .unwrap()
     };

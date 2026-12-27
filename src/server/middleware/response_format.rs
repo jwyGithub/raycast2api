@@ -10,8 +10,11 @@ use serde_json::json;
 /// Wrap JSON responses from gateway API routes in the shared REST envelope.
 /// Inference protocol routes and health probes keep their existing contracts.
 pub async fn response_format(request: Request, next: Next) -> Response {
-    let no_store = request.uri().path().starts_with("/v1/api-keys/");
-    let mut response = format_response(request, next, no_store).await;
+    let path = request.uri().path();
+    // 这两组接口的响应里有明文密钥,一律禁止缓存。
+    let api_keys = path.starts_with("/v1/api-keys/");
+    let no_store = api_keys || path.starts_with("/v1/system/");
+    let mut response = format_response(request, next, api_keys).await;
     if no_store {
         response.headers_mut().insert(
             axum::http::header::CACHE_CONTROL,

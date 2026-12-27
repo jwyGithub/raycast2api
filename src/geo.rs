@@ -24,12 +24,23 @@ const EGRESS_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 /// 探测失败后的负缓存时长:期间不再重试,直接走兜底。
 const PROBE_FAILURE_TTL: Duration = Duration::from_secs(60);
 
-/// 单次探测超时(请求路径上,必须小)。
+/// 单次探测超时(请求路径上,必须小)。它同时是探测客户端的连接超时。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// `PROBE_TIMEOUT` 的秒数,供启动时构造探测客户端(connect/read 超时)
-/// 使用;请求级超时仍以 `PROBE_TIMEOUT` 为准。
-pub const PROBE_TIMEOUT_SECS: u64 = PROBE_TIMEOUT.as_secs();
+/// 直连探测使用的 HTTP 客户端,构造 [`EgressResolver`] 时传入。
+///
+/// 探测必须是真的直连:显式 `no_proxy`,不被 `HTTP_PROXY` 等环境变量接管,
+/// 否则"直连探测"报告的是代理的出口。ip-api 只提供 HTTP,不需要 h2,所以
+/// 固定用 HTTP/1.1。连接超时和单个请求的总超时都是 `PROBE_TIMEOUT`,一次
+/// 探测无论卡在哪一步都不会超过这个时间。
+pub fn probe_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .http1_only()
+        .no_proxy()
+        .connect_timeout(PROBE_TIMEOUT)
+        .build()
+        .expect("failed to build the egress probe client")
+}
 
 /// 一次探测得到的地区身份。
 #[derive(Debug, Clone, PartialEq, Eq)]

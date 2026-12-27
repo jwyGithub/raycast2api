@@ -79,7 +79,7 @@ fn compaction_summary_history_disqualifies_first_turn() {
     // 回放且无 assistant 历史,但那是已进行中的会话,不是新会话。
     let summary = format!(
         "{}\nprevious work summary",
-        crate::server::compact::SUMMARY_PREFIX
+        crate::core::compact::SUMMARY_PREFIX
     );
     let mut request = base_request();
     // 服务端 rebuild 形状:摘要插在中间。

@@ -27,9 +27,10 @@ impl RaycastClient {
     pub(super) async fn send(
         &self,
         request: reqwest::Request,
-        transport: super::client::Transport,
+        transport: super::Transport,
         context: SendContext<'_>,
     ) -> Result<reqwest::Response, GatewayError> {
+        self.check_signature_secret()?;
         let channels = self.request_channels(transport)?;
         let mut last = None;
         let body_bytes = request
@@ -84,7 +85,7 @@ impl RaycastClient {
             // 请求后主动断开)是两种不同成因,排查 "connection closed before
             // message completed" 时靠它区分。
             let started = std::time::Instant::now();
-            match tokio::time::timeout(self.settings.upstream_timeout(), client.execute(replay))
+            match tokio::time::timeout(self.config.get().upstream_timeout(), client.execute(replay))
                 .await
             {
                 Ok(Ok(mut response)) => {
@@ -121,7 +122,7 @@ impl RaycastClient {
                     }
                     let id = debug::current_request_id();
                     if id != "-" {
-                        debug::record_channel(&id, channel);
+                        debug::record_channel(&id, &channel);
                     }
                     return Ok(response);
                 }
@@ -164,9 +165,10 @@ impl RaycastClient {
         &self,
         body: &serde_json::Value,
     ) -> Result<reqwest::Response, GatewayError> {
+        self.check_signature_secret()?;
         // OAuth 按账号选择直连或其指定代理；不重放可能已完成令牌轮换的请求。
-        let channels = self.request_channels(super::client::Transport::Got)?;
-        let (_, http) = channels[0];
+        let mut channels = self.request_channels(super::Transport::Got)?;
+        let (_, http) = channels.swap_remove(0);
         // 真客户端的 refresh_token 换新走 form-urlencoded(URLSearchParams +
         // content-type: application/x-www-form-urlencoded,backend/index.mjs
         // #_()/#$());JSON 形态只用于 authorization_code 交换,网关不做该步。
@@ -192,19 +194,20 @@ impl RaycastClient {
             .post(oauth_url)
             .header("Accept", "application/json")
             .form(&form)
-            .timeout(self.settings.upstream_timeout())
+            .timeout(self.config.get().upstream_timeout())
             .build()?;
         // OAuth rotates tokens: only connection establishment failure is safe to replay.
         match http.execute(request).await {
             Err(error) if self.fallback_direct() && error.is_connect() => {
                 let direct_request = self
                     .http
+                    .client()
                     .post(oauth_url)
                     .header("Accept", "application/json")
                     .form(&form)
-                    .timeout(self.settings.upstream_timeout())
+                    .timeout(self.config.get().upstream_timeout())
                     .build()?;
-                Ok(self.http.execute(direct_request).await?)
+                Ok(self.http.client().execute(direct_request).await?)
             }
             result => Ok(result?),
         }

@@ -1,6 +1,10 @@
-//! 页面管理的代理配置、延迟及账号引用，存入共享 SQLite。
+//! 控制台管理的账号代理:配置的存储、延迟与出口测试、账号引用,以及按代理
+//! 缓存的 HTTP 客户端。数据存入共享 SQLite。
+//!
+//! 测试代理时请求的是 Raycast 的对话端点(不带凭据),所以代理属于上游这一层。
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
+use super::{Transport, upstream::base_builder};
 use crate::{
     error::GatewayError,
     storage::db::{Db, blocking},
@@ -56,11 +60,7 @@ impl ProxyInput {
         Ok(url)
     }
 
-    fn client(
-        &self,
-        timeout: Duration,
-        transport: super::Transport,
-    ) -> Result<Client, GatewayError> {
+    fn client(&self, timeout: Duration, transport: Transport) -> Result<Client, GatewayError> {
         let mut proxy = reqwest::Proxy::all(self.url()?)
             .map_err(|_| GatewayError::BadRequest("代理配置无效".into()))?;
         if !self.user_name.is_empty() || !self.password.is_empty() {
@@ -77,7 +77,7 @@ impl ProxyInput {
                 proxy = proxy.basic_auth(&self.user_name, &self.password);
             }
         }
-        super::base_builder(timeout, transport)
+        base_builder(timeout, transport)
             .no_proxy()
             .proxy(proxy)
             .build()
@@ -329,7 +329,7 @@ impl ProxyStore {
     pub fn save(&self, id: Option<&str>, input: ProxyInput) -> Result<ProxyRow, GatewayError> {
         let input = input.validated()?;
         // Validate construction before committing; credentials never enter error text.
-        input.client(Duration::from_secs(20), super::Transport::ChatFetch)?;
+        input.client(Duration::from_secs(20), Transport::ChatFetch)?;
         let key = id.map(str::to_owned).unwrap_or_else(new_ulid);
         let revision = new_ulid();
         blocking(|| {
@@ -450,9 +450,12 @@ impl ProxyStore {
         }
         let input = row.input();
         let clients = (
-            input.client(timeout, super::Transport::Got)?,
-            input.client(timeout, super::Transport::ChatFetch)?,
+            input.client(timeout, Transport::Got)?,
+            input.client(timeout, Transport::ChatFetch)?,
         );
+        // 上游超时可以在控制台修改:同一个代理只保留当前超时值对应的一对客户端,
+        // 否则每改一次超时都会多留一对不再使用的客户端。
+        cache.retain(|(id, revision, _), _| id != &key.0 || revision != &key.1);
         cache.insert(key, clients.clone());
         Ok(clients)
     }
@@ -467,20 +470,15 @@ impl ProxyStore {
             &input,
             "unsaved",
             timeout,
-            crate::raycast::endpoints::RAYCAST_API_URL,
+            super::endpoints::RAYCAST_API_URL,
             EXIT_API_URL,
         )
         .await
     }
 
     pub async fn test(&self, id: &str, timeout: Duration) -> Result<ProxyTestResult, GatewayError> {
-        self.test_url(
-            id,
-            timeout,
-            crate::raycast::endpoints::RAYCAST_API_URL,
-            EXIT_API_URL,
-        )
-        .await
+        self.test_url(id, timeout, super::endpoints::RAYCAST_API_URL, EXIT_API_URL)
+            .await
     }
 
     async fn test_url(
@@ -561,7 +559,7 @@ impl ProxyStore {
             timeout.as_millis()
         );
         let client = input
-            .client(timeout, super::Transport::ChatFetch)
+            .client(timeout, Transport::ChatFetch)
             .inspect_err(|error| {
                 crate::trace_warn!(
                     "proxy-test",
@@ -573,7 +571,7 @@ impl ProxyStore {
         let started = std::time::Instant::now();
         let response = client
             .post(url)
-            .header("User-Agent", crate::raycast::endpoints::STREAM_USER_AGENT)
+            .header("User-Agent", super::endpoints::STREAM_USER_AGENT)
             .json(&serde_json::json!({}))
             .timeout(timeout)
             .send()
@@ -759,7 +757,7 @@ impl ProxyStore {
             .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
             .ok_or_else(|| GatewayError::BadRequest("暂无出口 IP，请先测试代理".into()))?
             .to_string();
-        let client = row.input().client(timeout, super::Transport::ChatFetch)?;
+        let client = row.input().client(timeout, Transport::ChatFetch)?;
         let exit = Self::query_exit(&client, id, timeout, &format!("{EXIT_API_URL}/{ip}")).await?;
         if exit.ip != ip {
             return Err(GatewayError::Upstream {
@@ -787,5 +785,5 @@ impl ProxyStore {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/proxies/store.rs"]
+#[path = "../../tests/unit/raycast/proxies.rs"]
 mod tests;

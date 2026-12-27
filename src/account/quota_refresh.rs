@@ -4,7 +4,7 @@
 //! 用词约定:本模块管 **额度刷新**(quota refresh,查额度/决策可用性);
 //! token 换新(renewal,oauth token 轮换)在 [`crate::account::token_renewal`]。
 //!
-//! 由 `main` 定时调用，启动后等待 [`REFRESH_INTERVAL`] 再执行首次刷新。
+//! 由 `app::jobs` 在启动时调度，等待 [`REFRESH_INTERVAL`] 后执行首次刷新，之后按同一间隔重复。
 //! `POST /v1/accounts/refresh` 可手动刷新单个账号。
 
 use std::sync::Arc;

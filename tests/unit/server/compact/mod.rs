@@ -1,6 +1,7 @@
 use super::cache::*;
 use super::plan::*;
 use super::*;
+use crate::core::compact::SUMMARY_PREFIX;
 use crate::core::message::{Message, Role};
 use crate::core::request::CanonicalRequest;
 use std::time::Instant;

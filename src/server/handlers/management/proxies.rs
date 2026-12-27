@@ -1,7 +1,7 @@
 //! 代理管理接口；沿用管理入口的身份验证与 JSON 响应格式。
 use crate::{
     error::GatewayError,
-    proxies::store::{
+    raycast::proxies::{
         ProxyInput, ProxyListItem, ProxyProbeResult, ProxyRow, ProxyStore, ProxyTestResult,
     },
     server::state::SharedState,
@@ -51,7 +51,7 @@ pub async fn test(
 ) -> Result<Json<ProxyTestResult>, GatewayError> {
     let result = state
         .proxies
-        .test(&input.id, state.settings.upstream_timeout())
+        .test(&input.id, state.config.get().upstream_timeout())
         .await?;
     Ok(Json(result))
 }
@@ -62,7 +62,7 @@ pub async fn test_config(
     Json(input): Json<ProxyInput>,
 ) -> Result<Json<ProxyProbeResult>, GatewayError> {
     Ok(Json(
-        ProxyStore::test_input(input, state.settings.upstream_timeout()).await?,
+        ProxyStore::test_input(input, state.config.get().upstream_timeout()).await?,
     ))
 }
 
@@ -73,7 +73,7 @@ pub async fn exit_details(
     Ok(Json(
         state
             .proxies
-            .exit_details(&input.id, state.settings.upstream_timeout())
+            .exit_details(&input.id, state.config.get().upstream_timeout())
             .await?,
     ))
 }

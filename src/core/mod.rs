@@ -10,6 +10,7 @@
 //! change independently as long as they meet in the middle here.
 
 pub mod attachment;
+pub mod compact;
 pub mod event;
 pub mod image;
 pub mod message;

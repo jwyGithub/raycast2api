@@ -25,8 +25,12 @@ pub async fn auth(
         return Ok(next.run(request).await);
     }
 
+    let route = InferenceRoute::from_path(path);
     let key = extract_api_key(request.headers());
-    if key.as_deref() == Some(state.settings.api_key.as_str()) {
+    // 全局 API Key 尚未在控制台设置时是空串,这时不能让空 Key 通过鉴权。
+    let global = state.config.get();
+    if !global.api_key.is_empty() && key.as_deref() == Some(global.api_key.as_str()) {
+        refuse_unconfigured_generate(&state, route)?;
         return Ok(next.run(request).await);
     }
 
@@ -39,16 +43,18 @@ pub async fn auth(
         "/v1/api-keys/",
         "/v1/vision/",
         "/v1/images/",
+        "/v1/system/",
     ]
     .iter()
     .any(|prefix| path.starts_with(prefix));
-    if let Some(route) = InferenceRoute::from_path(path) {
+    if let Some(route) = route {
         if request.method() != route.method() {
             return Err(invalid_key());
         }
         let id = state
             .api_keys
             .verify(key.as_deref().ok_or_else(invalid_key)?)?;
+        refuse_unconfigured_generate(&state, Some(route))?;
         request.extensions_mut().insert(id);
     } else if is_management {
         if key
@@ -64,6 +70,21 @@ pub async fn auth(
     }
 
     Ok(next.run(request).await)
+}
+
+/// 签名密钥尚未在控制台设置:已通过鉴权的推理请求在选号之前就拒绝,不去
+/// 轮换账号。放在鉴权之后,未带凭据的请求仍然得到 401,不向匿名调用者透露
+/// 网关的配置状态。其他接口不在这里拦截:需要访问上游的(如 models)由
+/// `RaycastClient::send` 拒绝,不访问上游的 count_tokens 不受影响。
+fn refuse_unconfigured_generate(
+    state: &SharedState,
+    route: Option<InferenceRoute>,
+) -> Result<(), GatewayError> {
+    if matches!(route, Some(InferenceRoute::Generate)) {
+        // 与发往上游前的检查是同一个:推理请求在选号之前就被拒绝。
+        state.config.get().require_signature_secret()?;
+    }
+    Ok(())
 }
 
 /// Keep the existing catch-all response for unrelated callers.

@@ -4,7 +4,8 @@ use std::sync::Arc;
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 
-use super::client::{RaycastClient, Transport};
+use super::Transport;
+use super::client::RaycastClient;
 use super::image::{ImageConsumer, fetch_upstream_image};
 use super::transport::SendContext;
 use super::{parser::parse_frame, sse::SseDecoder};
@@ -118,6 +119,7 @@ impl RaycastClient {
             request_id,
             attempt,
             inference.is_none(),
+            self.config.get().upstream_timeout(),
         ))
     }
 }
@@ -128,6 +130,7 @@ fn read_generation<'a>(
     request_id: &'a str,
     attempt: Option<Arc<Attempt>>,
     workbench: bool,
+    timeout: std::time::Duration,
 ) -> impl Stream<Item = Result<ImageUpdate, GatewayError>> + Send + 'a {
     async_stream::stream! {
         let status = response.status();
@@ -137,13 +140,26 @@ fn read_generation<'a>(
         let mut raw = Vec::new();
         let mut result = Generation::default();
         let mut failure = None;
-        // 不设生图总时长上限:前端通过中止请求停止生图,单帧静默仍由 reqwest read_timeout 兜底。
+        // 不设生图总时长上限:前端通过中止请求停止生图。两次收到数据之间的
+        // 等待有上限:直连客户端不带读取超时,所以在这里等每一帧;超过上游
+        // 超时仍没有数据,就按读取失败处理。账号代理的客户端另有自己的读取
+        // 超时,两者取先到的那一个。
         loop {
-            let chunk = match chunks.next().await {
-                Some(Ok(bytes)) => Some(bytes),
-                None => None,
-                Some(Err(error)) => {
+            let chunk = match tokio::time::timeout(timeout, chunks.next()).await {
+                Ok(Some(Ok(bytes))) => Some(bytes),
+                Ok(None) => None,
+                Ok(Some(Err(error))) => {
                     failure = Some(GatewayError::Upstream { status: 502, message: format!("读取上游响应失败: {error}") });
+                    break;
+                }
+                Err(_) => {
+                    failure = Some(GatewayError::Upstream {
+                        status: 502,
+                        message: format!(
+                            "读取上游响应失败: 上游在 {} 秒内没有返回新的数据",
+                            timeout.as_secs()
+                        ),
+                    });
                     break;
                 }
             };

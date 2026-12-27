@@ -8,12 +8,13 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::account::dispatcher::AccountDispatcher;
 use crate::account::store::AccountStore;
-use crate::config::Settings;
+use crate::config::RuntimeConfigHandle;
 use crate::error::GatewayError;
 use crate::log::store::RequestLogStore;
 use crate::model::store::ModelAliasStore;
 use crate::raycast::client::RaycastClient;
 use crate::raycast::wire::RaycastRawModel;
+use crate::settings::{self, SettingsStore};
 use crate::storage::redis_store::RedisKv;
 
 use super::compact::CompactCache;
@@ -28,7 +29,10 @@ const MODELS_REDIS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 pub type SharedState = Arc<AppState>;
 
 pub struct AppState {
-    pub settings: Arc<Settings>,
+    /// 运行时配置。控制台"系统设置"保存后会整体替换,读方每次取快照。
+    pub config: Arc<RuntimeConfigHandle>,
+    /// 控制台保存的设置值(SQLite 持久化)。保存后由它更新 `config`。
+    pub(crate) settings: Arc<SettingsStore>,
     /// 出口地区解析器:请求体的 locale / `<user-preferences>` 来源。
     pub regions: Arc<crate::geo::EgressResolver>,
     /// Redis 句柄(会话撤销使用);compact 缓存持有它的另一份克隆。
@@ -39,7 +43,7 @@ pub struct AppState {
     pub inference_slots: std::sync::Arc<tokio::sync::Semaphore>,
     /// 账号池(账号 CRUD 接口与刷新触发使用)。
     pub accounts: Arc<AccountStore>,
-    pub proxies: Arc<crate::proxies::store::ProxyStore>,
+    pub proxies: Arc<crate::raycast::proxies::ProxyStore>,
     /// 请求日志存储(推理请求三体采集写入)。
     pub log: Arc<RequestLogStore>,
     /// 模型别名(控制台维护,请求路径读内存缓存)。
@@ -66,25 +70,80 @@ struct ModelsCache {
     models: Vec<RaycastRawModel>,
 }
 
-/// 构造 `AppState` 所需的依赖;各 store 由调用方(main)持有同一个 `Db` 创建。
+/// Apply the settings the console has saved to the configuration in effect.
+///
+/// This is the startup half of the console's system-settings page. The
+/// console-managed values (global API key, signing secret, upstream timeout,
+/// body rules) are first returned to their built-in defaults and then set from
+/// the stored values, so once anything has been saved they are decided by the
+/// database alone. A value put into [`crate::config::RuntimeConfig`] by other
+/// means, such as a struct literal in a test, does not survive.
+///
+/// A stored value that no longer passes validation — the database was edited
+/// by hand, or the rule became stricter — is skipped and logged, and the
+/// field keeps the built-in default. The gateway still starts. To correct
+/// the value, set `DASHBOARD_PASSWORD` and use the console's system-settings
+/// page, or edit the `settings` table directly: without a console
+/// password there is no way to log in and change it.
+///
+/// When nothing has ever been saved the configuration is left exactly as it
+/// was passed in.
+fn apply_saved_settings(
+    stored: &SettingsStore,
+    config: &RuntimeConfigHandle,
+) -> Result<(), String> {
+    let saved = stored
+        .overrides()
+        .map_err(|error| format!("console settings error: {error}"))?;
+    if !saved.is_empty() {
+        config.replace(settings::apply_saved(&config.get(), &saved));
+    }
+    Ok(())
+}
+
+/// 构造 `AppState` 所需的依赖。
+///
+/// 调用方(`app::run` 和测试)传入下面列出的 store。其余 store 由
+/// [`AppState::new`] 用同一个 `db` 创建:系统设置和托管 API Key 这两个 store
+/// 的类型只在 crate 内可见,调用方无法自己创建;代理、模型别名和文件 ID 缓存
+/// 的类型虽然公开,也一并在那里创建。`app::run` 和测试走的是同一个入口,所以
+/// 两者得到的 state 组成相同。
 pub struct AppDeps {
-    pub settings: Arc<Settings>,
+    /// 运行时配置。
+    ///
+    /// 全局 API Key、签名密钥、上游超时和规则替换这四项,在 `settings` 表里
+    /// 保存过任何值之后,完全由表里保存的值决定:这里通过 `RuntimeConfig`
+    /// 直接填入的值被忽略,其余字段(控制台密码和会话密钥)不受影响。
+    ///
+    /// 写测试时要注意:新建的内存库里什么都没有,直接填入的值会生效;在同一个
+    /// 库上调用过控制台的保存接口之后,再构造的 state 只认库里保存的值。
+    pub config: Arc<RuntimeConfigHandle>,
     pub client: RaycastClient,
     pub accounts: Arc<AccountStore>,
     pub log: Arc<RequestLogStore>,
     pub statistics: Arc<crate::statistics::store::StatisticsStore>,
-    /// 与上面各 store 共用的 SQLite 连接,用于创建别名与 API Key store。
+    /// 与上面各 store 共用的 SQLite 连接,用于创建其余 store;测试也通过
+    /// `AppState::db` 使用它。
     pub db: crate::storage::db::Db,
-    /// 出口地区解析器(请求体 locale/user-preferences 的来源);main 构造。
+    /// 出口地区解析器(请求体 locale/user-preferences 的来源);由 `app` 在启动时构造。
     pub regions: Arc<crate::geo::EgressResolver>,
     /// Vision 日志 store(图片文件目录 + 元数据表)。
     pub vision: Arc<crate::vision::VisionStore>,
 }
 
 impl AppState {
+    /// Assemble the application state.
+    ///
+    /// The order matters in two places. The proxy store has to exist before
+    /// the upstream client is given it, and the saved console settings have to
+    /// be applied before the managed API keys are loaded, because a managed
+    /// key must not equal the global API key that is in effect. That
+    /// comparison is safe only because the console's settings store and the
+    /// managed-key store both take the same SQLite lock when they write; see
+    /// `SettingsStore::update` and `ApiKeyStore::create`.
     pub fn new(deps: AppDeps) -> Result<Self, String> {
         let AppDeps {
-            settings,
+            config,
             client,
             accounts,
             log,
@@ -93,11 +152,18 @@ impl AppState {
             regions,
             vision,
         } = deps;
-        let proxies = Arc::new(crate::proxies::store::ProxyStore::new(db.clone())?);
+        let proxies = Arc::new(crate::raycast::proxies::ProxyStore::new(db.clone())?);
+        let settings = Arc::new(SettingsStore::new(db.clone())?);
+        apply_saved_settings(&settings, &config)?;
+        // 全局 API Key 和签名密钥还没有设置时服务照常启动:缺少它们只影响接口
+        // (推理请求在鉴权中间件和 RaycastClient::send 被拒绝),不影响控制台登录和启动。
         let mut client = client;
         client.proxy_store = Some(proxies.clone());
         let aliases = ModelAliasStore::new(db.clone());
-        let api_keys = Arc::new(crate::key::ApiKeyStore::new(db.clone(), &settings.api_key)?);
+        let api_keys = Arc::new(crate::key::ApiKeyStore::new(
+            db.clone(),
+            &config.get().api_key,
+        )?);
         let dispatcher = AccountDispatcher::new(accounts.clone(), client)
             .with_log(log.clone())
             .with_regions(regions.clone())
@@ -108,7 +174,7 @@ impl AppState {
         Ok(Self {
             statistics,
             vision,
-            settings,
+            config,
             regions,
             redis: None,
             dispatcher,
@@ -119,6 +185,7 @@ impl AppState {
             log,
             aliases,
             api_keys,
+            settings,
             compact: CompactCache::default(),
             #[cfg(test)]
             db,

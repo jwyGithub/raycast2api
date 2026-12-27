@@ -1,4 +1,4 @@
-//! Shared Redis handle (connection + key prefix); settings remain in config.json.
+//! Shared Redis handle (connection + key prefix); other settings come from env vars too.
 
 use std::time::Duration;
 

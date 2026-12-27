@@ -9,12 +9,13 @@ use std::sync::Arc;
 use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderValue};
 
+use super::body_rules::rewrite_body;
 use super::endpoints::{
     API_USER_AGENT, RAYCAST_AI_CREDITS_DETAILS_URL, RAYCAST_AI_CREDITS_URL, RAYCAST_API_URL,
     RAYCAST_FILES_URL, RAYCAST_ME_URL, RAYCAST_MODELS_URL, RAYCAST_TRIAL_STATUS_URL,
     STREAM_USER_AGENT,
 };
-use crate::config::Settings;
+use crate::config::RuntimeConfigHandle;
 use crate::error::GatewayError;
 use crate::log::store::RequestLogStore;
 use crate::signature::calculate_signature_v2;
@@ -28,7 +29,8 @@ use super::wire::{
 };
 
 use super::transport::SendContext;
-pub use crate::proxies::Transport;
+use super::upstream::{direct_chat_client, direct_client};
+use super::{Transport, proxies::ProxyStore};
 
 /// 当前账号的单个代理及其回退选项，由数据库中的账号设置生成。
 #[derive(Clone)]
@@ -47,15 +49,53 @@ pub(super) enum AccountRoute {
     Proxy(AccountProxy),
 }
 
+/// 直连上游客户端,`RaycastClient` 的所有克隆共享同一个连接池。
+///
+/// 客户端在启动时构造一次,之后不再重建:上游超时在控制台被修改时,
+/// 变化的是每个请求自带的超时(见 `transport.rs` 与本文件里的
+/// `tokio::time::timeout`),而不是连接池。客户端上只固定了连接超时。
+#[derive(Clone)]
+pub(crate) struct DirectClient(Arc<Client>);
+
+impl DirectClient {
+    fn new(client: Client) -> Self {
+        Self(Arc::new(client))
+    }
+
+    /// A handle to the shared connection pool.
+    pub(crate) fn client(&self) -> Client {
+        (*self.0).clone()
+    }
+
+    /// Tests route requests at local servers by substituting their own client.
+    ///
+    /// This replaces the pool behind this one handle only. Cloning a
+    /// `RaycastClient` copies the handle, so a clone taken before the call
+    /// keeps the old pool. Call `set` on the very value the request is sent
+    /// with, and on both `http` and `chat_http`, since the two pipelines have
+    /// separate pools. (The `config` on the same struct behave the opposite
+    /// way: clones share it.)
+    #[cfg(test)]
+    pub(crate) fn set(&mut self, client: Client) {
+        *self = Self::new(client);
+    }
+
+    /// Whether two handles share one connection pool (tests only).
+    #[cfg(test)]
+    pub(crate) fn same_pool(&self, other: &DirectClient) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Shared direct pools and per-account proxy clients for both upstream transports.
 #[derive(Clone)]
 pub struct RaycastClient {
-    pub(super) http: Client,
+    pub(super) http: DirectClient,
     pub(super) account_route: AccountRoute,
-    pub(crate) proxy_store: Option<Arc<crate::proxies::store::ProxyStore>>,
+    pub(crate) proxy_store: Option<Arc<ProxyStore>>,
     /// chat 专用直连客户端(h2 能力,对齐 undici fetch)。
-    pub(super) chat_http: Client,
-    pub(crate) settings: Arc<Settings>,
+    pub(super) chat_http: DirectClient,
+    pub(crate) config: Arc<RuntimeConfigHandle>,
     pub(crate) statistics: Arc<StatisticsStore>,
     pub(crate) log: Option<Arc<RequestLogStore>>,
     #[cfg(test)]
@@ -70,14 +110,13 @@ pub struct RaycastClient {
 
 impl RaycastClient {
     /// Build shared direct pools; account proxy clients are cached by ProxyStore.
-    pub fn new(settings: Arc<Settings>, statistics: Arc<StatisticsStore>) -> Self {
-        let timeout = settings.upstream_timeout();
+    pub fn new(config: Arc<RuntimeConfigHandle>, statistics: Arc<StatisticsStore>) -> Self {
         Self {
-            http: crate::proxies::direct_client(timeout),
+            http: DirectClient::new(direct_client()),
             account_route: AccountRoute::Unselected,
             proxy_store: None,
-            chat_http: crate::proxies::direct_chat_client(timeout),
-            settings,
+            chat_http: DirectClient::new(direct_chat_client()),
+            config,
             statistics,
             log: None,
             #[cfg(test)]
@@ -91,7 +130,7 @@ impl RaycastClient {
         }
     }
 
-    pub fn with_proxy_store(mut self, store: Arc<crate::proxies::store::ProxyStore>) -> Self {
+    pub fn with_proxy_store(mut self, store: Arc<ProxyStore>) -> Self {
         self.proxy_store = Some(store);
         self
     }
@@ -110,7 +149,8 @@ impl RaycastClient {
                 .proxy_store
                 .as_ref()
                 .ok_or_else(|| GatewayError::Internal("proxy store unavailable".into()))?;
-            let (http, chat) = store.clients(&account.proxy, self.settings.upstream_timeout())?;
+            let (http, chat) =
+                store.clients(&account.proxy, self.config.get().upstream_timeout())?;
             client.account_route = AccountRoute::Proxy(AccountProxy {
                 id: account.proxy.clone(),
                 fallback_direct: account.proxy_fallback_direct,
@@ -126,24 +166,24 @@ impl RaycastClient {
     pub(super) fn request_channels(
         &self,
         transport: Transport,
-    ) -> Result<Vec<(&str, &Client)>, GatewayError> {
+    ) -> Result<Vec<(String, Client)>, GatewayError> {
         let direct = match transport {
-            Transport::Got => &self.http,
-            Transport::ChatFetch => &self.chat_http,
+            Transport::Got => self.http.client(),
+            Transport::ChatFetch => self.chat_http.client(),
         };
         match &self.account_route {
             AccountRoute::Unselected => Err(GatewayError::Internal(
                 "upstream account must be selected before request".into(),
             )),
-            AccountRoute::Direct => Ok(vec![("direct", direct)]),
+            AccountRoute::Direct => Ok(vec![("direct".to_owned(), direct)]),
             AccountRoute::Proxy(proxy) => {
                 let http = match transport {
                     Transport::Got => &proxy.http,
                     Transport::ChatFetch => &proxy.chat_http,
                 };
-                let mut channels = vec![(proxy.id.as_str(), http)];
+                let mut channels = vec![(proxy.id.clone(), http.clone())];
                 if proxy.fallback_direct {
-                    channels.push(("direct", direct));
+                    channels.push(("direct".to_owned(), direct));
                 }
                 Ok(channels)
             }
@@ -152,6 +192,13 @@ impl RaycastClient {
 
     pub(crate) fn fallback_direct(&self) -> bool {
         matches!(&self.account_route, AccountRoute::Proxy(proxy) if proxy.fallback_direct)
+    }
+
+    /// 签名密钥尚未在控制台设置:不向上游发任何请求(原因见
+    /// [`RuntimeConfig::require_signature_secret`])。所有直接执行上游请求的
+    /// 入口都先调用它。
+    pub(super) fn check_signature_secret(&self) -> Result<(), GatewayError> {
+        self.config.get().require_signature_secret()
     }
 
     /// geo 出口探测入口(选号后调用):`(缓存键, 可选代理 got 客户端)`。
@@ -173,7 +220,7 @@ impl RaycastClient {
         Ok(self
             .request_channels(transport)?
             .into_iter()
-            .map(|(_, client)| client.clone())
+            .map(|(_, client)| client)
             .collect())
     }
 
@@ -225,11 +272,14 @@ impl RaycastClient {
         }
         if let Some((device_id, body)) = signed_body {
             let timestamp = unix_secs().to_string();
+            // 签名用这一刻的密钥。控制台恰好在签名之后、发送之前改了密钥时,这个
+            // 请求会带着旧签名发出;旧密钥如果已经失效,它不改也会失败,旧密钥仍然
+            // 有效则照样成功,所以不需要为改密钥的时机做额外处理。
             let signature = calculate_signature_v2(
                 &timestamp,
                 device_id,
                 body,
-                &self.settings.raycast_signature_secret,
+                &self.config.get().raycast_signature_secret,
             );
             headers.insert(
                 "X-Raycast-DeviceId",
@@ -261,17 +311,25 @@ impl RaycastClient {
         device_id: &str,
         body: &str,
     ) -> reqwest::RequestBuilder {
-        let headers = self.base_headers(Transport::ChatFetch, token, Some((device_id, body)));
+        // "规则替换"在签名之前完成:签名和实际发出的正文是同一份替换后的内容。
+        let config = self.config.get();
+        let body = rewrite_body(&config.body_rules, body);
+        let headers = self.base_headers(
+            Transport::ChatFetch,
+            token,
+            Some((device_id, body.as_ref())),
+        );
         #[cfg(test)]
         let url = self.chat_url.as_deref().unwrap_or(RAYCAST_API_URL);
         #[cfg(not(test))]
         let url = RAYCAST_API_URL;
         self.chat_http
+            .client()
             .post(url)
             .headers(headers)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .body(body.to_owned())
+            .body(body.into_owned())
     }
 
     /// One signed chat POST with an explicit account (`email` is only used to
@@ -308,6 +366,7 @@ impl RaycastClient {
             self.log
                 .as_deref()
                 .map(|log| (log, call.request.request_id.as_str())),
+            self.config.get().upstream_timeout(),
         )
         .await;
         if let (Err(error), Some(attempt)) = (&result, attempt) {
@@ -341,6 +400,14 @@ impl RaycastClient {
         // 日志行 id:request_logs.request_id 唯一,与主请求行区分。
         let log_id = format!("{}-title", call.request.request_id);
         let attempt = Attempt::start(self.statistics.clone(), &call, Some(email));
+        // 与 send() 的拦截相同:签名密钥尚未设置时不向上游发请求。
+        if let Err(error) = self.check_signature_secret() {
+            crate::trace_warn!("title", "background title request skipped: {}", error);
+            if let Some(attempt) = &attempt {
+                attempt.finish("failed", Some(&error.to_string()));
+            }
+            return;
+        }
         let request = match self
             .build_chat_post(token, device_id, body)
             .timeout(std::time::Duration::from_secs(15))
@@ -385,7 +452,11 @@ impl RaycastClient {
             return;
         };
         let started = std::time::Instant::now();
-        match tokio::time::timeout(self.settings.upstream_timeout(), client.execute(request)).await
+        match tokio::time::timeout(
+            self.config.get().upstream_timeout(),
+            client.execute(request),
+        )
+        .await
         {
             Ok(Ok(response)) => {
                 let status = response.status().as_u16();
@@ -534,9 +605,14 @@ impl RaycastClient {
         let files_url = RAYCAST_FILES_URL;
         let request = self
             .http
+            .client()
             .post(files_url)
             .headers(headers)
             .body(body)
+            // A total deadline for this request, response body included: the
+            // direct client no longer carries a read timeout, and `send` only
+            // bounds the wait for the response headers.
+            .timeout(self.config.get().upstream_timeout())
             .build()?;
         // No CallContext here: a file upload is not an inference call and must
         // not create a statistics Attempt — send() only finalizes chat-stream
@@ -546,14 +622,18 @@ impl RaycastClient {
         let response = self
             .send(request, Transport::Got, SendContext::Untracked)
             .await?;
-        let registered: FileRegistration = ensure_success(response, None).await?.json().await?;
+        let registered: FileRegistration =
+            ensure_success(response, None, self.config.get().upstream_timeout())
+                .await?
+                .json()
+                .await?;
 
         // Raw PUT to the presigned URL with exactly the headers the server
         // handed us (they carry the auth). The real client issues this PUT
         // through a bare got instance: no default UA/auth headers, but got
         // still adds its automatic `accept-encoding`. Failure here fails the
         // upload.
-        let mut put = self.http.put(&registered.direct_upload.url);
+        let mut put = self.http.client().put(&registered.direct_upload.url);
         put = put.header(
             "Accept-Encoding",
             HeaderValue::from_static("gzip, deflate, br, zstd"),
@@ -564,7 +644,7 @@ impl RaycastClient {
         }
         let put_request: reqwest::Request = put
             .body(bytes.to_vec())
-            .timeout(self.settings.upstream_timeout())
+            .timeout(self.config.get().upstream_timeout())
             .build()?;
         self.send(put_request, Transport::Got, SendContext::Untracked)
             .await?
@@ -626,14 +706,15 @@ impl RaycastClient {
         }
         let request = self
             .http
+            .client()
             .get(url)
             .headers(headers)
-            .timeout(self.settings.upstream_timeout())
+            .timeout(self.config.get().upstream_timeout())
             .build()?;
         let response = self
             .send(request, Transport::Got, SendContext::Untracked)
             .await?;
-        let response = ensure_success(response, None).await?;
+        let response = ensure_success(response, None, self.config.get().upstream_timeout()).await?;
         Ok(response.json().await?)
     }
 
@@ -649,16 +730,38 @@ impl RaycastClient {
 
 /// Turn a non-2xx upstream response into a [`GatewayError::Upstream`]
 /// (401 gets the dedicated [`GatewayError::TokenInvalid`] variant).
+///
+/// Reading the error body is bounded by `timeout`. The direct clients carry
+/// no read timeout of their own, and a chat request carries no total timeout
+/// either, so without this a response whose headers arrive and whose body
+/// then stalls would hold the request for as long as the connection stays
+/// open.
 async fn ensure_success(
     response: reqwest::Response,
     log: Option<(&RequestLogStore, &str)>,
+    timeout: std::time::Duration,
 ) -> Result<reqwest::Response, GatewayError> {
     if response.status().is_success() {
         return Ok(response);
     }
     let status = response.status().as_u16();
     let attempt = response.extensions().get::<Arc<Attempt>>().cloned();
-    let mut message = response.text().await.unwrap_or_default();
+    let mut message = match tokio::time::timeout(timeout, response.text()).await {
+        // A body that cannot be decoded or that was cut short still says
+        // more than nothing.
+        Ok(Ok(message)) => message,
+        Ok(Err(_)) => String::new(),
+        // The body did not arrive in time. Only the body is lost: the status
+        // is still the upstream's answer, so the response is classified by
+        // it exactly as before — a 401 still renews the token, a 402 or 403
+        // still stops or rotates the account. What the body would have said
+        // is not available: a `Retry-After` in it is not read, and the
+        // account is cooled for the default period instead.
+        Err(_) => format!(
+            "读取上游错误响应失败: 上游返回 HTTP {status} 后响应体在 {} 秒内没有读完",
+            timeout.as_secs()
+        ),
+    };
     if let Some((log, id)) = log {
         log.update_response(id, &message);
     }

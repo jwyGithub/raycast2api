@@ -8,6 +8,7 @@ pub mod logs;
 pub mod models;
 mod proxies;
 pub mod statistics;
+mod system;
 pub mod vision;
 
 use axum::{
@@ -50,6 +51,8 @@ pub(crate) fn routes() -> Router<SharedState> {
         .route("/models/alias/delete", post(models::delete_alias))
         .route("/statistics/list", post(statistics::list))
         .route("/statistics/detail", post(statistics::detail))
+        .route("/system/list", post(system::list))
+        .route("/system/update", post(system::update))
         .route("/vision/list", post(vision::list))
         .route("/vision/detail", post(vision::detail))
         .route("/vision/images/{hash}", get(vision::image))

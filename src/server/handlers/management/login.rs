@@ -30,14 +30,15 @@ pub async fn login(
     headers: HeaderMap,
     Json(request): Json<LoginRequest>,
 ) -> Result<impl IntoResponse, GatewayError> {
-    let expected = state
-        .settings
+    let config = state.config.get();
+    let expected = config
         .dashboard_password
         .as_deref()
         .filter(|password| !password.is_empty())
         .ok_or_else(|| {
-            GatewayError::Config(
-                "未配置控制台密码，请在 config.json 中设置 dashboard_password 后重启服务。".into(),
+            GatewayError::NotConfigured(
+                "未设置环境变量 DASHBOARD_PASSWORD，控制台登录已关闭；设置后重启服务即可登录。"
+                    .into(),
             )
         })?;
     if request.dashboard_password != expected {

@@ -1,5 +1,6 @@
 use crate::key::ApiKeyStore;
 use crate::{
+    error::GatewayError,
     server::{build_router, state::compact_test_state},
     statistics::wire::ListParams,
     test_upstream::upstream_fixture,
@@ -408,7 +409,7 @@ fn legacy_key_keeps_its_concurrency_and_persists_name_changes() {
         .create(
             serde_json::from_value(json!({"mode":"custom","api_key":KEY,"concurrency_limit":1}))
                 .unwrap(),
-            GLOBAL,
+            &state.config,
         )
         .unwrap();
     db.lock()
@@ -440,6 +441,33 @@ fn legacy_key_keeps_its_concurrency_and_persists_name_changes() {
     assert_eq!(list(&reloaded).name.as_deref(), Some("运维组"));
     assert_eq!(update_name(&reloaded, "  ").name, None);
     assert_eq!(list(&load()).name, None);
+}
+
+#[test]
+fn a_managed_key_is_compared_with_the_global_key_in_effect_at_insert_time() {
+    let state = compact_test_state();
+    let handle = state.config.clone();
+    // 控制台保存全局 API Key 时持有数据库锁,这里同样先占住它。
+    let lock = state.db.lock();
+    let store = state.api_keys.clone();
+    let waiting = handle.clone();
+    let creating = std::thread::spawn(move || {
+        store.create(
+            serde_json::from_value(json!({"mode":"custom","api_key":KEY})).unwrap(),
+            &waiting,
+        )
+    });
+    // 创建请求还在等锁时,全局 API Key 被改成了与它相同的值。
+    let mut config = (*handle.get()).clone();
+    config.api_key = KEY.into();
+    handle.replace(config);
+    drop(lock);
+    // 比较用的必须是插入那一刻的全局 API Key,否则两者会相同,下次启动时冲突。
+    assert!(matches!(
+        creating.join().unwrap(),
+        Err(GatewayError::Conflict(_))
+    ));
+    assert!(!state.api_keys.contains(KEY));
 }
 
 #[tokio::test]

@@ -12,7 +12,7 @@ async fn managed_images_use_authorized_model_and_settle_only_once_after_download
     let state = &fixture.state;
     let managed = state.api_keys.create(serde_json::from_value(json!({
         "mode":"custom","api_key":KEY,"concurrency_limit":1,"quota_kind":"cost","quota_limit":"0.5"
-    })).unwrap(),"test-key").unwrap();
+    })).unwrap(), &state.config).unwrap();
     let available = ["draw", "other-draw"]
         .map(String::from)
         .into_iter()
@@ -151,7 +151,7 @@ async fn bad_generation_and_delivery_fail_without_regenerating_or_charging() {
     let fixture = ImageFixture::new().await;
     fixture.state.api_keys.create(serde_json::from_value(json!({
         "mode":"custom","api_key":KEY,"concurrency_limit":1,"quota_kind":"cost","quota_limit":"1"
-    })).unwrap(),"test-key").unwrap();
+    })).unwrap(), &fixture.state.config).unwrap();
     for (prompt, status) in [
         ("missing", StatusCode::BAD_GATEWAY),
         ("wrong format", StatusCode::BAD_GATEWAY),
@@ -275,7 +275,7 @@ async fn cancelling_a_pending_download_releases_admission_and_leaves_cost_unsett
     let fixture = ImageFixture::new().await;
     fixture.state.api_keys.create(serde_json::from_value(json!({
         "mode":"custom","api_key":KEY,"concurrency_limit":1,"quota_kind":"cost","quota_limit":"1"
-    })).unwrap(),"test-key").unwrap();
+    })).unwrap(), &fixture.state.config).unwrap();
     let slots = fixture.state.inference_slots.available_permits();
     let mut pending =
         Box::pin(fixture.post(PATH, KEY, json!({"model":IMAGE_MODEL,"prompt":"waiting"})));
@@ -353,7 +353,7 @@ async fn limited_key_cannot_generate_when_accounting_is_unavailable() {
                 "mode":"custom","api_key":KEY,"quota_kind":"credits","quota_limit":"1"
             }))
             .unwrap(),
-            "test-key",
+            &fixture.state.config,
         )
         .unwrap();
     fixture.state.db.lock().batch_execute("CREATE TRIGGER no_statistics BEFORE INSERT ON statistics BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();

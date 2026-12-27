@@ -7,6 +7,7 @@ import './views/models.js';
 import './views/statistics.js';
 import './views/vision.js';
 import './views/imagegen.js';
+import './views/system.js';
 import { message, closeImagePreview } from './components.js';
 import './components/dialog.js';
 
@@ -204,6 +205,7 @@ class AccountConsole extends LitElement {
         if (panel === 'statistics') this.querySelector('statistics-panel').load();
         if (panel === 'vision') this.querySelector('vision-panel')?.load();
         if (panel === 'imagegen') this.querySelector('imagegen-panel')?.load();
+        if (panel === 'system') this.querySelector('system-panel')?.load();
     }
     render() {
         if (!this.authenticated && this.restoringSession)
@@ -265,7 +267,8 @@ class AccountConsole extends LitElement {
                             ['statistics', '统计面板'],
                             ['logs', '日志面板'],
                             ['vision', 'Vision管理'],
-                            ['imagegen', '生图管理']
+                            ['imagegen', '生图管理'],
+                            ['system', '系统设置']
                         ].map(
                             ([value, label]) =>
                                 html`<button
@@ -325,6 +328,12 @@ class AccountConsole extends LitElement {
                 ?inert=${this.panel !== 'imagegen'}
                 .request=${(path, body, options) => this.request(path, body, 'images', options)}
             ></imagegen-panel>
+            ${this.panel === 'system'
+                ? html`<system-panel
+                      class="block min-h-0 flex-1 overflow-hidden"
+                      .request=${(path, body) => this.request(path, body, 'system')}
+                  ></system-panel>`
+                : ''}
         </main>`;
     }
 }

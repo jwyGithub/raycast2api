@@ -59,6 +59,23 @@ fn imports_disable_rotation_and_settings_survive_reopen() {
 }
 
 #[test]
+fn proxy_clients_are_cached_for_the_current_timeout_only() {
+    let db = Db::open(":memory:").unwrap();
+    let proxies = ProxyStore::new(db).unwrap();
+    let proxy = proxies.save(None, input(8080)).unwrap();
+    proxies.clients(&proxy.id, Duration::from_secs(20)).unwrap();
+    proxies.clients(&proxy.id, Duration::from_secs(45)).unwrap();
+    // 上游超时在控制台改过之后,只保留当前超时值对应的那一对客户端。
+    let cached = proxies.clients.lock().unwrap();
+    assert_eq!(cached.len(), 1);
+    assert!(
+        cached
+            .keys()
+            .all(|(_, _, timeout)| *timeout == Duration::from_secs(45))
+    );
+}
+
+#[test]
 fn old_accounts_migrate_as_enabled_and_new_imports_are_disabled() {
     let db = Db::open(":memory:").unwrap();
     let accounts = AccountStore::new(db.clone());

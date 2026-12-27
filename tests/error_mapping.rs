@@ -26,9 +26,10 @@ fn maps_variants_to_expected_status_codes() {
         status_of(GatewayError::NotFound("x".into())),
         StatusCode::NOT_FOUND
     );
+    // 控制台密码或会话密钥尚未设置:是"还没有配置"(503),不是服务器内部错误。
     assert_eq!(
-        status_of(GatewayError::Config("x".into())),
-        StatusCode::INTERNAL_SERVER_ERROR
+        status_of(GatewayError::NotConfigured("x".into())),
+        StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(
         status_of(GatewayError::Internal("x".into())),
@@ -123,6 +124,26 @@ fn no_account_sets_x_should_retry_false() {
             .map(|v| v.to_str().unwrap()),
         Some("false")
     );
+}
+
+#[test]
+fn not_configured_maps_to_503_and_tells_clients_not_to_retry() {
+    // 签名密钥等设置还没有在控制台填写:重试不可能成功,带上不重试标记,
+    // 自动化客户端不会一直退避重试。
+    let response = GatewayError::NotConfigured("尚未设置 Raycast 签名密钥".into()).into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response
+            .headers()
+            .get("x-should-retry")
+            .map(|v| v.to_str().unwrap()),
+        Some("false")
+    );
+    // 会话存储"暂不可用"是临时故障,客户端可以重试,不带这个标记。
+    let response =
+        GatewayError::Unavailable("登录会话存储暂不可用，请稍后重试。".into()).into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers().get("x-should-retry"), None);
 }
 
 #[tokio::test]

@@ -142,3 +142,108 @@ fn web_search_clamp_covers_moderately_polluted_boundary() {
         239_000
     );
 }
+
+#[tokio::test]
+async fn body_rules_rewrite_what_the_gateway_sends_upstream() {
+    use crate::test_upstream::usage;
+    use axum::body::Body;
+    use axum::extract::Request;
+    use axum::http::{HeaderMap, Method, StatusCode};
+    use std::sync::Mutex;
+    use tower::ServiceExt;
+
+    // 本地上游:记录收到的请求头和正文,回复一段固定的流。
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let received = Arc::new(Mutex::new(Vec::<(HeaderMap, String)>::new()));
+    let record = received.clone();
+    tokio::spawn(async move {
+        let reply = format!(
+            "data: {}\n\n",
+            serde_json::json!({"text":"ok","finish_reason":"stop","usage":usage()})
+        );
+        let upstream = axum::routing::post(move |headers: HeaderMap, body: axum::body::Bytes| {
+            let record = record.clone();
+            let reply = reply.clone();
+            async move {
+                record
+                    .lock()
+                    .unwrap()
+                    .push((headers, String::from_utf8_lossy(&body).into_owned()));
+                reply
+            }
+        });
+        axum::serve(listener, axum::Router::new().route("/", upstream))
+            .await
+            .unwrap();
+    });
+    let mut state = super::super::state::compact_test_state();
+    {
+        let inner = Arc::get_mut(&mut state).unwrap();
+        // 出口地区解析指向本地测试上游,不访问外网。
+        let probe = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{address}")).unwrap())
+            .build()
+            .unwrap();
+        let regions = Arc::new(crate::geo::EgressResolver::new(
+            probe,
+            crate::geo::test_region(),
+        ));
+        inner.dispatcher = inner.dispatcher.clone().with_regions(regions);
+        inner.dispatcher.client.chat_url = Some(format!("http://{address}/"));
+        let account = serde_json::from_value(serde_json::json!({
+            "user": {"email": "actual@example.com"},
+            "device_id": "1".repeat(64),
+            "access_token": "fixture-token"
+        }))
+        .unwrap();
+        inner.accounts.upsert(&account).unwrap();
+        inner
+            .accounts
+            .set_use_status("actual@example.com", "enable")
+            .unwrap();
+    }
+    state.config.update(|config| {
+        config.body_rules = vec![["You are Claude Code".into(), "You are Raycast Agent".into()]]
+    });
+    let app = crate::server::build_router(state.clone());
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer test-key")
+        .body(Body::from(
+            serde_json::json!({
+                "model": "test-model",
+                "messages": [{"role": "user", "content": "You are Claude Code, say hi"}],
+                "stream": false
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    let received = received.lock().unwrap();
+    assert!(!received.is_empty(), "the request never reached upstream");
+    for (headers, body) in received.iter() {
+        // 发往上游的正文是替换后的内容。
+        assert!(body.contains("You are Raycast Agent"), "{body}");
+        assert!(!body.contains("You are Claude Code"), "{body}");
+        // 签名与实际发出的正文一致。
+        let header = |name: &str| headers.get(name).unwrap().to_str().unwrap().to_owned();
+        assert_eq!(
+            header("x-raycast-signature-v2"),
+            crate::signature::calculate_signature_v2(
+                &header("x-raycast-timestamp"),
+                &header("x-raycast-deviceid"),
+                body,
+                "secret"
+            )
+        );
+    }
+}

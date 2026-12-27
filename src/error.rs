@@ -26,8 +26,6 @@ pub enum GatewayError {
         message: String,
     },
     UsageTrackingUnavailable,
-    /// Server misconfiguration, e.g. missing credentials (500).
-    Config(String),
     /// An upstream error; account authentication failures remain gateway errors.
     Upstream {
         status: u16,
@@ -55,6 +53,9 @@ pub enum GatewayError {
     Internal(String),
     /// A required service, such as the dashboard session store, is unavailable (503).
     Unavailable(String),
+    /// A setting the gateway needs has not been configured on the console yet
+    /// (503). Retrying cannot fix it, so the response tells clients not to.
+    NotConfigured(String),
 }
 
 impl GatewayError {
@@ -118,9 +119,6 @@ impl GatewayError {
                 "server_error",
                 "API key usage tracking is unavailable.".into(),
             ),
-            GatewayError::Config(m) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "server_error", m.clone())
-            }
             GatewayError::Upstream { status, message } => {
                 let (http_status, kind) = match status {
                     400 | 413 | 422 => (
@@ -164,7 +162,7 @@ impl GatewayError {
             GatewayError::Internal(m) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "relay_error", m.clone())
             }
-            GatewayError::Unavailable(m) => {
+            GatewayError::Unavailable(m) | GatewayError::NotConfigured(m) => {
                 (StatusCode::SERVICE_UNAVAILABLE, "server_error", m.clone())
             }
         }
@@ -255,7 +253,10 @@ impl IntoResponse for GatewayError {
                     axum::http::HeaderValue::from_static("1"),
                 );
             }
-            GatewayError::NoAccount(_) | GatewayError::UsageTrackingUnavailable => {
+            // 控制台还没有配置签名密钥:重试不可能成功,与 503 NoAccount 同理带上标记。
+            GatewayError::NoAccount(_)
+            | GatewayError::UsageTrackingUnavailable
+            | GatewayError::NotConfigured(_) => {
                 response.headers_mut().insert(
                     axum::http::HeaderName::from_static("x-should-retry"),
                     axum::http::HeaderValue::from_static("false"),

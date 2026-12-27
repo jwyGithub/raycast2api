@@ -31,7 +31,7 @@ pub const OAUTH_TOKEN_URL: &str = "https://backend.raycast.com/oauth/token";
 /// 与 scripts/ 下的注册/刷新脚本硬编码值一致 —— 上游变更时同改)。
 pub const OAUTH_CLIENT_ID: &str = "FRsHICIAlyPB_v2m4tfVqHtVUS40Ieco_da0Y6zBwgA";
 
-/// User-Agent sent on the `got` transport ([`Transport::Got`]): all GETs plus
+/// User-Agent sent on the `got` transport ([`super::Transport::Got`]): all GETs plus
 /// the signed `ai/files` POST — the `x-Windows-amd64` variant the real
 /// client's got stack uses for them (captures 2026-11-13/20; re-derived
 /// 2026-12-16 from backend/index.mjs of Raycast 2.17.1.0 and 2026-12-21
@@ -48,7 +48,7 @@ pub const OAUTH_CLIENT_ID: &str = "FRsHICIAlyPB_v2m4tfVqHtVUS40Ieco_da0Y6zBwgA";
 /// RAYCAST_VERSION/RAYCAST_OS_ARCH/RAYCAST_OS_VERSION,bundle 模板未变)。
 pub const API_USER_AGENT: &str = "Raycast/2.18.1.0 (x-Windows-amd64 10.0.26100.10251)";
 
-/// User-Agent sent on the `fetch` chat transport ([`Transport::ChatFetch`]):
+/// User-Agent sent on the `fetch` chat transport ([`super::Transport::ChatFetch`]):
 /// the signed chat_completions and ai_chat_title POSTs — the real client
 /// swaps in the `x-Windows Version` variant there (captures 2026-11-13/20,
 /// re-confirmed 2026-12-07; 2026-12-16 from 2.17.1.0 bundle, 2026-12-21 from

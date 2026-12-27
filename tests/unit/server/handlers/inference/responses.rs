@@ -314,7 +314,7 @@ async fn compaction_trigger_emits_single_compaction_item_without_inference() {
         state.clone(),
         request,
         state.resolve_model("test-model").await.unwrap(),
-        |_| Box::pin(async { Ok(format!("{}\nSUMMARY", compact::SUMMARY_PREFIX)) }),
+        |_| Box::pin(async { Ok(format!("{}\nSUMMARY", crate::core::compact::SUMMARY_PREFIX)) }),
         |_| panic!("no inference for a compaction trigger"),
     );
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)

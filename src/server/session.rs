@@ -5,7 +5,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use redis::AsyncCommands;
 use sha2::{Digest, Sha256};
 
-use crate::config::Settings;
+use crate::config::RuntimeConfig;
 use crate::error::GatewayError;
 use crate::storage::redis_store::RedisKv;
 
@@ -14,22 +14,24 @@ use super::state::AppState;
 const COOKIE_NAME: &str = "r2a_dashboard";
 pub const SESSION_TTL_SECS: u64 = 24 * 60 * 60;
 
-fn credentials(settings: &Settings) -> Result<(&str, &str), GatewayError> {
-    let password = settings
+fn credentials(config: &RuntimeConfig) -> Result<(&str, &str), GatewayError> {
+    let password = config
         .dashboard_password
         .as_deref()
         .filter(|s| !s.is_empty());
-    let secret = settings
+    let secret = config
         .dashboard_session_secret
         .as_deref()
         .filter(|s| s.len() >= 32);
-    password.zip(secret).ok_or_else(|| GatewayError::Config(
-        "请在 config.json 中设置 dashboard_password 和至少 32 字节的 dashboard_session_secret。".into(),
-    ))
+    password.zip(secret).ok_or_else(|| {
+        GatewayError::NotConfigured(
+            "请设置环境变量 DASHBOARD_PASSWORD 和至少 32 字节的 DASHBOARD_SESSION_SECRET。".into(),
+        )
+    })
 }
 
-fn signature(settings: &Settings, id: &str) -> Result<Hmac<Sha256>, GatewayError> {
-    let (password, secret) = credentials(settings)?;
+fn signature(config: &RuntimeConfig, id: &str) -> Result<Hmac<Sha256>, GatewayError> {
+    let (password, secret) = credentials(config)?;
     let mut mac =
         Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key length");
     mac.update(b"dashboard-session-v1\0");
@@ -38,7 +40,7 @@ fn signature(settings: &Settings, id: &str) -> Result<Hmac<Sha256>, GatewayError
     Ok(mac)
 }
 
-fn valid_token(settings: &Settings, token: &str) -> bool {
+fn valid_token(config: &RuntimeConfig, token: &str) -> bool {
     if token.len() != 129 || token.as_bytes()[64] != b'.' || !token.is_ascii() {
         return false;
     }
@@ -49,7 +51,7 @@ fn valid_token(settings: &Settings, token: &str) -> bool {
     let Ok(tag) = hex::decode(tag) else {
         return false;
     };
-    signature(settings, id).is_ok_and(|mac| mac.verify_slice(&tag).is_ok())
+    signature(config, id).is_ok_and(|mac| mac.verify_slice(&tag).is_ok())
 }
 
 fn session_key(redis: &RedisKv, token: &str) -> String {
@@ -75,15 +77,20 @@ fn unavailable(error: redis::RedisError) -> GatewayError {
 }
 
 pub async fn create(state: &AppState) -> Result<String, GatewayError> {
-    credentials(&state.settings)?;
-    let redis = state.redis.as_ref().ok_or_else(|| {
-        GatewayError::Config("Dashboard Session 需要配置 REDIS_HOST 并连接 Redis。".into())
-    })?;
+    credentials(&state.config.get())?;
+    // 启动时已经要求"设置了控制台密码就必须连上 Redis",所以运行中的网关
+    // 走到这里时句柄一定在,失败都是 Redis 操作本身出错,由下面的 `unavailable`
+    // 报告。句柄缺失只出现在没有配置 Redis 的部署里(例如测试状态):对登录
+    // 的人来说同样是"现在用不了",按临时故障报告,与操作失败时一致。
+    let redis = state
+        .redis
+        .as_ref()
+        .ok_or_else(|| GatewayError::Unavailable("登录会话存储暂不可用，请稍后重试。".into()))?;
     let mut random = [0; 32];
     crate::util::fill_random(&mut random)
         .map_err(|_| GatewayError::Internal("无法生成安全会话。".into()))?;
     let id = hex::encode(random);
-    let tag = hex::encode(signature(&state.settings, &id)?.finalize().into_bytes());
+    let tag = hex::encode(signature(&state.config.get(), &id)?.finalize().into_bytes());
     let token = format!("{id}.{tag}");
     redis
         .conn()
@@ -100,13 +107,13 @@ pub async fn verify(state: &AppState, headers: &HeaderMap) -> Result<(), Gateway
             headers
                 .get("x-dashboard-request")
                 .is_some_and(|value| value == "1")
-                && valid_token(&state.settings, token)
+                && valid_token(&state.config.get(), token)
         })
         .ok_or_else(|| GatewayError::Unauthorized("登录已失效，请重新登录。".into()))?;
     let redis = state
         .redis
         .as_ref()
-        .ok_or_else(|| GatewayError::Unavailable("登录会话存储未连接。".into()))?;
+        .ok_or_else(|| GatewayError::Unavailable("登录会话存储暂不可用，请稍后重试。".into()))?;
     let exists: bool = redis
         .conn()
         .exists(session_key(redis, token))
@@ -121,11 +128,12 @@ pub async fn verify(state: &AppState, headers: &HeaderMap) -> Result<(), Gateway
 }
 
 pub async fn revoke(state: &AppState, headers: &HeaderMap) -> Result<(), GatewayError> {
-    if let Some(token) = cookie_token(headers).filter(|token| valid_token(&state.settings, token)) {
-        let redis = state
-            .redis
-            .as_ref()
-            .ok_or_else(|| GatewayError::Unavailable("登录会话存储未连接。".into()))?;
+    if let Some(token) =
+        cookie_token(headers).filter(|token| valid_token(&state.config.get(), token))
+    {
+        let redis = state.redis.as_ref().ok_or_else(|| {
+            GatewayError::Unavailable("登录会话存储暂不可用，请稍后重试。".into())
+        })?;
         redis
             .conn()
             .del::<_, ()>(session_key(redis, token))

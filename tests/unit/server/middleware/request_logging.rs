@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::account::store::AccountStore;
-use crate::config::Settings;
+use crate::config::{RuntimeConfig, RuntimeConfigHandle};
 use crate::log::store::RequestLogStore;
 use crate::raycast::client::RaycastClient;
 use crate::server::state::AppState;
@@ -86,17 +86,12 @@ async fn inference_body_below_limit_is_fully_captured_and_reaches_handler() {
     let accounts = Arc::new(AccountStore::new(db.clone()));
     let statistics = Arc::new(crate::statistics::store::StatisticsStore::new(db.clone()));
     let log = Arc::new(RequestLogStore::new(db.clone()));
-    let settings = Arc::new(Settings {
+    let config = Arc::new(RuntimeConfigHandle::new(RuntimeConfig {
         raycast_signature_secret: "secret".into(),
         api_key: "test-key".into(),
-        dashboard_password: None,
-        dashboard_session_secret: None,
-        bind_addr: "127.0.0.1:0".parse().unwrap(),
-        bind_addr_dual: None,
-        upstream_timeout_secs: 20,
-        accounts_db: ":memory:".into(),
-    });
-    let client = RaycastClient::new(settings.clone(), statistics.clone());
+        ..Default::default()
+    }));
+    let client = RaycastClient::new(config.clone(), statistics.clone());
     let vision = Arc::new(
         crate::vision::VisionStore::new(
             db.clone(),
@@ -106,7 +101,7 @@ async fn inference_body_below_limit_is_fully_captured_and_reaches_handler() {
     );
     let state = Arc::new(
         AppState::new(crate::server::state::AppDeps {
-            settings,
+            config,
             client,
             accounts,
             log: log.clone(),
