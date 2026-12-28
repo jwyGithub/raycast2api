@@ -43,6 +43,7 @@ pub struct AppState {
     pub log: Arc<RequestLogStore>,
     /// 模型别名(控制台维护,请求路径读内存缓存)。
     pub aliases: ModelAliasStore,
+    pub(crate) filters: crate::filter::FilterStore,
     pub(crate) api_keys: Arc<crate::key::ApiKeyStore>,
     pub statistics: Arc<crate::statistics::store::StatisticsStore>,
     /// Vision 日志(识图/生图图片记录),文件与元数据双写。
@@ -96,6 +97,7 @@ impl AppState {
         let mut client = client;
         client.proxy_store = Some(proxies.clone());
         let aliases = ModelAliasStore::new(db.clone());
+        let filters = crate::filter::FilterStore::new(db.clone())?;
         let api_keys = Arc::new(crate::key::ApiKeyStore::new(db.clone(), &settings.api_key)?);
         let dispatcher = AccountDispatcher::new(accounts.clone(), client)
             .with_log(log.clone())
@@ -119,6 +121,7 @@ impl AppState {
             proxies,
             log,
             aliases,
+            filters,
             api_keys,
             compact: CompactCache::default(),
             #[cfg(test)]

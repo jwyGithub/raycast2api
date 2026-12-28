@@ -245,6 +245,11 @@ impl CompactCache {
 pub(super) fn prompt_prefix_hashes(request: &CanonicalRequest) -> Vec<[u8; 32]> {
     // Bump compact:v2 when changing the serialized input or compaction recipe.
     let mut hash = Sha256::new();
+    // 空规则沿用原缓存键，启用规则后按实际替换内容及顺序隔离。
+    if let Some(filters) = &request.filters {
+        hash.update(b"filter:");
+        hash.update(filters.fingerprint);
+    }
     hash.update(
         serde_json::to_vec(&(
             &request.model,

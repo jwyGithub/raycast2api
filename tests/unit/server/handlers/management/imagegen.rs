@@ -153,6 +153,10 @@ async fn workbench_streams_progress_before_a_blocked_download_finishes() {
 async fn workbench_reports_account_retry_before_generation() {
     let fixture = ImageFixture::new().await;
     let state = &fixture.state;
+    state
+        .filters
+        .create(serde_json::from_value(json!({"match_text":"bus", "replace_text":"busy"})).unwrap())
+        .unwrap();
     let second = "other@example.com";
     let proxy = state.accounts.usable_accounts()[0].proxy.clone();
     state
@@ -174,7 +178,7 @@ async fn workbench_reports_account_retry_before_generation() {
             .post(
                 "/v1/images/workbench/generations",
                 "test-key",
-                json!({"account":EMAIL, "model":"draw", "endpoint":"flux", "prompt":"busy"}),
+                json!({"account":EMAIL, "model":"draw", "endpoint":"flux", "prompt":"bus"}),
             )
             .await,
     )
@@ -184,7 +188,11 @@ async fn workbench_reports_account_retry_before_generation() {
         json!({"stage":"waiting", "attempt":2, "account":second})
     );
     assert_eq!(events.last().unwrap().0, "completed");
-    assert_eq!(fixture.posts.lock().unwrap().len(), 2);
+    let sent = fixture.posts.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    for request in sent.iter() {
+        assert_eq!(request["messages"][0]["content"]["text"], "busy");
+    }
 }
 
 #[tokio::test]

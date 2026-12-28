@@ -55,6 +55,7 @@ pub fn build_chat_request(
         model: model.to_string(),
         provider: provider.to_string(),
         messages: build_messages(&canonical.messages, &replay),
+        filters: canonical.filters.clone(),
         // Raycast's base prompt is always `system_instructions`; the caller's
         // system prompt (if any) rides along as `additional_system_instructions`.
         system_instructions: DEFAULT_SYSTEM_INSTRUCTIONS.to_string(),

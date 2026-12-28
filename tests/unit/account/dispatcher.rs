@@ -380,6 +380,13 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
         crate::core::protocol::Protocol::Responses,
         "client",
     );
+    state
+        .filters
+        .create(
+            serde_json::from_value(json!({"match_text":"hello", "replace_text":"hello!"})).unwrap(),
+        )
+        .unwrap();
+    canonical.filters = state.filters.snapshot();
     // 生产 agent 流量形状:前置指令 user + 真实 prompt user = 首轮,
     // 触发标题补发(2026-12-24 线上验证发现旧"单条 user"判定在这
     // 种形状上永不触发,title 请求从未发出)。
@@ -454,9 +461,13 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
         log.upstream_headers.is_some(),
         "title row keeps its request headers"
     );
+    let title: serde_json::Value =
+        serde_json::from_str(log.upstream_json.as_deref().unwrap()).unwrap();
     assert!(
-        log.upstream_json.is_some(),
-        "title row keeps its request body"
+        title["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("hello! there")
     );
     assert!(
         log.response_headers.is_some(),

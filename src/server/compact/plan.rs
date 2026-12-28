@@ -110,6 +110,7 @@ pub(crate) async fn summarize_messages(
     >,
 ) -> Result<String, crate::error::GatewayError> {
     let summary_request = CanonicalRequest {
+        filters: request.filters.clone(),
         resolved_model: request.resolved_model.clone(),
         requested_effort: request.requested_effort.clone(),
         requested_thinking: request.requested_thinking.clone(),

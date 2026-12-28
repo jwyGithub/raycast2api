@@ -35,6 +35,7 @@ pub async fn auth(
         "/v1/proxies/",
         "/v1/logs/",
         "/v1/models/",
+        "/v1/filter/",
         "/v1/statistics/",
         "/v1/api-keys/",
         "/v1/vision/",

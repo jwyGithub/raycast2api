@@ -19,6 +19,8 @@ pub struct RaycastChatRequest {
     pub model: String,
     pub provider: String,
     pub messages: Vec<RaycastMessage>,
+    #[serde(skip)]
+    pub(crate) filters: crate::filter::Snapshot,
     pub system_instructions: String,
     /// Sampling temperature. The real client never sends it on chat requests
     /// (captures 2026-11-13/20 omit it entirely), so it is `None` unless the
@@ -77,6 +79,19 @@ pub struct RaycastChatRequest {
     /// 远程图片下载后按目标模型允许的格式校验，不参与上游请求体。
     #[serde(skip)]
     pub image_formats: Vec<String>,
+}
+
+impl RaycastChatRequest {
+    pub(crate) fn apply_filters(&mut self) -> Result<(), crate::error::GatewayError> {
+        if let Some(filters) = &self.filters {
+            let texts = self
+                .messages
+                .iter_mut()
+                .map(|message| &mut message.content.text);
+            filters.apply(self.additional_system_instructions.iter_mut().chain(texts))?;
+        }
+        Ok(())
+    }
 }
 
 /// 待上传图片及其目标消息序号；远程 URL 保留到账号选定之后再下载。

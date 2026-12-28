@@ -49,6 +49,8 @@ pub struct CanonicalRequest {
     pub model: String,
     /// Catalog id pinned at admission when the client used a model alias.
     pub resolved_model: Option<String>,
+    /// 本次请求及其派生请求共用的过滤规则，不进入协议正文。
+    pub(crate) filters: crate::filter::Snapshot,
     /// System / developer instructions, if any.
     pub system: Option<String>,
     /// Conversation history in order.
@@ -86,6 +88,7 @@ impl CanonicalRequest {
             include_usage: false,
             model: model.into(),
             resolved_model: None,
+            filters: None,
             system: None,
             messages: Vec::new(),
             temperature: None,

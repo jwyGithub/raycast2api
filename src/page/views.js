@@ -4,6 +4,7 @@ import './views/proxies.js';
 import './views/api-keys.js';
 import './views/logs.js';
 import './views/models.js';
+import './views/filter.js';
 import './views/statistics.js';
 import './views/vision.js';
 import './views/imagegen.js';
@@ -153,7 +154,11 @@ class AccountConsole extends LitElement {
         const url = path.startsWith('/v1/') ? path : '/v1/' + resource + '/' + path;
         const response = await fetch(url, {
             method,
-            headers: { 'X-Dashboard-Request': '1', ...(body !== undefined && { 'Content-Type': 'application/json' }), ...(accept && { Accept: accept }) },
+            headers: {
+                'X-Dashboard-Request': '1',
+                ...(body !== undefined && { 'Content-Type': 'application/json' }),
+                ...(accept && { Accept: accept })
+            },
             credentials: 'same-origin',
             cache: 'no-store',
             signal,
@@ -201,6 +206,7 @@ class AccountConsole extends LitElement {
         if (panel === 'api-keys') this.querySelector('api-keys-panel')?.load();
         if (panel === 'logs') this.querySelector('logs-panel').load();
         if (panel === 'models') this.querySelector('models-panel').load();
+        if (panel === 'filter') this.querySelector('filter-panel')?.load();
         if (panel === 'statistics') this.querySelector('statistics-panel').load();
         if (panel === 'vision') this.querySelector('vision-panel')?.load();
         if (panel === 'imagegen') this.querySelector('imagegen-panel')?.load();
@@ -249,7 +255,7 @@ class AccountConsole extends LitElement {
         return html` <main class="flex h-full flex-col overflow-hidden">
             <header class="border-b border-line bg-white shrink-0">
                 <div
-                    class="mx-auto grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] min-h-14 items-center gap-3 px-8 py-2 max-[700px]:grid-cols-1 max-[700px]:px-5"
+                    class="mx-auto grid w-full grid-cols-[auto_minmax(0,1fr)_auto] min-h-14 items-center gap-3 px-8 py-2 min-[1120px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] max-[700px]:grid-cols-1 max-[700px]:px-5"
                 >
                     <div class="flex items-center gap-3 text-[15px] font-[650] tracking-[-.3px]">
                         <span class="grid size-8 place-items-center rounded-lg bg-blue-600 text-[19px] text-white" aria-hidden="true"
@@ -260,6 +266,7 @@ class AccountConsole extends LitElement {
                         ${[
                             ['accounts', '账号面板'],
                             ['models', '模型面板'],
+                            ['filter', '内容过滤'],
                             ['proxies', '代理管理'],
                             ['api-keys', 'API Key'],
                             ['statistics', '统计面板'],
@@ -298,6 +305,12 @@ class AccountConsole extends LitElement {
                 ?inert=${this.panel !== 'models'}
                 .request=${(path, body) => this.request(path, body, 'models')}
             ></models-panel>
+            ${this.panel === 'filter'
+                ? html`<filter-panel
+                      class="block min-h-0 flex-1 overflow-hidden"
+                      .request=${(path, body) => this.request(path, body, 'filter')}
+                  ></filter-panel>`
+                : ''}
             ${this.panel === 'proxies'
                 ? html`<proxies-panel
                       class="block min-h-0 flex-1 overflow-hidden"

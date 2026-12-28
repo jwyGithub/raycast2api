@@ -88,6 +88,7 @@ pub(super) fn generate(
     GatewayError,
 > {
     let mut request = CanonicalRequest::new(Protocol::Images, &input.model);
+    request.filters = state.filters.snapshot();
     // 参考图挂在 canonical user 消息上:builder 的 replay/pending_uploads
     // 机制自动识别,线上形态与真客户端一致(attachments 引用,纯文本不带
     // 该字段)。
@@ -113,6 +114,8 @@ pub(super) fn generate(
         .map(str::to_owned)
         .collect();
     pin_image_tool(&mut upstream.tools, &endpoint);
+    // 换号时只重新上传附件，正文在循环外替换一次。
+    upstream.apply_filters()?;
     let (accounts, call, stream) = match mode {
         GenerationMode::Inference(accounting) => {
             let mut call = CallContext::new(

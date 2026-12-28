@@ -61,7 +61,7 @@ fn first_user_text(request: &RaycastChatRequest) -> Option<String> {
 #[derive(Serialize)]
 struct TitleRequest<'a> {
     locale: &'a str,
-    additional_system_instructions: &'static str,
+    additional_system_instructions: &'a str,
     messages: [TitleMessage; 1],
     source: &'static str,
     temperature: f64,
@@ -90,14 +90,17 @@ pub(crate) fn build_title_body(request: &RaycastChatRequest) -> Option<String> {
     if text.trim().is_empty() {
         return None;
     }
+    let mut prompt = TITLE_PROMPT.to_owned();
+    let mut message = format!("<user_message>\n{text}\n</user_message>\n\n{TITLE_PROMPT}");
+    if let Some(filters) = &request.filters {
+        filters.apply([&mut prompt, &mut message]).ok()?;
+    }
     let body = TitleRequest {
         locale: &request.locale,
-        additional_system_instructions: TITLE_PROMPT,
+        additional_system_instructions: &prompt,
         messages: [TitleMessage {
             role: "user",
-            content: TitleContent {
-                text: format!("<user_message>\n{text}\n</user_message>\n\n{TITLE_PROMPT}"),
-            },
+            content: TitleContent { text: message },
         }],
         source: "ai_chat_title",
         temperature: 0.0,

@@ -39,6 +39,7 @@ pub async fn count_tokens(
 ) -> Result<Json<CountTokensResponse>, GatewayError> {
     let mut canonical = MessagesInbound::parse(request)?;
     canonical.resolved_model = state.aliases.resolve(&canonical.model);
+    canonical.filters = state.filters.snapshot();
     let measured = state.compact.estimate_input_tokens(&canonical).await;
     let tokens = measured.unwrap_or_else(|| {
         u64::try_from(crate::server::compact::estimate_request_tokens(&canonical))

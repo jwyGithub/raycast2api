@@ -57,10 +57,12 @@ pub(crate) async fn run<O: OutboundAdapter>(
 
 pub(crate) async fn admit(
     state: &SharedState,
-    request: &CanonicalRequest,
+    request: &mut CanonicalRequest,
 ) -> Result<(RaycastRawModel, Option<(Permit, Accounting)>), GatewayError> {
+    request.filters = state.filters.snapshot();
     let model = state.resolve_model(&request.model).await?;
     let admission = admit_model(state, &model, &request.model, managed_key())?;
+    request.resolved_model = (model.id != request.model).then(|| model.id.clone());
     Ok((model, admission))
 }
 
@@ -106,11 +108,9 @@ pub(crate) fn hold_permit(response: Response, permit: Option<Permit>) -> Respons
 
 pub(crate) async fn run_admitted<O: OutboundAdapter>(
     state: &SharedState,
-    request: CanonicalRequest,
+    mut request: CanonicalRequest,
 ) -> Result<Response, GatewayError> {
-    let (model, admission) = admit(state, &request).await?;
-    let mut request = request;
-    request.resolved_model = (model.id != request.model).then(|| model.id.clone());
+    let (model, admission) = admit(state, &mut request).await?;
     let (permit, accounting) = admission.unzip();
     let response = run::<O>(state, request, &model, accounting).await?;
     Ok(hold_permit(response, permit))

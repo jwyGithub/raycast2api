@@ -2,6 +2,7 @@
 
 pub mod accounts;
 mod api_keys;
+mod filter;
 pub mod imagegen;
 pub mod login;
 pub mod logs;
@@ -48,6 +49,11 @@ pub(crate) fn routes() -> Router<SharedState> {
         .route("/models/alias/list", post(models::list_aliases))
         .route("/models/alias/create", post(models::create_alias))
         .route("/models/alias/delete", post(models::delete_alias))
+        .route("/filter/list", post(filter::list))
+        .route("/filter/create", post(filter::create))
+        .route("/filter/update", post(filter::update))
+        .route("/filter/delete", post(filter::delete))
+        .route("/filter/reorder", post(filter::reorder))
         .route("/statistics/list", post(statistics::list))
         .route("/statistics/detail", post(statistics::detail))
         .route("/vision/list", post(vision::list))

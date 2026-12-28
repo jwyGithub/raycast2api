@@ -300,6 +300,15 @@ impl AccountDispatcher {
                 self.upload_attachments(&client, &mut request, &account, &device_id, call)
                     .await;
             }
+            // 标题和主请求从同一份原文各过滤一次，避免连锁替换或改写首轮判断。
+            let title = if call.call_type == CallType::Inference
+                && crate::raycast::title::is_first_turn(&request)
+            {
+                crate::raycast::title::build_title_body(&request)
+            } else {
+                None
+            };
+            request.apply_filters()?;
             let body = serde_json::to_string(&request)?;
             let mut attempt_call = call.clone();
             attempt_call.upstream_region = Some(crate::geo::Region {
@@ -344,7 +353,9 @@ impl AccountDispatcher {
                         // call_type="title"(见 send_title_background)。
                         // 挂在 peek 成功后:流内错误轮次不发标题(真客户端
                         // 在 run 失败时同样跳过标题生成)。
-                        self.maybe_spawn_title(&client, &request, &account, &device_id, call);
+                        if let Some(title) = title {
+                            self.spawn_title(&client, title, &account, &device_id, &attempt_call);
+                        }
                         let mut response = response;
                         response
                             .extensions_mut()
@@ -505,27 +516,14 @@ impl AccountDispatcher {
     /// 首轮对话成功受理后异步补发会话标题请求(`ai_chat_title`,真客户端
     /// 行为对齐):独立 tokio 任务,失败静默,不影响响应路径。上下文全部
     /// 克隆进任务,持借用直接 spawn 会撞 'static。
-    fn maybe_spawn_title(
+    fn spawn_title(
         &self,
         client: &RaycastClient,
-        request: &RaycastChatRequest,
+        body: String,
         account: &AccountRow,
         device_id: &str,
         call: &CallContext,
     ) {
-        // 仅真实推理调用补标题:compaction/summarize 等内部调用
-        // (CallType::Compact)本身不发。压缩后的 inference 请求由
-        // is_first_turn 的摘要前缀排除兜住(压缩历史无 assistant 但
-        // 不是新会话)。
-        if call.call_type != CallType::Inference {
-            return;
-        }
-        if !crate::raycast::title::is_first_turn(request) {
-            return;
-        }
-        let Some(body) = crate::raycast::title::build_title_body(request) else {
-            return;
-        };
         let client = client.clone();
         let email = account.email.clone();
         let token = account.access_token.clone();
@@ -534,8 +532,6 @@ impl AccountDispatcher {
         // (spawn 后取不到)。统计行复用主 request_id(与换号重试共享同一
         // request_id 的既有口径一致,COUNT(DISTINCT request_id) 仍是客户端
         // 请求数);日志行因 request_logs.request_id 唯一约束另行加后缀。
-        // locale/timezone 取自 region 已应用的请求体(主 call 的 region 尚未
-        // 写回,upstream_region 为 None)。
         let mut context = call.request.clone();
         context.requested_at = unix_secs() as i64;
         let title_call = CallContext {
@@ -546,10 +542,7 @@ impl AccountDispatcher {
             upstream_provider: "openai".into(),
             upstream_model: crate::raycast::title::TITLE_MODEL.into(),
             upstream_effort: None,
-            upstream_region: Some(crate::geo::Region {
-                locale: request.locale.clone(),
-                timezone: request.timezone.clone(),
-            }),
+            upstream_region: call.upstream_region.clone(),
             call_type: CallType::Title,
             accounting: None,
         };

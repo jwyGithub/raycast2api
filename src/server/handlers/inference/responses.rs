@@ -33,8 +33,7 @@ pub async fn responses(
     Json(request): Json<ResponsesRequest>,
 ) -> Result<Response, GatewayError> {
     let mut canonical = ResponsesInbound::parse(request)?;
-    let (model, admission) = pipeline::admit(&state, &canonical).await?;
-    canonical.resolved_model = (model.id != canonical.model).then(|| model.id.clone());
+    let (model, admission) = pipeline::admit(&state, &mut canonical).await?;
     let (permit, accounting) = admission.unzip();
     let response = if canonical.stream {
         let reserved = pipeline::reserve_attempt(&state, &canonical, &model, accounting.as_ref())?;

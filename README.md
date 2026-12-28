@@ -139,6 +139,24 @@ curl http://127.0.0.1:8787/v1/images/generations \
 
 成功响应含有秒级时间戳 `created` 和纯 Base64 的 `data[0].b64_json`，解码后即可保存为 PNG。当前支持单图非流式，`size`、`quality`、`background` 和 `moderation` 可省略或设为 `auto`。显式请求多图、流式预览、指定分辨率或其他输出格式会收到 HTTP 400，`error.param` 指出字段。图像专属 token 用量暂无上游来源。
 
+## 内容过滤
+
+控制台的「内容过滤」默认没有规则。新增规则后可编辑、启用、禁用、上移、下移或删除。规则保存在 SQLite，保存后对当前实例的新请求生效。每次请求及其重试使用同一份规则。
+
+网关发送对话、压缩摘要、标题和生图请求前，按列表顺序替换 `additional_system_instructions` 和每条 `messages[].content.text` 中的全部匹配项，包括历史消息和工具返回文本。匹配区分大小写，保留空格和换行。后续规则可以继续替换前一条规则的结果。规则不会改写 `system_instructions`、工具参数或附件。单次请求的累计文本扩展上限为 8 MiB。客户端请求日志仍可能包含原文。
+
+管理接口使用控制台会话或全局 API Key，均为 POST，成功响应的 `data` 是按执行顺序排列的规则数组。
+
+| 接口 | JSON 请求体示例 |
+| --- | --- |
+| `/v1/filter/list` | `{}` |
+| `/v1/filter/create` | `{"name":"名称替换","match_text":"Claude Code","replace_text":"Raycast Agent","enabled":true}` |
+| `/v1/filter/update` | `{"id":1,"enabled":false}`，也可修改名称和匹配、替换内容 |
+| `/v1/filter/reorder` | `{"ids":[2,1]}`，须包含全部规则 ID，每个仅出现一次 |
+| `/v1/filter/delete` | `{"id":1}` |
+
+`match_text` 不能为空，`replace_text` 留空表示删除匹配内容。新增时默认启用并排在末尾。
+
 ## 配置说明
 
 网关从工作目录读取 `config.json`，参考[配置模板](./config.example.json)。Redis 单独通过环境变量配置。配置在启动时加载。
@@ -208,6 +226,7 @@ src/
     geo/                          出口地区探测与缓存
     proxies/                      代理存储与 HTTP 客户端构建
     model/                        模型别名存储
+    filter/                       内容过滤规则存储与文本替换
     server/                       HTTP 路由、中间件、推理流程与会话
         handlers/
             inference/            推理与模型查询接口

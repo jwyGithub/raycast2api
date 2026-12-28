@@ -31,6 +31,19 @@ diesel::table! {
 }
 
 diesel::table! {
+    filter_rules (id) {
+        id -> BigInt,
+        name -> Text,
+        match_text -> Text,
+        replace_text -> Text,
+        enabled -> Bool,
+        sort_order -> BigInt,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
     model_aliases (alias) {
         alias -> Text,
         model_id -> Text,

@@ -188,6 +188,7 @@ async fn redis_session_lifecycle_and_authentication_boundaries() {
     for path in [
         "/v1/session",
         "/v1/accounts/list",
+        "/v1/filter/list",
         "/v1/logs/list",
         "/v1/statistics/list",
         "/v1/api-keys/list",
@@ -398,6 +399,11 @@ async fn management_requires_auth_without_credentials() {
     let app = app(Some("password"), None);
     for path in [
         "/v1/accounts/list",
+        "/v1/filter/list",
+        "/v1/filter/create",
+        "/v1/filter/update",
+        "/v1/filter/reorder",
+        "/v1/filter/delete",
         "/v1/images/endpoints",
         "/v1/images/workbench/generations",
         "/v1/logs/list",
@@ -497,6 +503,7 @@ async fn console_page_and_assets_are_served_without_auth() {
         ("/components/date-picker.js", "text/javascript"),
         ("/views.js", "text/javascript"),
         ("/views/api-keys.js", "text/javascript"),
+        ("/views/filter.js", "text/javascript"),
         ("/views/accounts.js", "text/javascript"),
         ("/views/proxies.js", "text/javascript"),
         ("/views/logs.js", "text/javascript"),
