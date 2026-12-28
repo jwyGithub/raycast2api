@@ -157,6 +157,8 @@ curl http://127.0.0.1:8787/v1/images/generations \
 
 `match_text` 不能为空，`replace_text` 留空表示删除匹配内容。新增时默认启用并排在末尾。
 
+规则不会作用于工具定义（`tools[].function` 的 `description`、`parameters`）和历史工具调用参数（`tool_calls[].function.arguments`）。Claude Code、Codex 等客户端的标识在这几个字段中的分布和规则建议见 [客户端标识过滤分析](./doc/client-identity-filter-2026-12-28.md)。
+
 ## 配置说明
 
 网关从工作目录读取 `config.json`，参考[配置模板](./config.example.json)。Redis 单独通过环境变量配置。配置在启动时加载。
