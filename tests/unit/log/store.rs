@@ -238,6 +238,33 @@ fn legacy_schema_migration_preserves_rows_and_can_run_repeatedly() {
     }
 }
 #[test]
+fn legacy_title_logs_inherit_only_client_metadata_on_reopen() {
+    let db = Db::open(":memory:").unwrap();
+    let log = RequestLogStore::new(db.clone());
+    log.insert_request(
+        "main",
+        "POST",
+        "/v1/messages",
+        &json!({"model":"client-alias", "output_config":{"effort":"high"}}),
+    );
+    log.update_upstream("main", &json!({"model":"chat-model"}));
+    log.insert_request_without_body("main-title", "POST", "ai_chat_title");
+    log.update_upstream("main-title", &json!({"model":"title-model"}));
+    log.insert_request_without_body("missing-title", "POST", "ai_chat_title");
+    drop(log);
+
+    let reopened = RequestLogStore::new(db);
+    let title = reopened.detail("main-title").unwrap();
+    assert_eq!(title.path.as_deref(), Some("/v1/messages"));
+    assert_eq!(title.model.as_deref(), Some("client-alias"));
+    assert_eq!(title.upstream_model.as_deref(), Some("title-model"));
+    assert!(title.effort.is_none());
+    assert!(title.inbound_json.is_none());
+    let orphan = reopened.detail("missing-title").unwrap();
+    assert_eq!(orphan.path.as_deref(), Some("ai_chat_title"));
+    assert!(orphan.model.is_none());
+}
+#[test]
 fn pagination_and_cleanup() {
     let s = store();
     let now = unix_secs() as i64;

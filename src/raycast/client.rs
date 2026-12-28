@@ -326,8 +326,8 @@ impl RaycastClient {
     ///
     /// Recorded as `call_type = "title"` in statistics (same `request_id` as
     /// the originating request, consistent with rotation/retry rows) and as an
-    /// upstream-only row in request logs (path `ai_chat_title`, log id
-    /// `<主请求>-title` — the log table requires a distinct id): the upstream
+    /// independent log row (`<request_id>-title`) with the originating path and
+    /// client model, and the title call's own upstream model. The upstream
     /// counts it against the account's daily request quota, so leaving it
     /// invisible makes trial "N/day" burn rates unexplainable. It is never
     /// billed to a gateway API key (`CallType::Title` carries no accounting).
@@ -359,10 +359,8 @@ impl RaycastClient {
                 return;
             }
         };
-        // 上游侧日志行:标题请求没有入站侧,先插骨架行(无 body)再记上游
-        // 请求头与正文 —— write_upstream 只做 UPDATE,骨架行必须先落。
         if let Some(log) = &self.log {
-            log.insert_request_without_body(&log_id, "POST", "ai_chat_title");
+            log.insert_title(&log_id, &call.request.request_id, &call.requested_model);
             log.record_upstream_request(&log_id, &request);
         }
         // Execute once on the account's primary chat channel.

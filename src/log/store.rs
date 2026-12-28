@@ -159,6 +159,14 @@ impl RequestLogStore {
                         ))?;
                     }
                 }
+                // 旧版把标题请求的 source 写进了路径，只修复仍能关联到主请求的记录。
+                conn.batch_execute(
+                    "UPDATE request_logs AS title SET path = client.path, model = client.model
+                     FROM request_logs AS client
+                     WHERE title.path = 'ai_chat_title' AND title.model IS NULL
+                       AND title.request_id = client.request_id || '-title'
+                       AND client.path IS NOT NULL AND client.model IS NOT NULL",
+                )?;
                 Ok::<_, diesel::result::Error>(())
             });
             if let Err(e) = migration {
@@ -195,6 +203,25 @@ impl RequestLogStore {
     }
     pub fn insert_request_without_body(&self, id: &str, method: &str, path: &str) {
         self.insert_inbound(id, method, path, None, None);
+    }
+    pub(crate) fn insert_title(&self, id: &str, client_id: &str, model: &str) {
+        let created_at = unix_secs() as i64;
+        let bytes = client_id.len() + model.len();
+        let client_id = client_id.to_owned();
+        let model = model.to_owned();
+        // 入站行已先入队。只取客户端路径，不复制请求头和正文，也不阻塞后台任务等待读库。
+        self.queue.submit(id, "title", bytes, move |conn, id| {
+            diesel::sql_query(
+                "INSERT INTO request_logs (request_id, created_at, method, path, model)
+                 VALUES (?, ?, 'POST', (SELECT path FROM request_logs WHERE request_id = ?), ?)
+                 ON CONFLICT(request_id) DO NOTHING",
+            )
+            .bind::<Text, _>(id)
+            .bind::<BigInt, _>(created_at)
+            .bind::<Text, _>(client_id)
+            .bind::<Text, _>(model)
+            .execute(conn)
+        });
     }
     pub(crate) fn insert_inbound(
         &self,

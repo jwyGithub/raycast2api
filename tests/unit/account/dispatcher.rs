@@ -347,7 +347,7 @@ async fn statistics_follow_account_rotation_http_failures_and_sse_rejections() {
 }
 
 /// 首轮推理成功后补发的标题请求要落统计与日志:`call_type = "title"` 的
-/// 统计行 + `<主请求>-title` 的上游侧日志行(有请求头、有响应)。
+/// 统计行和独立的标题日志，日志沿用客户端路径与模型，单独记录上游请求和响应。
 #[tokio::test]
 async fn first_turn_inference_records_background_title_in_stats_and_logs() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -414,6 +414,12 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
         crate::statistics::CallType::Inference,
     );
     let rid = call.request.request_id.clone();
+    state.log.insert_request(
+        &rid,
+        "POST",
+        "/v1/responses",
+        &json!({"model": "client", "input": "hello there"}),
+    );
     let response = dispatcher.send_chat(&request, &call, None).await.unwrap();
     let stream = dispatcher.events(response, request, state.log.clone(), call);
     let _: Vec<_> = futures_util::StreamExt::collect(stream).await;
@@ -452,17 +458,29 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
         "title row keeps the egress geo for correlation"
     );
 
+    let title_id = format!("{rid}-title");
     let log = state
         .log
-        .detail(&format!("{rid}-title"))
+        .detail(&title_id)
         .expect("title log row must exist");
-    assert_eq!(log.path.as_deref(), Some("ai_chat_title"));
+    assert_eq!(log.path.as_deref(), Some("/v1/responses"));
+    assert_eq!(log.model.as_deref(), Some("client"));
+    assert_eq!(log.upstream_model.as_deref(), Some("gpt-6-luna"));
+    assert!(log.inbound_json.is_none());
+    let page = state.log.list((1, 10), None, Some(&title_id)).unwrap();
+    let row = &page.items[0];
+    assert_eq!(row.path, log.path);
+    assert_eq!(row.model, log.model);
+    assert_eq!(row.upstream_model, log.upstream_model);
+    assert!(row.inbound_bytes.is_none());
     assert!(
         log.upstream_headers.is_some(),
         "title row keeps its request headers"
     );
     let title: serde_json::Value =
         serde_json::from_str(log.upstream_json.as_deref().unwrap()).unwrap();
+    assert_eq!(title["source"], "ai_chat_title");
+    assert_eq!(title["model"].as_str(), log.upstream_model.as_deref());
     assert!(
         title["messages"][0]["content"]["text"]
             .as_str()
