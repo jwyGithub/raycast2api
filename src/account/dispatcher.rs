@@ -3,19 +3,14 @@
 //! 依赖方向 `server -> account -> raycast`:[`RaycastClient`] 只做带显式 token 的
 //! 传输,哪个账号发、失败后怎么处置都在这里决定。
 
+use super::constants::UNCONFIRMED_COOLDOWN_SECS;
+pub use super::constants::{DEFAULT_COOLDOWN_SECS, MAX_COOLDOWN_SECS, MIN_COOLDOWN_SECS};
+
 use std::sync::Arc;
 
 use futures_util::stream::Stream;
 
 use crate::account::store::{AccountRow, AccountStore};
-/// 限额账号冷却缺省时长(秒):上游未给 `retry_after` 时使用。
-pub const DEFAULT_COOLDOWN_SECS: u64 = 600;
-
-/// 冷却时长下限(秒):防止上游异常值导致账号长时间不可用。
-pub const MIN_COOLDOWN_SECS: u64 = 60;
-
-/// 冷却时长上限(秒):封顶一天。
-pub const MAX_COOLDOWN_SECS: u64 = 24 * 60 * 60;
 use crate::core::event::CanonicalEvent;
 use crate::error::GatewayError;
 use crate::log::context as debug;
@@ -30,9 +25,6 @@ use crate::statistics::{Attempt, CallContext, CallType};
 use crate::util::{new_device_id, unix_secs};
 
 use super::file_cache::FileIdCache;
-
-/// 邮箱未确认的冷却时长:用户确认邮箱后,下次手动/定时刷新会恢复可用。
-const UNCONFIRMED_COOLDOWN_SECS: u64 = 24 * 60 * 60;
 
 /// 200 流内首个错误 payload 对账号池的处置。
 #[derive(Debug, PartialEq)]

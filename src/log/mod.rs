@@ -6,6 +6,7 @@
 //! [`mod@format`] 服务另一面 —— `tracing` 控制台输出的可读性(碎片 delta
 //! 攒行、超长字段截断),与 SQLite 存储互不依赖。
 
+mod constants;
 pub mod format;
 mod queue;
 pub mod store;

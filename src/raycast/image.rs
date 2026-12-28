@@ -1,4 +1,4 @@
-use std::time::Duration;
+use super::constants::GENERATED_IMAGE_DOWNLOAD_TIMEOUT;
 
 use crate::core::attachment::{MAX_IMAGE_BYTES, read_image_bytes};
 use crate::core::image::ImageData;
@@ -24,7 +24,7 @@ pub(crate) async fn fetch_upstream_image(
     for client in clients {
         let response = match client
             .get(url)
-            .timeout(Duration::from_secs(60))
+            .timeout(GENERATED_IMAGE_DOWNLOAD_TIMEOUT)
             .send()
             .await
         {

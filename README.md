@@ -38,13 +38,15 @@ cp config.example.json config.json
 
 ### Docker Compose（推荐）
 
+启动前，将 `config.json` 中的 `host` 改为 `0.0.0.0`，保留端口 `8787`，让容器接收转发的请求。Compose 默认只将端口发布到宿主机的 `127.0.0.1:8787`。
+
 [Docker Compose 配置](./docker-compose.yml)默认使用 `ghcr.io/jwygithub/raycast2api:latest`，连接已有的 Redis（`host.docker.internal:6379`）。如果 Redis 地址不同，修改 Compose 中的 `REDIS_HOST` 和 `REDIS_PORT`；需要认证时，在 `.env` 中设置 `REDIS_USERNAME` 和 `REDIS_PASSWORD`。
 
 ```bash
 docker compose up -d
 ```
 
-保留 `config.json` 中的监听配置 `0.0.0.0:8787`，以匹配默认端口映射。账号、日志和统计默认持久化到 `./store/store.db`，需确保 Compose 中 `user` 指定的用户可写入 `./store`。修改 `config.json` 后重启容器，修改 Compose 环境变量后重新执行 `docker compose up -d`。
+账号、日志和统计默认持久化到 `./store/store.db`，需确保 Compose 中 `user` 指定的用户可写入 `./store`。修改 `config.json` 后重启容器，修改 Compose 环境变量后重新执行 `docker compose up -d`。
 
 ### 源码运行
 
@@ -56,10 +58,10 @@ REDIS_HOST=127.0.0.1 cargo run --release
 
 ### 导入账号
 
-发起推理请求前，至少导入一个可用账号。打开 `http://localhost:8787/`，用控制台密码登录后选择「导入账号」。也可用网关 API Key 调用 `POST /v1/accounts/create`，例如：
+发起推理请求前，至少导入一个可用账号。打开 `http://127.0.0.1:8787/`，用控制台密码登录后选择「导入账号」。也可用网关 API Key 调用 `POST /v1/accounts/create`，例如：
 
 ```bash
-curl http://localhost:8787/v1/accounts/create \
+curl http://127.0.0.1:8787/v1/accounts/create \
     -H 'Authorization: Bearer <api_key>' \
     -H 'Content-Type: application/json' \
     -d '{
@@ -73,19 +75,19 @@ curl http://localhost:8787/v1/accounts/create \
 
 ## 请求示例
 
-以下示例使用默认地址 `http://localhost:8787`。将 `<api_key>` 替换为全局 Key 或控制台创建的托管 Key，将 `<模型 ID>` 替换为模型列表返回的 `data[].id`。网关接受 `Authorization: Bearer <api_key>` 或 `x-api-key: <api_key>` 两种鉴权头。
+以下示例使用默认地址 `http://127.0.0.1:8787`。将 `<api_key>` 替换为全局 Key 或控制台创建的托管 Key，将 `<模型 ID>` 替换为模型列表返回的 `data[].id`。网关接受 `Authorization: Bearer <api_key>` 或 `x-api-key: <api_key>` 两种鉴权头。
 
 ### 查询可用模型
 
 ```bash
-curl http://localhost:8787/v1/models \
+curl http://127.0.0.1:8787/v1/models \
     -H 'Authorization: Bearer <api_key>'
 ```
 
 ### OpenAI Chat Completions
 
 ```bash
-curl -N http://localhost:8787/v1/chat/completions \
+curl -N http://127.0.0.1:8787/v1/chat/completions \
     -H 'Authorization: Bearer <api_key>' \
     -H 'Content-Type: application/json' \
     -d '{
@@ -99,7 +101,7 @@ curl -N http://localhost:8787/v1/chat/completions \
 ### Anthropic Messages
 
 ```bash
-curl http://localhost:8787/v1/messages \
+curl http://127.0.0.1:8787/v1/messages \
     -H 'x-api-key: <api_key>' \
     -H 'Content-Type: application/json' \
     -d '{
@@ -112,7 +114,7 @@ curl http://localhost:8787/v1/messages \
 ### OpenAI Responses
 
 ```bash
-curl http://localhost:8787/v1/responses \
+curl http://127.0.0.1:8787/v1/responses \
     -H 'Authorization: Bearer <api_key>' \
     -H 'Content-Type: application/json' \
     -d '{
@@ -129,14 +131,13 @@ curl http://localhost:8787/v1/responses \
 从 `GET /v1/models` 返回的 `data[].abilities.image_generation.model` 选择已启用的 GPT Image 引擎，或使用指向该对话模型的网关别名。托管 Key 需要拥有对应对话模型的权限。
 
 ```bash
-curl http://localhost:8787/v1/images/generations \
+curl http://127.0.0.1:8787/v1/images/generations \
     -H 'Authorization: Bearer <api_key>' \
     -H 'Content-Type: application/json' \
     -d '{"model":"<生图引擎或别名>","prompt":"一只橘猫趴在窗边晒太阳"}'
 ```
 
 成功响应含有秒级时间戳 `created` 和纯 Base64 的 `data[0].b64_json`，解码后即可保存为 PNG。当前支持单图非流式，`size`、`quality`、`background` 和 `moderation` 可省略或设为 `auto`。显式请求多图、流式预览、指定分辨率或其他输出格式会收到 HTTP 400，`error.param` 指出字段。图像专属 token 用量暂无上游来源。
-
 
 ## 配置说明
 
@@ -148,7 +149,7 @@ curl http://localhost:8787/v1/images/generations \
 | `api_key` | 必填 | 全局 Key，允许管理和推理。使用不含空白的可见 ASCII 字符，不能与已有托管 Key 相同。 |
 | `dashboard_password` | 无 | 控制台登录密码。未配置时无法登录控制台。 |
 | `dashboard_session_secret` | 无 | 启用控制台时必填，至少 32 字节，可用 `openssl rand -hex 32` 生成。 |
-| `host` / `port` | `0.0.0.0` / `8787` | HTTP 监听地址和端口。 |
+| `host` / `port` | `127.0.0.1` / `8787` | HTTP 服务只绑定一个地址，默认仅本机可访问。 |
 | `accounts_db` | `store/store.db` | 账号、托管 API Key、请求日志和调用统计共用的 SQLite 文件。 |
 | `upstream_timeout_secs` | `20` | 转发请求的超时秒数，须为正整数。流式响应持续有输出时，总时长可超过此值。 |
 
@@ -195,13 +196,17 @@ flowchart LR
 
 ```text
 src/
-    main.rs                       服务启动与后台维护任务
-    config.rs                     运行配置
+    main.rs                       程序入口与退出码
+    app/                          启动与恢复、依赖组装、后台任务、HTTP 监听与停机
+    config/                       启动配置加载与校验、运行时配置
+    error/                        网关错误定义、账号状态判定、错误转换与 HTTP 响应
     storage/                      共享存储基础设施(SQLite 连接、diesel 表定义、Redis 连接)
     core/                         统一请求、响应与事件类型
     protocol/                     三个对话协议与 OpenAI Images 的输入与输出适配
     raycast/                      Raycast 客户端与模型解析
     account/                      账号存储、续期与额度刷新
+    geo/                          出口地区探测与缓存
+    proxies/                      代理存储与 HTTP 客户端构建
     model/                        模型别名存储
     server/                       HTTP 路由、中间件、推理流程与会话
         handlers/
@@ -219,6 +224,13 @@ config.example.json               应用配置模板
 docker-compose.yml                容器部署配置
 Dockerfile                        容器镜像构建
 ```
+
+### 常量管理
+
+- 配置默认值和校验边界放在 `src/config/constants.rs`，用户覆盖值仍由 `config.json` 提供。
+- 固定业务策略放在所属模块的 `constants.rs`。跨模块使用时由所属模块按需导出，只有缺少单一归属的共享规则才放在全局。
+- 等待、超时和缓存周期优先用 `Duration`。数值型常量在名称中注明单位，例如 `_SECS`、`_MS`、`_BYTES`。
+- 算法细节、SQL 和提示词保留在对应实现或专用文件中。修改限制时同步检查错误提示、控制台和边界测试。
 
 ## 延伸文档
 

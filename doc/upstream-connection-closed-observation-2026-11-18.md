@@ -37,7 +37,7 @@ hyper-util 0.1.20 只会自动重试"请求尚未写出"的情况（错误类型
 | --- | --- |
 | `src/raycast/transport.rs` `send()` | 按已选账号的设置使用直连或指定的单个代理；仅账号勾选「代理失败回退直连」时可在代理失败后直连。未选号则拒绝请求 |
 | `src/account/dispatcher.rs` `send_chat()` | 该类错误在账号允许的回退用尽后直接返回，不自动换号 |
-| `src/error.rs` `From<reqwest::Error>` | 连接、传输、解码类错误映射成 `Upstream { status: 502 }`，客户端收到 HTTP 502（`bad_gateway`）。只有请求构造失败（`is_builder()`）仍是 `Internal`（500）。2026-11-18 已从全部 500 改为此行为 |
+| `src/error/convert.rs` `From<reqwest::Error>` | 连接、传输、解码类错误映射成 `Upstream { status: 502 }`，客户端收到 HTTP 502（`bad_gateway`）。只有请求构造失败（`is_builder()`）仍是 `Internal`（500）。2026-11-18 已从全部 500 改为此行为 |
 
 ## 4. 两类候选成因
 

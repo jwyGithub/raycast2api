@@ -1,12 +1,14 @@
 //! Shared Redis handle (connection + key prefix); settings remain in config.json.
 
+use super::constants::{
+    DEFAULT_REDIS_DB, DEFAULT_REDIS_KEY_PREFIX, DEFAULT_REDIS_PORT, REDIS_CACHE_TIMEOUT,
+    REDIS_CONNECT_TIMEOUT, REDIS_RESPONSE_TIMEOUT, REDIS_RETRIES,
+};
+
 use std::time::Duration;
 
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::{IntoConnectionInfo, RedisConnectionInfo};
-
-/// Best-effort cache operations give up after this long.
-const CACHE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// A Redis connection plus the namespace prefix every key must carry.
 #[derive(Clone)]
@@ -39,7 +41,7 @@ impl RedisKv {
         let mut conn = self.conn();
         let mut cmd = redis::cmd("MGET");
         cmd.arg(keys);
-        match tokio::time::timeout(CACHE_TIMEOUT, cmd.query_async(&mut conn)).await {
+        match tokio::time::timeout(REDIS_CACHE_TIMEOUT, cmd.query_async(&mut conn)).await {
             Ok(Ok(values)) => Some(values),
             _ => None,
         }
@@ -50,7 +52,7 @@ impl RedisKv {
         let mut conn = self.conn();
         let mut cmd = redis::cmd("GET");
         cmd.arg(key);
-        tokio::time::timeout(CACHE_TIMEOUT, cmd.query_async(&mut conn))
+        tokio::time::timeout(REDIS_CACHE_TIMEOUT, cmd.query_async(&mut conn))
             .await
             .ok()?
             .ok()?
@@ -62,7 +64,7 @@ impl RedisKv {
         let mut cmd = redis::cmd("SET");
         cmd.arg(key).arg(value).arg("EX").arg(ttl.as_secs());
         matches!(
-            tokio::time::timeout(CACHE_TIMEOUT, cmd.query_async::<()>(&mut conn)).await,
+            tokio::time::timeout(REDIS_CACHE_TIMEOUT, cmd.query_async::<()>(&mut conn)).await,
             Ok(Ok(()))
         )
     }
@@ -80,13 +82,13 @@ pub async fn connect_from_env() -> Result<Option<RedisKv>, String> {
         return Ok(None);
     };
     let port = read("REDIS_PORT")?
-        .unwrap_or_else(|| "6379".into())
+        .unwrap_or_else(|| DEFAULT_REDIS_PORT.into())
         .parse::<u16>()
         .ok()
         .filter(|port| *port > 0)
         .ok_or("REDIS_PORT must be in 1..=65535")?;
     let db = read("REDIS_DB")?
-        .unwrap_or_else(|| "0".into())
+        .unwrap_or_else(|| DEFAULT_REDIS_DB.into())
         .parse::<i64>()
         .ok()
         .filter(|db| *db >= 0)
@@ -104,12 +106,12 @@ pub async fn connect_from_env() -> Result<Option<RedisKv>, String> {
         .set_redis_settings(auth);
     let client = redis::Client::open(info).map_err(|_| "invalid Redis configuration")?;
     let config = ConnectionManagerConfig::new()
-        .set_connection_timeout(Some(Duration::from_secs(3)))
-        .set_response_timeout(Some(Duration::from_secs(3)))
-        .set_number_of_retries(1);
+        .set_connection_timeout(Some(REDIS_CONNECT_TIMEOUT))
+        .set_response_timeout(Some(REDIS_RESPONSE_TIMEOUT))
+        .set_number_of_retries(REDIS_RETRIES);
     let conn = ConnectionManager::new_with_config(client, config)
         .await
         .map_err(|error| format!("failed to connect to Redis: {error}"))?;
-    let prefix = read("REDIS_KEY_PREFIX")?.unwrap_or_else(|| "raycast2api".into());
+    let prefix = read("REDIS_KEY_PREFIX")?.unwrap_or_else(|| DEFAULT_REDIS_KEY_PREFIX.into());
     Ok(Some(RedisKv::new(conn, prefix)))
 }

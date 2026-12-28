@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 // 本地 HTTP 代理在收到请求后挂起，测试按到达数放行，无需访问公网或猜测时延。

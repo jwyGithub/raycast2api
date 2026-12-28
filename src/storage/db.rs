@@ -3,6 +3,8 @@
 //! 各业务模块(如 `account`)的 store 持有一个 [`Db`],自己执行各自的
 //! `CREATE TABLE IF NOT EXISTS`。新增使用方不需要改动本文件。
 
+use super::constants::{SQLITE_BUSY_TIMEOUT_MS, SQLITE_WAL_AUTOCHECKPOINT_PAGES};
+
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
@@ -28,8 +30,12 @@ impl Db {
         let mut conn = SqliteConnection::establish(path)
             .map_err(|e| format!("failed to open sqlite db '{path}': {e}"))?;
         // 大正文连续写入时，缩小单次自动检查点的工作量。
-        conn.batch_execute("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA wal_autocheckpoint = 512;")
-            .map_err(|e| format!("failed to configure sqlite db '{path}': {e}"))?;
+        conn.batch_execute(&format!(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};
+             PRAGMA wal_autocheckpoint = {SQLITE_WAL_AUTOCHECKPOINT_PAGES};"
+        ))
+        .map_err(|e| format!("failed to configure sqlite db '{path}': {e}"))?;
         let writer = Arc::new(Mutex::new(conn));
         let reader = if path.is_empty()
             || path == ":memory:"
@@ -41,7 +47,9 @@ impl Db {
             let mut reader = SqliteConnection::establish(path)
                 .map_err(|e| format!("failed to open sqlite reader '{path}': {e}"))?;
             reader
-                .batch_execute("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;")
+                .batch_execute(&format!(
+                    "PRAGMA query_only = ON; PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};"
+                ))
                 .map_err(|e| format!("failed to configure sqlite reader '{path}': {e}"))?;
             Arc::new(Mutex::new(reader))
         };

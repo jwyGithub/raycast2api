@@ -76,13 +76,6 @@ pub fn attachment_identity(attachment: &crate::core::message::Attachment) -> Str
     }
 }
 
-/// How many image attachments a request replays — the real client's default
-/// (`rjt(e, 20)`), shrunk to `floor(limit/4)` when the upstream rejects an
-/// oversized request with 413 (see the client's retry loop). The gateway keeps
-/// the default; the 413 path is not implemented (the upstream has not produced
-/// it for the gateway's shapes).
-pub(super) const IMAGE_REPLAY_LIMIT: usize = 20;
-
 /// Which attachments survive the replay limit. Mirrors the client's `rjt`:
 /// newest-first unique identities fill a budget of `IMAGE_REPLAY_LIMIT` **ids**
 /// (not messages); when overflow exists, the oldest overflowed ids degrade in

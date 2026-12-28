@@ -7,13 +7,10 @@
 //! "每轮对话恰好 1 次 chat_completions",与真客户端的 2 次不符 ——
 //! 这是指纹缺口。本模块按抓包逐字段复刻该请求,后台发送、丢弃响应,
 //! 失败静默(标题对网关用户毫无价值,仅为行为对齐)。
+pub(crate) use super::constants::TITLE_MODEL;
+
 use super::wire::{RaycastChatRequest, RaycastMessage};
 use serde::Serialize;
-
-/// 标题请求的固定模型。真客户端从服务端 `default_models` 拿辅助模型,
-/// 失败时按内置降级表回退;两者在当前订阅下都落到 `gpt-6-luna`
-/// (bundle 内置降级表 D3r:openai-gpt-5.5 系 → openai-gpt-6-luna)。
-pub(crate) const TITLE_MODEL: &str = "gpt-6-luna";
 
 /// 标题生成指令,逐字节取自真客户端 bundle(`L_a`,2026-12-07 2.15.1)。
 pub(crate) const TITLE_PROMPT: &str = "Generate a specific, descriptive title for this chat in 3-6 words. Return only the final title on a single line, with no surrounding quotes, markdown, or punctuation wrapping. Keep it close to the user's original request and use concrete nouns and actions. Keep the concrete identifiers the request or context names, such as pull request and issue numbers (#1234, XRAY-123), channel names, and repository names, instead of generic words like \"inquiry\", \"investigation\", or \"request\". Write it in the same language as the user message when that language can be identified confidently. Otherwise, use English. Do not infer a non-English language from a single ambiguous or misspelled word.";

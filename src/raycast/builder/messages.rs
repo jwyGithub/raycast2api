@@ -154,7 +154,7 @@ pub(super) fn derive_message_id(messages: &[Message]) -> String {
 /// last user message" gate failed because client-adjacent user texts like
 /// "Tool loaded." (emitted alongside tool results) masquerade as a new turn.
 ///
-/// Image attachments: the newest [`super::replay::IMAGE_REPLAY_LIMIT`] attachment identities
+/// Image attachments: the newest [`super::IMAGE_REPLAY_LIMIT`] attachment identities
 /// ride as `pending_uploads` (inline bytes or remote references, see
 /// [`super::replay::pending_uploads`]); the dispatcher uploads (or cache-hits) them and fills
 /// the ids. Older ones degrade to the client's replay-limit sentence

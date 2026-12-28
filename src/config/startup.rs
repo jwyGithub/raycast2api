@@ -1,12 +1,10 @@
-//! Runtime gateway settings loaded from config.json.
-
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
-// Public paths used by existing library callers.
-pub use crate::account::dispatcher::{DEFAULT_COOLDOWN_SECS, MAX_COOLDOWN_SECS, MIN_COOLDOWN_SECS};
-pub use crate::proxies::UPSTREAM_POOL_IDLE_TIMEOUT;
-pub use crate::raycast::endpoints::*;
+use super::constants::{
+    DEFAULT_ACCOUNTS_DB, DEFAULT_HOST, DEFAULT_PORT, DEFAULT_UPSTREAM_TIMEOUT_SECS,
+};
+use super::{MIN_DASHBOARD_SESSION_SECRET_BYTES, Settings};
 
 /// JSON configuration file structure.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -21,28 +19,6 @@ pub struct ConfigFile {
     pub accounts_db: Option<String>,
     /// 上游超时（秒），必须大于零，默认 20。
     pub upstream_timeout_secs: Option<std::num::NonZeroU64>,
-}
-
-/// Runtime configuration, loaded once at startup via [`Settings::from_path`].
-#[derive(Clone, Debug)]
-pub struct Settings {
-    /// Signing secret for `X-Raycast-Signature-v2` (required, no built-in default).
-    pub raycast_signature_secret: String,
-    /// Required global gateway API key.
-    pub api_key: String,
-    /// Console login password. When absent, dashboard login is disabled.
-    pub dashboard_password: Option<String>,
-    /// Signs dashboard session cookies independently of the gateway API key.
-    pub dashboard_session_secret: Option<String>,
-    /// Primary address the HTTP server binds to (IPv4 or IPv6).
-    pub bind_addr: SocketAddr,
-    /// Dual-stack: secondary address for dual IPv4/IPv6 binding. `None` if single-stack.
-    pub bind_addr_dual: Option<SocketAddr>,
-    /// SQLite 账号库路径(账号表与后续模块共用)。
-    pub accounts_db: String,
-    /// 上游超时秒数(config.json 的同名键,缺省 20)。运行时统一通过
-    /// [`Settings::upstream_timeout`] 取 `Duration`,不要直接换算。
-    pub upstream_timeout_secs: u64,
 }
 
 impl Settings {
@@ -60,11 +36,6 @@ impl Settings {
         )
     }
 
-    /// 上游超时(连接、响应头、首个 payload、流空闲、OAuth 共用这一个值)。
-    pub fn upstream_timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(self.upstream_timeout_secs)
-    }
-
     /// Create Settings from a parsed ConfigFile.
     fn from_config_file(config: ConfigFile) -> Result<Self, String> {
         let raycast_signature_secret = non_empty(config.raycast_signature_secret)
@@ -78,12 +49,11 @@ impl Settings {
 
         let accounts_db = config
             .accounts_db
-            .unwrap_or_else(|| "store/store.db".to_string());
+            .unwrap_or_else(|| DEFAULT_ACCOUNTS_DB.to_string());
 
-        let host = config.host.unwrap_or_else(|| "0.0.0.0".to_string());
-        let port = config.port.unwrap_or(8787);
+        let host = config.host.unwrap_or_else(|| DEFAULT_HOST.to_string());
+        let port = config.port.unwrap_or(DEFAULT_PORT);
 
-        // Parse primary address
         let addr_string = if host.contains(':') {
             format!("[{host}]:{port}")
         } else {
@@ -94,24 +64,16 @@ impl Settings {
             .parse()
             .map_err(|e| format!("invalid HOST/PORT '{addr_string}': {e} (HOST must be an IP)"))?;
 
-        // Dual-stack binding: if primary is IPv4 "0.0.0.0", also bind to IPv6 "[::]"
-        let bind_addr_dual = if bind_addr.ip() == IpAddr::from([0, 0, 0, 0]) {
-            Some(SocketAddr::new(
-                IpAddr::from([0, 0, 0, 0, 0, 0, 0, 0]),
-                port,
-            ))
-        } else {
-            None
-        };
-
         let dashboard_password = non_empty(config.dashboard_password);
         let dashboard_session_secret = non_empty(config.dashboard_session_secret);
         if dashboard_password.is_some()
             && dashboard_session_secret
                 .as_ref()
-                .is_none_or(|secret| secret.len() < 32)
+                .is_none_or(|secret| secret.len() < MIN_DASHBOARD_SESSION_SECRET_BYTES)
         {
-            return Err("dashboard_session_secret must contain at least 32 bytes when dashboard_password is set".into());
+            return Err(format!(
+                "dashboard_session_secret must contain at least {MIN_DASHBOARD_SESSION_SECRET_BYTES} bytes when dashboard_password is set"
+            ));
         }
 
         Ok(Self {
@@ -120,10 +82,9 @@ impl Settings {
             dashboard_password,
             dashboard_session_secret,
             bind_addr,
-            bind_addr_dual,
             upstream_timeout_secs: config
                 .upstream_timeout_secs
-                .map_or(20, std::num::NonZeroU64::get),
+                .map_or(DEFAULT_UPSTREAM_TIMEOUT_SECS, std::num::NonZeroU64::get),
             accounts_db,
         })
     }
@@ -135,5 +96,5 @@ fn non_empty(value: Option<String>) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/config.rs"]
+#[path = "../../tests/unit/config.rs"]
 mod tests;

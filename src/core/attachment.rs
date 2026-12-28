@@ -6,6 +6,10 @@
 //! The dispatcher downloads remote images after account selection and adds an
 //! omission placeholder when an image cannot be attached.
 
+use super::constants::IMAGE_DOWNLOAD_TIMEOUT;
+pub(crate) use super::constants::MAX_IMAGE_BYTES;
+pub use super::constants::VISION_FORMATS;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
@@ -28,14 +32,6 @@ pub fn from_url_reference(url: &str) -> Option<Attachment> {
     }
     None
 }
-
-/// Media types the Raycast upstream accepts on vision-capable models
-/// (`abilities.vision.formats`, reverse-engineered from the client bundle).
-pub const VISION_FORMATS: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
-
-/// Hard cap for a single fetched remote image (16 MiB body limit already
-/// bounds inline base64; remote fetches need their own bound).
-pub(crate) const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
 /// Decode an inline `data:<mime>;base64,<payload>` URL into an attachment.
 /// Returns `None` for non-data URLs (callers handle those separately) and for
@@ -82,7 +78,7 @@ pub async fn fetch_url(clients: &[reqwest::Client], url: &str) -> Option<Attachm
         let result = async {
             let response = client
                 .get(url)
-                .timeout(std::time::Duration::from_secs(30))
+                .timeout(IMAGE_DOWNLOAD_TIMEOUT)
                 .send()
                 .await?
                 .error_for_status()?;

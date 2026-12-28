@@ -323,7 +323,7 @@ pub(super) fn generate(
                                 let message = if text.is_empty() {
                                     "上游已结束，但没有返回图片。".to_owned()
                                 } else {
-                                    format!("模型未生成图片，回复如下\n{}", text.chars().take(1000).collect::<String>())
+                                    format!("模型未生成图片，回复如下\n{}", text.chars().take(super::constants::IMAGE_ERROR_PREVIEW_CHARS).collect::<String>())
                                 };
                                 Err(GatewayError::Upstream { status:502, message })?;
                             }

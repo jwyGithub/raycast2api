@@ -92,7 +92,6 @@ async fn inference_body_below_limit_is_fully_captured_and_reaches_handler() {
         dashboard_password: None,
         dashboard_session_secret: None,
         bind_addr: "127.0.0.1:0".parse().unwrap(),
-        bind_addr_dual: None,
         upstream_timeout_secs: 20,
         accounts_db: ":memory:".into(),
     });

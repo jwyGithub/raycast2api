@@ -12,24 +12,17 @@
 //!
 //! 同一出口共享一次探测，不同出口可并行。等待和探测共用超时预算，失败时回落到本机地区。
 
+mod constants;
+
+pub(crate) use constants::IP_API_JSON_URL;
+use constants::{EGRESS_CACHE_TTL, MAX_PROBES, PROBE_FAILURE_TTL};
+pub use constants::{PROBE_TIMEOUT, PROBE_TIMEOUT_SECS};
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::time::timeout_at;
-
-const MAX_PROBES: usize = 4;
-const EGRESS_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
-
-/// 探测失败后的负缓存时长:期间不再重试,直接走兜底。
-const PROBE_FAILURE_TTL: Duration = Duration::from_secs(60);
-
-/// 单次探测超时(请求路径上,必须小)。
-const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// `PROBE_TIMEOUT` 的秒数,供启动时构造探测客户端(connect/read 超时)
-/// 使用;请求级超时仍以 `PROBE_TIMEOUT` 为准。
-pub const PROBE_TIMEOUT_SECS: u64 = PROBE_TIMEOUT.as_secs();
 
 /// 一次探测得到的地区身份。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +136,7 @@ impl EgressResolver {
         }
         let client = proxy_client.unwrap_or(&self.direct_probe_client);
         let reply: Reply = client
-            .get("http://ip-api.com/json?fields=countryCode,timezone")
+            .get(format!("{IP_API_JSON_URL}?fields=countryCode,timezone"))
             .timeout(PROBE_TIMEOUT)
             .send()
             .await
@@ -263,5 +256,5 @@ pub fn test_region_en() -> Region {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/geo.rs"]
+#[path = "../../tests/unit/geo.rs"]
 mod tests;

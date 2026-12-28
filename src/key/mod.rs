@@ -1,4 +1,5 @@
 //! Managed credentials, admission and usage accounting.
+mod constants;
 mod store;
 pub(crate) mod wire;
 

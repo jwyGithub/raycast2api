@@ -2,6 +2,7 @@
 //! handlers, and router assembly.
 
 pub mod compact;
+mod constants;
 pub mod handlers;
 pub mod health;
 mod image_generation;
@@ -26,7 +27,7 @@ pub fn build_router(state: SharedState) -> Router {
         .allow_origin(Any)
         .allow_methods([Method::GET, Method::POST])
         .allow_headers(Any)
-        .max_age(std::time::Duration::from_secs(86_400));
+        .max_age(constants::CORS_MAX_AGE);
 
     // The authenticated API surface: shared management routes plus inference
     // and health endpoints. The debug-capture layer sits inside the auth layer.

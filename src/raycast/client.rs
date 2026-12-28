@@ -9,6 +9,7 @@ use std::sync::Arc;
 use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderValue};
 
+use super::constants::{TITLE_BODY_TIMEOUT, TITLE_REQUEST_TIMEOUT};
 use super::endpoints::{
     API_USER_AGENT, RAYCAST_AI_CREDITS_DETAILS_URL, RAYCAST_AI_CREDITS_URL, RAYCAST_API_URL,
     RAYCAST_FILES_URL, RAYCAST_ME_URL, RAYCAST_MODELS_URL, RAYCAST_TRIAL_STATUS_URL,
@@ -343,7 +344,7 @@ impl RaycastClient {
         let attempt = Attempt::start(self.statistics.clone(), &call, Some(email));
         let request = match self
             .build_chat_post(token, device_id, body)
-            .timeout(std::time::Duration::from_secs(15))
+            .timeout(TITLE_REQUEST_TIMEOUT)
             .build()
         {
             Ok(request) => request,
@@ -394,12 +395,11 @@ impl RaycastClient {
                 }
                 // Drain (bounded) so the connection returns to the pool; the
                 // bytes double as the log row's response body.
-                let drained =
-                    tokio::time::timeout(std::time::Duration::from_secs(5), response.bytes())
-                        .await
-                        .ok()
-                        .and_then(|bytes| bytes.ok())
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                let drained = tokio::time::timeout(TITLE_BODY_TIMEOUT, response.bytes())
+                    .await
+                    .ok()
+                    .and_then(|bytes| bytes.ok())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
                 if let (Some(log), Some(text)) = (&self.log, &drained) {
                     log.update_response(&log_id, text);
                 }

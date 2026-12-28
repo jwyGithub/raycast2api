@@ -22,6 +22,10 @@
 //!   [`ReasoningEffort::High`]; with a budget it is bucketed (see
 //!   `reasoning_effort`). `output_config.effort` takes priority over both.
 
+use crate::protocol::constants::{
+    HIGH_THINKING_BUDGET, MEDIUM_THINKING_BUDGET, XHIGH_THINKING_BUDGET,
+};
+
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
@@ -124,9 +128,9 @@ fn reasoning_effort(
         return None;
     }
     Some(match thinking.budget_tokens {
-        Some(budget) if budget >= 32_000 => ReasoningEffort::XHigh,
-        Some(budget) if budget >= 16_000 => ReasoningEffort::High,
-        Some(budget) if budget >= 4_000 => ReasoningEffort::Medium,
+        Some(budget) if budget >= XHIGH_THINKING_BUDGET => ReasoningEffort::XHigh,
+        Some(budget) if budget >= HIGH_THINKING_BUDGET => ReasoningEffort::High,
+        Some(budget) if budget >= MEDIUM_THINKING_BUDGET => ReasoningEffort::Medium,
         Some(_) => ReasoningEffort::Low,
         None => ReasoningEffort::High,
     })

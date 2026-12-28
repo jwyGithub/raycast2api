@@ -19,7 +19,7 @@ pub struct VisionStore {
     /// 图片文件目录(如 `store/vision`)。
     dir: std::path::PathBuf,
     // Serialize file mutations for one hash without holding the shared SQLite connection.
-    file_locks: [std::sync::Mutex<()>; 32],
+    file_locks: [std::sync::Mutex<()>; super::constants::FILE_LOCK_COUNT],
 }
 
 /// 待记录的图片及其请求元数据。

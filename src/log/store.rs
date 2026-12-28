@@ -1,4 +1,7 @@
 //! 请求日志存储:request_logs 表的写入、查询与过期清理。
+pub use super::constants::RETENTION_SECS;
+use super::constants::{CLEANUP_BATCH_SIZE, INLINE_LIMIT};
+
 use crate::{
     core::page::Page,
     log::wire::{LogDetail, LogEntry},
@@ -18,8 +21,6 @@ use super::{
     queue::WriteQueue,
 };
 
-pub const RETENTION_SECS: i64 = 7 * 24 * 60 * 60;
-pub(super) const INLINE_LIMIT: usize = 16 * 1024;
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS request_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
     method TEXT, path TEXT, model TEXT, upstream_model TEXT, effort TEXT,
@@ -445,18 +446,17 @@ impl RequestLogStore {
     }
     pub fn cleanup_expired(&self) -> usize {
         crate::storage::db::blocking(|| {
-            const BATCH: usize = 128;
             let before = unix_secs() as i64 - RETENTION_SECS;
             let mut deleted = 0;
             loop {
                 let result = diesel::sql_query("DELETE FROM request_logs WHERE id IN (SELECT id FROM request_logs WHERE created_at < ? ORDER BY created_at LIMIT ?)")
                     .bind::<diesel::sql_types::BigInt,_>(before)
-                    .bind::<diesel::sql_types::BigInt,_>(BATCH as i64)
+                    .bind::<diesel::sql_types::BigInt,_>(CLEANUP_BATCH_SIZE as i64)
                     .execute(&mut *self.db.lock());
                 match result {
                     Ok(n) => {
                         deleted += n;
-                        if n < BATCH {
+                        if n < CLEANUP_BATCH_SIZE {
                             break;
                         }
                     }

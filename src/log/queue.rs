@@ -1,16 +1,11 @@
 //! 单写线程按提交顺序处理入站、重试和响应，容量包含正在写的任务。
+use super::constants::{BATCH_BYTES, BATCH_WRITES, QUEUE_MAX_BYTES, QUEUE_MAX_WRITES};
+
 use crate::storage::db::{Db, blocking};
 use diesel::SqliteConnection;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-
-const MAX_WRITES: u64 = 256;
-const MAX_BYTES: usize = 32 * 1024 * 1024;
-
-const BATCH_WRITES: usize = 16;
-// 大正文有自己的事务，不能放进批量事务。
-const BATCH_BYTES: usize = super::store::INLINE_LIMIT;
 
 type Write = Box<dyn FnOnce(&mut SqliteConnection) -> bool + Send>;
 
@@ -47,8 +42,8 @@ struct Pending {
 impl Pending {
     fn must_wait(&self, ticket: u64, bytes: usize) -> bool {
         ticket != self.submitted
-            || self.submitted - self.completed >= MAX_WRITES
-            || (self.submitted != self.completed && self.bytes + bytes > MAX_BYTES)
+            || self.submitted - self.completed >= QUEUE_MAX_WRITES
+            || (self.submitted != self.completed && self.bytes + bytes > QUEUE_MAX_BYTES)
     }
 }
 
@@ -164,7 +159,9 @@ impl WriteQueue {
             self.shared.progress.notify_all();
         }
         // 大记录积压时让提交方等本条落库，避免写线程反复抢占业务连接。超预算的单条独占队列。
-        if bytes > MAX_BYTES || (bytes > BATCH_BYTES && pending.submitted - pending.completed > 1) {
+        if bytes > QUEUE_MAX_BYTES
+            || (bytes > BATCH_BYTES && pending.submitted - pending.completed > 1)
+        {
             self.wait_for_submitted(pending);
         }
     }

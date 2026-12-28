@@ -6,7 +6,7 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 
 #[test]
 fn queued_and_in_flight_writes_share_both_limits() {
-    for (count, cost) in [(MAX_WRITES, 1), (1, MAX_BYTES)] {
+    for (count, cost) in [(QUEUE_MAX_WRITES, 1), (1, QUEUE_MAX_BYTES)] {
         let db = Db::open(":memory:").unwrap();
         let queue = Arc::new(WriteQueue::new(db.clone()));
         let guard = db.lock();
@@ -52,15 +52,15 @@ fn oversized_write_waits_for_completion_and_cannot_be_overtaken() {
         bytes: 1,
         ..Default::default()
     };
-    assert!(pending.must_wait(1, MAX_BYTES + 1));
+    assert!(pending.must_wait(1, QUEUE_MAX_BYTES + 1));
     assert!(pending.must_wait(2, 1));
     pending.completed = 1;
     pending.bytes = 0;
-    assert!(!pending.must_wait(1, MAX_BYTES + 1));
+    assert!(!pending.must_wait(1, QUEUE_MAX_BYTES + 1));
     assert!(pending.must_wait(2, 1));
 
     let queue = WriteQueue::new(Db::open(":memory:").unwrap());
-    queue.submit("large", "test", MAX_BYTES, |_, _| Ok(1));
+    queue.submit("large", "test", QUEUE_MAX_BYTES, |_, _| Ok(1));
     let pending = queue.shared.pending.lock().unwrap();
     assert_eq!(pending.completed, 1);
     assert_eq!(pending.bytes, 0);

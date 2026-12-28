@@ -4,11 +4,10 @@
 //! "working" flag plus a rate limiter so a failing backend isn't re-probed on
 //! every `/ready` call.
 
+use super::constants::READINESS_CHECK_INTERVAL_MS;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-/// How long to wait between upstream re-checks while the backend looks down.
-const READINESS_CHECK_INTERVAL_MS: u64 = 30_000;
 
 #[derive(Debug)]
 pub struct BackendHealth {

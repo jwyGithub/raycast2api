@@ -1,4 +1,6 @@
 //! Image-generation workbench routes and management responses.
+use crate::server::constants::MAX_REFERENCE_IMAGES;
+
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderValue;
@@ -19,10 +21,6 @@ use crate::raycast::capabilities::{
 };
 use crate::server::image_generation::{GenerationEvent, GenerationMode, generate};
 use crate::server::state::SharedState;
-
-/// 单次工作台请求最多允许携带的参考图张数(与前端 `MAX_REFERENCE_COUNT` 对齐,
-/// 也低于 `IMAGE_REPLAY_LIMIT = 20`,避免静默触发回放降级)。
-pub(crate) const MAX_REFERENCE_IMAGES: usize = 10;
 
 /// `POST /v1/images/endpoints` — 可选端点 + 有生图能力的模型 + 可用账号。
 pub async fn endpoints(

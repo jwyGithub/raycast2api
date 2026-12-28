@@ -1,18 +1,18 @@
 //! Signed, revocable dashboard sessions backed exclusively by Redis.
 
+use super::constants::COOKIE_NAME;
+pub use super::constants::SESSION_TTL_SECS;
+
 use axum::http::{HeaderMap, HeaderValue, header};
 use hmac::{Hmac, KeyInit, Mac};
 use redis::AsyncCommands;
 use sha2::{Digest, Sha256};
 
-use crate::config::Settings;
+use crate::config::{MIN_DASHBOARD_SESSION_SECRET_BYTES, Settings};
 use crate::error::GatewayError;
 use crate::storage::redis_store::RedisKv;
 
 use super::state::AppState;
-
-const COOKIE_NAME: &str = "r2a_dashboard";
-pub const SESSION_TTL_SECS: u64 = 24 * 60 * 60;
 
 fn credentials(settings: &Settings) -> Result<(&str, &str), GatewayError> {
     let password = settings
@@ -22,9 +22,9 @@ fn credentials(settings: &Settings) -> Result<(&str, &str), GatewayError> {
     let secret = settings
         .dashboard_session_secret
         .as_deref()
-        .filter(|s| s.len() >= 32);
+        .filter(|s| s.len() >= MIN_DASHBOARD_SESSION_SECRET_BYTES);
     password.zip(secret).ok_or_else(|| GatewayError::Config(
-        "请在 config.json 中设置 dashboard_password 和至少 32 字节的 dashboard_session_secret。".into(),
+        format!("请在 config.json 中设置 dashboard_password 和至少 {MIN_DASHBOARD_SESSION_SECRET_BYTES} 字节的 dashboard_session_secret。"),
     ))
 }
 

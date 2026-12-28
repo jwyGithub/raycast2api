@@ -24,6 +24,7 @@ use crate::core::{CanonicalEvent, CanonicalRequest, CanonicalResponse};
 use crate::error::GatewayError;
 
 pub mod chat_completions;
+mod constants;
 pub mod images;
 pub mod messages;
 pub mod responses;

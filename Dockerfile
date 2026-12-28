@@ -19,6 +19,6 @@ WORKDIR /app
 # Writable home for the SQLite store (bind-mounted over by compose).
 RUN mkdir -p /app/store && chown app:app /app/store
 USER app
-# Default listen address is 0.0.0.0:8787 (override with HOST / PORT env vars).
+# Set host to 0.0.0.0 in config.json for container port forwarding.
 EXPOSE 8787
 ENTRYPOINT ["raycast2api"]

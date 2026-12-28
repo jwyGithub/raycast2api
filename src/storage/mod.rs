@@ -5,6 +5,7 @@
 //! * [`schema`]      — the diesel table definitions.
 //! * [`redis_store`] — the optional Redis connection.
 
+mod constants;
 pub mod db;
 pub mod redis_store;
 pub mod schema;

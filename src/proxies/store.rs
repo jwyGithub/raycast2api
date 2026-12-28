@@ -1,4 +1,7 @@
 //! 页面管理的代理配置、延迟及账号引用，存入共享 SQLite。
+use super::constants::{EXIT_QUERY_TIMEOUT_LIMIT, PROXY_VALIDATION_TIMEOUT};
+use crate::geo::IP_API_JSON_URL;
+
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 use crate::{
@@ -13,9 +16,6 @@ use diesel::{
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-
-// 免费 IP-API 不支持 HTTPS；查询请求也必须经过待测试代理。
-const EXIT_API_URL: &str = "http://ip-api.com/json";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -329,7 +329,7 @@ impl ProxyStore {
     pub fn save(&self, id: Option<&str>, input: ProxyInput) -> Result<ProxyRow, GatewayError> {
         let input = input.validated()?;
         // Validate construction before committing; credentials never enter error text.
-        input.client(Duration::from_secs(20), super::Transport::ChatFetch)?;
+        input.client(PROXY_VALIDATION_TIMEOUT, super::Transport::ChatFetch)?;
         let key = id.map(str::to_owned).unwrap_or_else(new_ulid);
         let revision = new_ulid();
         blocking(|| {
@@ -468,7 +468,7 @@ impl ProxyStore {
             "unsaved",
             timeout,
             crate::raycast::endpoints::RAYCAST_API_URL,
-            EXIT_API_URL,
+            IP_API_JSON_URL,
         )
         .await
     }
@@ -478,7 +478,7 @@ impl ProxyStore {
             id,
             timeout,
             crate::raycast::endpoints::RAYCAST_API_URL,
-            EXIT_API_URL,
+            IP_API_JSON_URL,
         )
         .await
     }
@@ -656,7 +656,7 @@ impl ProxyStore {
         let response = client
             .get(url)
             .query(&[("lang", "zh-CN")])
-            .timeout(timeout.min(Duration::from_secs(10)))
+            .timeout(timeout.min(EXIT_QUERY_TIMEOUT_LIMIT))
             .send()
             .await
             .map_err(|_| GatewayError::Upstream {
@@ -760,7 +760,8 @@ impl ProxyStore {
             .ok_or_else(|| GatewayError::BadRequest("暂无出口 IP，请先测试代理".into()))?
             .to_string();
         let client = row.input().client(timeout, super::Transport::ChatFetch)?;
-        let exit = Self::query_exit(&client, id, timeout, &format!("{EXIT_API_URL}/{ip}")).await?;
+        let exit =
+            Self::query_exit(&client, id, timeout, &format!("{IP_API_JSON_URL}/{ip}")).await?;
         if exit.ip != ip {
             return Err(GatewayError::Upstream {
                 status: 502,

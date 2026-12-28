@@ -1,3 +1,8 @@
+use super::constants::{
+    DEFAULT_CONCURRENCY_LIMIT, GENERATED_KEY_BYTES, MAX_CUSTOM_KEY_CHARS, MAX_NAME_CHARS,
+    MAX_VALIDITY_TIMESTAMP, MIN_CUSTOM_KEY_CHARS,
+};
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{
     Arc, RwLock,
@@ -296,7 +301,7 @@ impl ApiKeyStore {
     pub fn create(&self, params: Create, global: &str) -> Result<Item, GatewayError> {
         let api_key = match params.mode {
             Mode::Random if params.api_key.is_none() => {
-                let mut bytes = [0; 32];
+                let mut bytes = [0; GENERATED_KEY_BYTES];
                 fill_random(&mut bytes)
                     .map_err(|_| GatewayError::Internal("无法生成安全的 API Key。".into()))?;
                 format!("sk-{}", hex::encode(bytes))
@@ -305,10 +310,13 @@ impl ApiKeyStore {
             Mode::Custom => params
                 .api_key
                 .filter(|key| {
-                    (16..=128).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
+                    (MIN_CUSTOM_KEY_CHARS..=MAX_CUSTOM_KEY_CHARS).contains(&key.len())
+                        && key.bytes().all(|b| b.is_ascii_graphic())
                 })
                 .ok_or_else(|| {
-                    bad("自定义 API Key 须为 16 至 128 个不含空白的可见 ASCII 字符。")
+                    bad(&format!(
+                        "自定义 API Key 须为 {MIN_CUSTOM_KEY_CHARS} 至 {MAX_CUSTOM_KEY_CHARS} 个不含空白的可见 ASCII 字符。"
+                    ))
                 })?,
         };
         if api_key == global {
@@ -321,7 +329,11 @@ impl ApiKeyStore {
             name: normalize_name(params.name),
             enabled: true,
             // 默认并发 10 与控制台新增表单的默认值(page/views/api-keys.js)保持一致。
-            concurrency_limit: i64::from(params.concurrency_limit.unwrap_or(10)),
+            concurrency_limit: i64::from(
+                params
+                    .concurrency_limit
+                    .unwrap_or(DEFAULT_CONCURRENCY_LIMIT),
+            ),
             starts_at: params.starts_at,
             ends_at: params.ends_at,
             quota_kind: params.quota_kind.unwrap_or_default().as_str().into(),
@@ -513,26 +525,22 @@ fn normalize_name(value: Option<String>) -> Option<String> {
         .map(str::to_owned)
 }
 
-const MAX_NAME_CHARS: usize = 64;
-
 fn validate(row: &mut Row) -> Result<(), GatewayError> {
     if row
         .name
         .as_deref()
         .is_some_and(|name| name.chars().count() > MAX_NAME_CHARS)
     {
-        return Err(bad("名称不能超过 64 个字符。"));
+        return Err(bad(&format!("名称不能超过 {MAX_NAME_CHARS} 个字符。")));
     }
     if row.concurrency_limit == 0 {
         return Err(bad("并发上限必须是正整数。"));
     }
-    // The console uses four-digit years in its fixed UTC+8 calendar.
-    const MAX_TIME: i64 = 253_402_271_999;
     if row
         .starts_at
         .into_iter()
         .chain(row.ends_at)
-        .any(|time| !(0..=MAX_TIME).contains(&time))
+        .any(|time| !(0..=MAX_VALIDITY_TIMESTAMP).contains(&time))
         || row
             .ends_at
             .is_some_and(|end| row.starts_at.is_none_or(|start| start >= end))

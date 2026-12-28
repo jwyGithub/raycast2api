@@ -7,6 +7,8 @@
 //! 图片字节落磁盘(`store/vision/{content_hash}.{ext}`),DB 只存元数据;
 //! 按 content_hash 去重 —— 同一会话同一张识图只存一份文件,多行可引用同一
 //! 路径。全量保留,不做自动清理。
+mod constants;
+pub(crate) use constants::ANSWER_PREVIEW_CHARS;
 pub mod store;
 pub mod wire;
 
@@ -47,5 +49,3 @@ impl VisionCapture {
         })
     }
 }
-
-pub(crate) const ANSWER_PREVIEW_CHARS: usize = 500;

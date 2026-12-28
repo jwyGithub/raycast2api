@@ -4,19 +4,16 @@
 //! 用词约定:本模块管 **额度刷新**(quota refresh,查额度/决策可用性);
 //! token 换新(renewal,oauth token 轮换)在 [`crate::account::token_renewal`]。
 //!
-//! 由 `main` 定时调用，启动后等待 [`REFRESH_INTERVAL`] 再执行首次刷新。
+//! 由 `app::jobs` 定时调用，启动后等待 [`REFRESH_INTERVAL`] 再执行首次刷新。
 //! `POST /v1/accounts/refresh` 可手动刷新单个账号。
 
+pub use super::constants::QUOTA_REFRESH_INTERVAL as REFRESH_INTERVAL;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::account::store::{AccountRow, AccountStore};
 use crate::account::wire::AccountInfo;
 use crate::error::GatewayError;
 use crate::raycast::client::RaycastClient;
-
-/// 定时刷新间隔(6 小时)。
-pub const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// 刷新后一个账号的可用性决策。
 #[derive(Debug, Clone, PartialEq)]

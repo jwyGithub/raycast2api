@@ -1,13 +1,11 @@
 //! 按账号选择的代理传输与共享 HTTP 客户端构造。
 
+pub use constants::UPSTREAM_POOL_IDLE_TIMEOUT;
+
+mod constants;
 pub mod store;
 
 use reqwest::Client;
-
-/// 上游连接池空闲回收时间。reqwest 默认 90s,偏长:边缘/NAT 常在更早时
-/// 悄悄关掉空闲连接,复用到死连接会报 "connection closed before message
-/// completed"。取短一点,宁可多建几次连接。
-pub const UPSTREAM_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// 真实客户端的两条出站 HTTP 管道(逆向 `backend/index.mjs` + 内嵌 Node 实测,
 /// 2026-11-23;详见 doc/raycast-tls-fingerprint-2026-11-22.md §4.2)。

@@ -5,12 +5,7 @@
 //! 逐条打日志没法观察;thought_signature 之类的密钥串动辄上万字符,
 //! 刷屏且无排查价值。两个辅助都只影响日志展示,不影响业务数据。
 
-/// 同类 delta 攒行的上限(字符):攒到这个长度强制刷一行,防止单条日志
-/// 无限膨胀(一条思考块可能上万字符)。
-const DELTA_FLUSH_CHARS: usize = 4000;
-
-/// 单条日志里超长字段的截断上限(字符)。
-const FIELD_MAX_CHARS: usize = 64;
+use super::constants::{DELTA_FLUSH_CHARS, FIELD_MAX_CHARS};
 
 /// 超长字段截断:留前 `FIELD_MAX_CHARS` 字符 + `... (N chars)` 标注全长。
 pub fn truncate_for_log(s: &str) -> String {

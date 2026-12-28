@@ -38,7 +38,6 @@ fn app_with_api_key(api_key: &str) -> (axum::Router, Arc<AccountStore>) {
         dashboard_password: None,
         dashboard_session_secret: None,
         bind_addr: "127.0.0.1:0".parse().unwrap(),
-        bind_addr_dual: None,
         upstream_timeout_secs: 20,
         accounts_db: ":memory:".into(),
     });

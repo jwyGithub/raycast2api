@@ -18,7 +18,6 @@ pub(crate) fn compact_test_state() -> SharedState {
         dashboard_password: None,
         dashboard_session_secret: None,
         bind_addr: "127.0.0.1:0".parse().unwrap(),
-        bind_addr_dual: None,
         upstream_timeout_secs: 20,
         accounts_db: ":memory:".into(),
     });

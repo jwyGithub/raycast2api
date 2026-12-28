@@ -199,7 +199,7 @@ fn read_generation<'a>(
         let raw = String::from_utf8_lossy(&raw);
         log.update_response(request_id, &raw);
         if !status.is_success() {
-            let message: String = raw.chars().take(300).collect();
+            let message: String = raw.chars().take(super::constants::GENERATION_ERROR_PREVIEW_CHARS).collect();
             failure = Some(if status == reqwest::StatusCode::UNAUTHORIZED {
                 GatewayError::TokenInvalid { message }
             } else {

@@ -1,14 +1,19 @@
+use super::constants::{DEFAULT_PAGE, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
+
 use serde::Serialize;
 
 use crate::error::GatewayError;
 
 /// 管理接口统一的分页入参校验:缺省第 1 页、每页 10 条,`page_size` 限 1..=100。
 pub fn page_params(page: Option<u32>, page_size: Option<u32>) -> Result<(u32, u32), GatewayError> {
-    let (page, size) = (page.unwrap_or(1), page_size.unwrap_or(10));
-    if page == 0 || !(1..=100).contains(&size) {
-        return Err(GatewayError::BadRequest(
-            "page must be positive and page_size must be in 1..=100".into(),
-        ));
+    let (page, size) = (
+        page.unwrap_or(DEFAULT_PAGE),
+        page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+    );
+    if page == 0 || !(1..=MAX_PAGE_SIZE).contains(&size) {
+        return Err(GatewayError::BadRequest(format!(
+            "page must be positive and page_size must be in 1..={MAX_PAGE_SIZE}"
+        )));
     }
     Ok((page, size))
 }

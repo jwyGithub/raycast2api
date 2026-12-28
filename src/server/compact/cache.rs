@@ -4,6 +4,11 @@
 //! an optional Redis second level shared across restarts. Remote operations
 //! are best-effort and bounded by [`RedisKv`]'s short timeout.
 
+use super::constants::{
+    ESTIMATED_BYTES_PER_TOKEN, MAX_SUMMARIES_PER_MODEL, MAX_SUMMARY_MODELS, SUMMARY_CACHE_TTL,
+    USAGE_CACHE_CAPACITY, USAGE_CACHE_TTL,
+};
+
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -15,11 +20,6 @@ use crate::core::request::CanonicalRequest;
 use crate::storage::redis_store::RedisKv;
 
 use super::plan::SUMMARY_PREFIX;
-
-/// How long a cached summary stays valid.
-pub(super) const SUMMARY_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
-pub(super) const USAGE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
-pub(super) const USAGE_CACHE_CAPACITY: usize = 1_024;
 
 pub(super) fn redis_cache_key(redis: &RedisKv, kind: &str, hash: &[u8; 32]) -> String {
     redis.key(&format!("compact:v2:{kind}"), &hex::encode(hash))
@@ -99,7 +99,8 @@ impl UsageCache {
 }
 
 fn tokens_with_suffix(request: &CanonicalRequest, (covered, tokens): (usize, u32)) -> u64 {
-    u64::from(tokens) + (message_bytes(&request.messages[covered..]) as u64).div_ceil(4)
+    u64::from(tokens)
+        + message_bytes(&request.messages[covered..]).div_ceil(ESTIMATED_BYTES_PER_TOKEN) as u64
 }
 
 /// Local (L1) caches plus the optional Redis (L2) used by auto-compact.
@@ -318,14 +319,14 @@ impl SummaryCache {
             !list.is_empty()
         });
         if !entries.contains_key(model)
-            && entries.len() >= 32
+            && entries.len() >= MAX_SUMMARY_MODELS
             && let Some(key) = entries.keys().next().cloned()
         {
             entries.remove(&key);
         }
         let list = entries.entry(model.to_string()).or_default();
         list.retain(|c| c.prefix_hash != prefix_hash);
-        if list.len() >= 128 {
+        if list.len() >= MAX_SUMMARIES_PER_MODEL {
             list.remove(0);
         }
         list.push(CachedSummary {

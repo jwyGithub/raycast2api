@@ -1,3 +1,5 @@
+use crate::protocol::constants::MAX_IMAGE_PROMPT_CHARS;
+
 use super::wire::GenerateRequest;
 use crate::{core::image::ImagePrompt, error::GatewayError};
 use serde_json::Value;
@@ -23,8 +25,11 @@ impl GenerateRequest {
     pub fn parse(self) -> Result<ImagePrompt, GatewayError> {
         let model = required_string(self.model, "model")?;
         let prompt = required_string(self.prompt, "prompt")?;
-        if prompt.chars().count() > 32_000 {
-            return Err(invalid("prompt", "The prompt exceeds 32000 characters."));
+        if prompt.chars().count() > MAX_IMAGE_PROMPT_CHARS {
+            return Err(invalid(
+                "prompt",
+                &format!("The prompt exceeds {MAX_IMAGE_PROMPT_CHARS} characters."),
+            ));
         }
         for (name, value) in self.options {
             let (valid, expected) = match name.as_str() {

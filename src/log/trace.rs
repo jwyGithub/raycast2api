@@ -16,11 +16,10 @@
 //! `request_id` / `module` 同时以结构化 tracing 字段输出,JSON subscriber 可
 //! 直接按字段过滤。
 
+pub use super::constants::BACKGROUND_REQUEST_ID;
+
 use super::context::current_request_id;
 use std::sync::OnceLock;
-
-/// 后台任务(request_id 为 `-`)的统一模块标签,便于一眼区分非请求日志。
-pub const BACKGROUND_REQUEST_ID: &str = "-";
 
 /// 已警告过的"构造缺陷"类一次性日志键(全局只发一次)。
 static WARNED_KEYS: OnceLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> =

@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn minimal_config_uses_documented_listener_and_storage_defaults() {
+    let settings = Settings::from_config_file(ConfigFile {
+        api_key: Some("test-key".into()),
+        raycast_signature_secret: Some("secret".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(settings.bind_addr, "127.0.0.1:8787".parse().unwrap());
+    assert_eq!(settings.accounts_db, "store/store.db");
+}
+
+#[test]
 fn dashboard_sessions_require_a_secret_with_at_least_32_bytes() {
     for secret in [
         None,

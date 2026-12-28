@@ -56,15 +56,15 @@ fn last_upload_account_returns_most_recent_for_thread() {
     assert_eq!(cache.last_upload_account("other"), None);
 }
 
-/// 裁剪逻辑本体:手工塞满后下一次触发(过 TRIM_EVERY 门槛的 put)删掉
+/// 裁剪逻辑本体:手工塞满后下一次触发(过 FILE_CACHE_TRIM_INTERVAL 门槛的 put)删掉
 /// 最老的溢出条目。不真灌 10 万行 —— 那只测了 SQLite,不测我们的 SQL。
 #[test]
 fn lru_trim_drops_oldest_rows() {
     let cache = cache();
     let mut conn = cache.db.lock();
-    // 直接灌 MAX_ENTRIES + 5 行,used_at 递增保证"最老"确定。
+    // 直接灌 FILE_CACHE_MAX_ENTRIES + 5 行,used_at 递增保证"最老"确定。
     let mut batch = String::from("BEGIN;");
-    for i in 0..super::MAX_ENTRIES + 5 {
+    for i in 0..super::FILE_CACHE_MAX_ENTRIES + 5 {
         batch.push_str(&format!(
             "INSERT INTO file_id_cache VALUES ('a@x.com', 't', 'h{i}', 'f{i}', {i});"
         ));
@@ -73,8 +73,8 @@ fn lru_trim_drops_oldest_rows() {
     conn.batch_execute(&batch).unwrap();
     drop(conn);
 
-    // 触发一次节流窗口内的 put(计数器到 TRIM_EVERY 门槛才裁剪)。
-    for _ in 0..super::TRIM_EVERY {
+    // 触发一次节流窗口内的 put(计数器到 FILE_CACHE_TRIM_INTERVAL 门槛才裁剪)。
+    for _ in 0..super::FILE_CACHE_TRIM_INTERVAL {
         cache.put("a@x.com", "t", "trigger", "trigger-file");
     }
     let mut conn = cache.db.lock();
@@ -87,7 +87,7 @@ fn lru_trim_drops_oldest_rows() {
         .get_result::<Count>(&mut *conn)
         .unwrap()
         .count;
-    assert_eq!(count, super::MAX_ENTRIES as i64);
+    assert_eq!(count, super::FILE_CACHE_MAX_ENTRIES as i64);
     // 裁掉 6 行:溢出的 5 条(h0..h4)+ 触发行自己(trigger,used_at 最新
     // 但总量超出 1)。h0..h4 与更早的都不在了,现存最老是 h5。
     #[derive(QueryableByName)]

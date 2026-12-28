@@ -23,16 +23,12 @@
 //! "引用失败 → 删条目" 的失效路径。账号摘除时 [`FileIdCache::purge_account`]
 //! 兜底清理整账号。
 
+use super::constants::{FILE_CACHE_MAX_ENTRIES, FILE_CACHE_TRIM_INTERVAL};
+
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 
 use crate::storage::db::{Db, blocking};
-
-/// 缓存条目上限(行数)。每行约 150 字节,10 万行 ~15 MB,足够。
-const MAX_ENTRIES: usize = 100_000;
-
-/// 每 N 次 put 触发一次 LRU 裁剪(裁剪带全表扫描,不能每次都跑)。
-const TRIM_EVERY: usize = 256;
 
 /// (账号, 会话, 内容 sha256) → fileId 的持久 LRU。
 pub struct FileIdCache {
@@ -98,7 +94,7 @@ impl FileIdCache {
     }
 
     /// 写缓存(覆盖同键旧值)。写失败仅记日志,不影响主链路(下一轮重传
-    /// 一次而已)。LRU 裁剪按 `TRIM_EVERY` 节流 —— 裁剪带全表扫描,常态
+    /// 一次而已)。LRU 裁剪按 `FILE_CACHE_TRIM_INTERVAL` 节流 —— 裁剪带全表扫描,常态
     /// 容量下每次 put 都跑是纯浪费。
     pub fn put(&self, account_email: &str, thread_id: &str, content_hash: &str, file_id: &str) {
         blocking(|| {
@@ -122,11 +118,14 @@ impl FileIdCache {
             }
             // LRU 裁剪(节流):超出上限时删掉最旧的。
             #[allow(clippy::manual_is_multiple_of)]
-            if self.puts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % TRIM_EVERY == 0 {
+            if self.puts.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                % FILE_CACHE_TRIM_INTERVAL
+                == 0
+            {
                 let trim = format!(
                     "DELETE FROM file_id_cache WHERE rowid IN (
                         SELECT rowid FROM file_id_cache ORDER BY used_at ASC
-                        LIMIT MAX(0, (SELECT COUNT(*) FROM file_id_cache) - {MAX_ENTRIES})
+                        LIMIT MAX(0, (SELECT COUNT(*) FROM file_id_cache) - {FILE_CACHE_MAX_ENTRIES})
                     );"
                 );
                 if let Err(error) = diesel::sql_query(&trim).execute(&mut *conn) {

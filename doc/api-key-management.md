@@ -98,7 +98,7 @@ Images 以执行图像工具的对话模型 ID 校验模型白名单。同一引
 
 `api_keys` 使用现有 `accounts_db` 的 SQLite 连接，按稳定 `id` 存储 Key 值、名称、启停、并发数、有效期、额度类型及上限、累计 Credits 和 Cost、白名单、创建及更新时间。`id` 为 `TEXT` 类型的 ULID（沿用 `util::new_ulid`；`id` 不是凭证，不要求不可猜测），不使用 SQLite 整数 `rowid`：未加 `AUTOINCREMENT` 的整数主键会在删除最新一行后复用同一个值，使“重建获得新 ID”的保证失效。Key 值唯一且不得与全局 Key 重复；启动时也检查冲突，避免更换全局 Key 时意外给托管 Key 提权，冲突时在控制台（stderr）输出原因和冲突托管 Key 的 `id`（不输出 Key 值）并退出，不提供自动修复。
 
-* 随机 Key 由服务端用系统安全随机源生成，可用 `sk-` 加 32 字节随机值的十六进制编码。读取随机源失败则创建失败，不使用 UUID/ULID 的时间回退。自定义 Key 长度须在 16 到 128 个字符之间，由不含空白的可见 ASCII 字符组成；重复返回冲突。长度下限针对的是误填弱值：服务监听 `0.0.0.0` 且鉴权没有限速或锁定，过短的 Key 可被远程在线猜测。
+* 随机 Key 由服务端用系统安全随机源生成，可用 `sk-` 加 32 字节随机值的十六进制编码。读取随机源失败则创建失败，不使用 UUID/ULID 的时间回退。自定义 Key 长度须在 16 到 128 个字符之间，由不含空白的可见 ASCII 字符组成；重复返回冲突。长度下限针对的是误填弱值：当服务监听 `0.0.0.0` 且鉴权没有限速或锁定时，过短的 Key 可被远程在线猜测。
 * 吊销删除可用凭证和策略，保留历史统计。重建相同的自定义字符串时获得新 ID、用量从零开始，旧请求的结算不能落到新 Key；重用原字符串也会让旧持有者看到的凭证重新有效，正式轮换应生成新值。吊销时仍在途的请求在结束时照常写入统计终态：对已删除 Key 的用量更新影响 0 行，不视为错误，也不回滚统计写入。
 * 只结算 `status = completed` 且 `call_type = inference` 的托管 Key 上游尝试。读取上游 SSE 的 `usage.total_credits` 和 `usage.total_cost`，不限额时也累计两项；摘要、失败、取消和中断的尝试以及全局 Key 均不计。统计页保留原有记录和汇总口径。
 * 从已鉴权的请求上下文传递托管 Key ID 至 `CallContext`，Responses 延迟执行的 SSE 也须保留它。复用 `Attempt` 结算入口：统计终态写入与用量更新放在同一 SQLite 事务，仅本次更新了尚未结算的统计行时才累加。提交成功后标记完成并更新缓存；重试使用原结算快照，流丢弃不得把待重试的完成事件覆盖成取消。托管 Key 的正式推理须先建立结算记录。现有 `Attempt::start` 在统计行插入失败时只记日志并让请求继续，这会让额度记不上：额度类型为 Credits 或 Cost 的托管 Key 在此处拒绝请求（错误见上表 `usage_tracking_unavailable`），不限额的托管 Key 和全局 Key 保持放行，并记录带 Key ID 的错误日志。
@@ -152,7 +152,7 @@ Images 以执行图像工具的对话模型 ID 校验模型白名单。同一引
 
 第 1 步还牵涉下列现有代码的改动，实现前需按此估算工作量：
 
-* [error.rs](../src/error.rs)：`ErrorDetail.code` 目前固定为 `None`，须让 `GatewayError` 能携带 `code`，并新增 403 变体和 503 的 `usage_tracking_unavailable`；`Retry-After` 目前只由 `RateLimited` 设置，且会把“(retry-after: Ns)”拼进 `message`，单 Key 并发上限复用它时接受这一文案。
+* [网关错误](../src/error/mod.rs)通过 `GatewayError::Admission` 携带状态码和错误码。[HTTP 响应](../src/error/response.rs)为单 Key 并发超限返回 429 和 `Retry-After: 1`，用量跟踪不可用时返回 503 和 `usage_tracking_unavailable`。
 * [pipeline.rs](../src/server/pipeline.rs) 的 `events` 内部调用 `resolve_model`，[compact.rs](../src/server/compact.rs) 的 `plan` 又单独解析一次别名。要让压缩和推理使用入口已授权的目标，两处签名都要改为接收已解析的目标，[responses.rs](../src/server/handlers/inference/responses.rs) 的流式与非流式路径同步调整。
 * [statistics/store.rs](../src/statistics/store.rs) 的 `finish` 丢弃了受影响行数，须改为返回该值，“仅本次更新了尚未结算的统计行时才累加”依赖它。
 * 托管 Key ID 由鉴权中间件写入请求扩展，[request_logging.rs](../src/server/middleware/request_logging.rs) 构造 `RequestContext` 时读取，两处都要改。

@@ -395,8 +395,7 @@ async fn workbench_rejects_reference_images_on_model_without_vision_or_over_coun
     assert!(fixture.posts.lock().unwrap().is_empty());
 
     // 超张数上限(> MAX_REFERENCE_IMAGES):前置 400,不静默降级。
-    let too_many =
-        vec![image; crate::server::handlers::management::imagegen::MAX_REFERENCE_IMAGES + 1];
+    let too_many = vec![image; crate::server::constants::MAX_REFERENCE_IMAGES + 1];
     let response = fixture
         .post(
             "/v1/images/workbench/generations",

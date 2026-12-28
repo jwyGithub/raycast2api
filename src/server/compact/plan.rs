@@ -1,25 +1,14 @@
 //! Compaction recipe: trigger estimate, summarization, history rewrite.
 
+use super::constants::{
+    AUTO_COMPACT_RATIO, ESTIMATED_BYTES_PER_TOKEN, MIN_COMPACT_WINDOW_TOKENS,
+    RETAINED_USER_MESSAGE_BUDGET, TOKEN_CEILING_MULTIPLIER, TRIGGER_MARGIN_TOKENS,
+};
+
 use crate::core::message::{Message, Role};
 use crate::core::request::CanonicalRequest;
 
 use super::cache::{CompactCache, message_bytes};
-
-/// Fraction of the model context window at which compaction triggers.
-/// Codex: `auto_compact_token_limit = context_window * 9 / 10`.
-const AUTO_COMPACT_RATIO: f64 = 0.9;
-
-/// Skip compaction entirely below this window size — small models on the list
-/// would otherwise compact on nearly every turn.
-const MIN_COMPACT_WINDOW_TOKENS: u64 = 32_000;
-
-/// Token budget for retained recent user messages (Codex:
-/// `COMPACT_USER_MESSAGE_MAX_TOKENS`).
-const RETAINED_USER_MESSAGE_BUDGET: usize = 20_000;
-
-/// Safety margin subtracted from the context threshold to leave room for
-/// estimator error and the completion itself.
-const TRIGGER_MARGIN_TOKENS: u64 = 8_000;
 
 /// (`codex-rs/prompts/templates/compact/prompt.md`).
 pub const SUMMARIZATION_PROMPT: &str = "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.\n\nInclude:\n- Current progress and key decisions made\n- Important context, constraints, or user preferences\n- What remains to be done (clear next steps)\n- Any critical data, examples, or references needed to continue\n\nBe concise, structured, and focused on helping the next LLM seamlessly continue the work.";
@@ -30,7 +19,7 @@ pub const SUMMARY_PREFIX: &str = "Another language model started to solve this p
 
 /// Rough token estimate: ~4 UTF-8 bytes per token.
 pub(super) fn approx_tokens(text: &str) -> u64 {
-    (text.len() as u64).div_ceil(4)
+    text.len().div_ceil(ESTIMATED_BYTES_PER_TOKEN) as u64
 }
 
 /// Clamp an upstream input-usage reading against the actual wire payload.
@@ -293,7 +282,7 @@ pub(crate) fn estimate_request_tokens(request: &CanonicalRequest) -> usize {
         // and an approximate footprint is all the estimator needs.
         bytes += format!("{tool:?}").len();
     }
-    bytes / 4
+    bytes / ESTIMATED_BYTES_PER_TOKEN
 }
 
 /// Upper bound on the plausible real token count of a request: bytes/2 ≈ the
@@ -301,5 +290,5 @@ pub(crate) fn estimate_request_tokens(request: &CanonicalRequest) -> usize {
 /// (CJK) requests land well below it; only pollution — server-side web-search
 /// tokens folded into the final usage — exceeds it by a wide margin.
 pub(crate) fn wire_token_ceiling(request: &CanonicalRequest) -> u64 {
-    (estimate_request_tokens(request) as u64) * 2
+    (estimate_request_tokens(request) as u64) * TOKEN_CEILING_MULTIPLIER
 }

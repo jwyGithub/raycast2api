@@ -126,6 +126,33 @@ fn no_account_sets_x_should_retry_false() {
 }
 
 #[tokio::test]
+async fn only_flagged_upstream_forbidden_errors_disable_retries() {
+    for (message, flagged) in [("account_unavailable", true), ("content policy", false)] {
+        let error = GatewayError::Upstream {
+            status: 403,
+            message: message.into(),
+        };
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            response
+                .headers()
+                .get("x-should-retry")
+                .map(|v| v.to_str().unwrap()),
+            flagged.then_some("false")
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body["error"]["code"].as_str(),
+            flagged.then_some("account_flagged")
+        );
+    }
+}
+
+#[tokio::test]
 async fn upstream_request_errors_keep_status_but_account_auth_errors_stay_gateway_failures() {
     for (upstream, expected, kind) in [
         (400, 400, "invalid_request_error"),

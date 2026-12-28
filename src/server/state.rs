@@ -1,8 +1,12 @@
 //! Shared application state passed to every handler.
 
+use super::constants::{
+    MAX_CONCURRENT_INFERENCES, MODELS_CACHE_TTL, MODELS_REDIS_TTL, MODELS_REFRESH_BACKOFF,
+};
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tokio::sync::{Mutex, RwLock};
 
@@ -18,11 +22,6 @@ use crate::storage::redis_store::RedisKv;
 
 use super::compact::CompactCache;
 use super::health::BackendHealth;
-
-/// In-process (L1) freshness of the model list; bounds Redis round-trips.
-const MODELS_CACHE_TTL: Duration = Duration::from_secs(300);
-/// Shared Redis (L2) lifetime of the model list. Delete the key to force a refresh.
-const MODELS_REDIS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Reference-counted handle to the shared state (axum `State`).
 pub type SharedState = Arc<AppState>;
@@ -66,7 +65,7 @@ struct ModelsCache {
     models: Vec<RaycastRawModel>,
 }
 
-/// 构造 `AppState` 所需的依赖;各 store 由调用方(main)持有同一个 `Db` 创建。
+/// 构造 `AppState` 所需的依赖，调用方使用同一个 `Db` 创建各 store。
 pub struct AppDeps {
     pub settings: Arc<Settings>,
     pub client: RaycastClient,
@@ -75,7 +74,7 @@ pub struct AppDeps {
     pub statistics: Arc<crate::statistics::store::StatisticsStore>,
     /// 与上面各 store 共用的 SQLite 连接,用于创建别名与 API Key store。
     pub db: crate::storage::db::Db,
-    /// 出口地区解析器(请求体 locale/user-preferences 的来源);main 构造。
+    /// 出口地区解析器（请求体 locale/user-preferences 的来源）。
     pub regions: Arc<crate::geo::EgressResolver>,
     /// Vision 日志 store(图片文件目录 + 元数据表)。
     pub vision: Arc<crate::vision::VisionStore>,
@@ -113,7 +112,9 @@ impl AppState {
             redis: None,
             dispatcher,
             health: BackendHealth::default(),
-            inference_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(64)),
+            inference_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_INFERENCES,
+            )),
             accounts,
             proxies,
             log,
@@ -205,7 +206,7 @@ impl AppState {
             .models_failed_at
             .lock()
             .await
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+            .is_some_and(|at| at.elapsed() < MODELS_REFRESH_BACKOFF)
         {
             if let Some(cache) = self.models_cache.read().await.as_ref() {
                 return Ok(cache.models.clone());

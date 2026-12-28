@@ -10,10 +10,11 @@ pub use super::wire::RaycastMidConversation;
 pub use replay::{ReplayPlan, attachment_identity, inline_identity, remote_identity, replay_plan};
 pub use tools::{IMAGE_ENDPOINTS, IMAGE_TOOLS, is_image_tool, pin_image_tool};
 
+use super::constants::IMAGE_REPLAY_LIMIT;
 use crate::core::request::CanonicalRequest;
 use crate::util::{current_timestamp, new_uuid};
 use messages::{build_messages, derive_message_id, derive_thread_id};
-use replay::{IMAGE_REPLAY_LIMIT, pending_uploads};
+use replay::pending_uploads;
 use tools::{append_call_descriptions, build_tools, has_host_executed_tools, tool_choice_wire};
 
 /// Raycast's base system prompt. The real client always sends this as

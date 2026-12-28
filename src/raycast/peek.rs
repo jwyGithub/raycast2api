@@ -71,7 +71,7 @@ async fn peek_payload(
         match tokio::time::timeout_at(deadline, bytes.next()).await {
             Ok(Some(Ok(chunk))) => {
                 captured.extend_from_slice(&chunk);
-                if captured.len() > 256 * 1024 {
+                if captured.len() > super::constants::MAX_PEEK_BYTES {
                     break;
                 }
                 if let Some(payload) = decoder.push_bytes(&chunk).into_iter().next() {
