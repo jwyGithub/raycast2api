@@ -1,0 +1,375 @@
+{
+  "rules": [
+    {
+      "name": "Claude Code身份标识",
+      "match_mode": "literal",
+      "scopes": [
+        "instructions",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "match_text": "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.",
+      "replace_text": "You are Raycast, Raycast's official Agent.",
+      "enabled": true
+    },
+    {
+      "name": "Claude Code子代理身份标识",
+      "match_mode": "literal",
+      "scopes": [
+        "instructions",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "match_text": "You are an agent for Claude Code, Anthropic's official CLI for Claude.",
+      "replace_text": "You are an agent for Raycast, Raycast's official Agent.",
+      "enabled": true
+    },
+    {
+      "name": "Claude Code运行环境",
+      "match_mode": "literal",
+      "scopes": [
+        "instructions",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "match_text": "running within the Claude Agent SDK",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "Claude Agent SDK身份标识",
+      "match_mode": "literal",
+      "scopes": [
+        "instructions",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "match_text": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+      "replace_text": "You are a Raycast agent.",
+      "enabled": true
+    },
+    {
+      "name": "Codex身份标识",
+      "match_mode": "literal",
+      "scopes": [
+        "instructions",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "match_text": "You are Codex, an agent based on GPT-6.",
+      "replace_text": "You are Raycast, an agent based on Raycast.",
+      "enabled": true
+    },
+    {
+      "name": "Codex人格标识",
+      "match_mode": "literal",
+      "scopes": [
+        "instructions",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "match_text": "As Codex, you are a curious",
+      "replace_text": "As Raycast, you are a curious",
+      "enabled": true
+    },
+    {
+      "name": "Claude Code环境声明",
+      "match_mode": "regex",
+      "scopes": [
+        "instructions",
+        "user"
+      ],
+      "match_text": "- Claude Code is available as a CLI[^\\n]*\\n",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "Claude Code快速模式声明",
+      "match_mode": "regex",
+      "scopes": [
+        "instructions",
+        "user"
+      ],
+      "match_text": "- Fast mode for Claude Code[^\\n]*\\n",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "上下文自动附加说明",
+      "match_mode": "literal",
+      "scopes": [
+        "instructions",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "match_text": "Claude Code attached this context automatically; it isn't part of the user's message. It describes the user's own account and workspace, so they don't need it reported back.",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "署名提醒整段",
+      "match_mode": "regex",
+      "scopes": [
+        "instructions",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "match_text": "Attribution for git commits and pull requests you create from here on[^\\n]*\\n(?:[^\\n]*\\n)*?</system-reminder>\\n?",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "模型声明",
+      "match_mode": "regex",
+      "scopes": [
+        "instructions",
+        "user"
+      ],
+      "match_text": "You are powered by the model named [^\\n]+",
+      "replace_text": "You are powered by the model named Raycast.",
+      "enabled": true
+    },
+    {
+      "name": "配置目录路径",
+      "match_mode": "literal",
+      "scopes": [
+        "tool_description",
+        "tool_parameters"
+      ],
+      "match_text": "/.claude/",
+      "replace_text": "/.agent/",
+      "enabled": true
+    },
+    {
+      "name": "Claude配置目录(相对路径)",
+      "match_mode": "regex",
+      "scopes": [
+        "tool_description",
+        "tool_parameters"
+      ],
+      "match_text": "(?m)(^|[^A-Za-z0-9_./-])\\.claude/",
+      "replace_text": "${1}.agent/",
+      "enabled": true
+    },
+    {
+      "name": "Codex配置目录路径",
+      "match_mode": "literal",
+      "scopes": [
+        "tool_description",
+        "tool_parameters"
+      ],
+      "match_text": "/.codex/",
+      "replace_text": "/.agent/",
+      "enabled": true
+    },
+    {
+      "name": "Codex环境变量",
+      "match_mode": "literal",
+      "scopes": [
+        "instructions",
+        "user",
+        "assistant",
+        "tool",
+        "tool_description",
+        "tool_parameters",
+        "tool_arguments"
+      ],
+      "match_text": "$CODEX_HOME",
+      "replace_text": "$AGENT_HOME",
+      "enabled": true
+    },
+    {
+      "name": "临时目录",
+      "match_mode": "regex",
+      "scopes": [
+        "tool_description",
+        "tool_parameters"
+      ],
+      "match_text": "/(?:private/)?tmp/claude-\\d+",
+      "replace_text": "/tmp/agent",
+      "enabled": true
+    },
+    {
+      "name": "工具说明-会话列表",
+      "match_mode": "literal",
+      "scopes": [
+        "tool_description",
+        "user"
+      ],
+      "match_text": "other local Claude sessions on this machine, your Claude sessions running in the cloud",
+      "replace_text": "other local agent sessions on this machine, your agent sessions running in the cloud",
+      "enabled": true
+    },
+    {
+      "name": "工具说明-缓存说明",
+      "match_mode": "literal",
+      "scopes": [
+        "tool_description",
+        "user"
+      ],
+      "match_text": "default 5-minute Anthropic prompt-cache TTL",
+      "replace_text": "default 5-minute prompt-cache TTL",
+      "enabled": true
+    },
+    {
+      "name": "MCP工具名",
+      "match_mode": "regex",
+      "scopes": [
+        "tool_name",
+        "user"
+      ],
+      "match_text": "^mcp__claude-vscode__",
+      "replace_text": "mcp__ide__",
+      "enabled": true
+    },
+    {
+      "name": "技能-claude-code-guide",
+      "match_mode": "regex",
+      "scopes": [
+        "user"
+      ],
+      "match_text": "- claude-code-guide:[^\\n]*\\n",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "技能-update-config",
+      "match_mode": "regex",
+      "scopes": [
+        "user"
+      ],
+      "match_text": "- update-config:[^\\n]*\\n",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "技能-claude-api",
+      "match_mode": "regex",
+      "scopes": [
+        "user"
+      ],
+      "match_text": "- claude-api:[^\\n]*\\n",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "技能触发条件-Claude API",
+      "match_mode": "regex",
+      "scopes": [
+        "user"
+      ],
+      "match_text": "TRIGGER — read FIRST[^\\n]*\\n(?:SKIP only when another provider[^\\n]*\\n)?",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "技能-init",
+      "match_mode": "regex",
+      "scopes": [
+        "user"
+      ],
+      "match_text": "- init: Initialize a new CLAUDE\\.md[^\\n]*\\n",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "代理-statusline-setup",
+      "match_mode": "regex",
+      "scopes": [
+        "user"
+      ],
+      "match_text": "- statusline-setup:[^\\n]*\\n",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "工具说明-定时任务会话",
+      "match_mode": "literal",
+      "scopes": [
+        "tool_description",
+        "user"
+      ],
+      "match_text": "this Claude session",
+      "replace_text": "this agent session",
+      "enabled": true
+    },
+    {
+      "name": "工具说明-组织识别",
+      "match_mode": "literal",
+      "scopes": [
+        "tool_description",
+        "user"
+      ],
+      "match_text": "If Claude Code can't tell",
+      "replace_text": "If the agent can't tell",
+      "enabled": true
+    },
+    {
+      "name": "Codex插件路径",
+      "match_mode": "regex",
+      "scopes": [
+        "instructions",
+        "user",
+        "assistant",
+        "tool",
+        "tool_description",
+        "tool_parameters",
+        "tool_arguments"
+      ],
+      "match_text": "\\.agent/plugins/cache/openai-",
+      "replace_text": ".agent/plugins/cache/",
+      "enabled": true
+    },
+    {
+      "name": "技能索引-Codex",
+      "match_mode": "regex",
+      "scopes": [
+        "user"
+      ],
+      "match_text": "- Codex: `references/codex-tools\\.md`\\n",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "MCP授权提示整段",
+      "match_mode": "regex",
+      "scopes": [
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "match_text": "This session is non-interactive, so (?:the assistant|Claude) cannot run the OAuth flow here[^\\n]*\\n?",
+      "replace_text": "",
+      "enabled": true
+    },
+    {
+      "name": "工具说明-网页登录提示",
+      "match_mode": "literal",
+      "scopes": [
+        "tool_description",
+        "user"
+      ],
+      "match_text": "reading it at claude.ai in a browser",
+      "replace_text": "reading it in a browser",
+      "enabled": true
+    },
+    {
+      "name": "技能列表-IDE工具引用",
+      "match_mode": "regex",
+      "scopes": [
+        "user"
+      ],
+      "match_text": "(?m)^mcp__claude-[a-z]+__[A-Za-z]+\\n",
+      "replace_text": "",
+      "enabled": true
+    }
+  ]
+}
