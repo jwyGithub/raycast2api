@@ -108,7 +108,7 @@ fn empty_message_list_is_not_first_turn() {
 
 #[test]
 fn title_body_matches_capture_shape() {
-    let body = build_title_body(&base_request()).unwrap();
+    let body = build_title_body(&base_request()).unwrap().json;
     // 键序对齐抓包:locale → additional_system_instructions → messages →
     // source → temperature → model → provider → buffer_id(serde 保留
     // 结构体字段序;serde_json::Value 会丢键序,所以直接对字符串断言)。

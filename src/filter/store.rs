@@ -1,8 +1,11 @@
 use diesel::{connection::SimpleConnection, prelude::*};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, sync::RwLock};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::RwLock,
+};
 
-use super::{Filters, Snapshot};
+use super::{Filters, Scope, Snapshot};
 use crate::error::GatewayError;
 use crate::storage::{
     db::{Db, blocking},
@@ -16,25 +19,46 @@ CREATE TABLE IF NOT EXISTS filter_rules (
     name TEXT NOT NULL,
     match_text TEXT NOT NULL CHECK(match_text <> ''),
     replace_text TEXT NOT NULL,
+    match_mode TEXT NOT NULL,
+    scopes TEXT NOT NULL,
     enabled INTEGER NOT NULL,
     sort_order INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );";
 
-#[derive(Queryable, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct Scopes(pub BTreeSet<Scope>);
+
+impl Default for Scopes {
+    fn default() -> Self {
+        Self(BTreeSet::from([Scope::Instructions]))
+    }
+}
+
+impl TryFrom<String> for Scopes {
+    type Error = serde_json::Error;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        serde_json::from_str(&value)
+    }
+}
+
+#[derive(Clone, Debug, Queryable, Serialize)]
 pub(crate) struct Rule {
-    id: i64,
-    name: String,
+    pub id: i64,
+    pub(super) name: String,
     pub(super) match_text: String,
     pub(super) replace_text: String,
+    pub(super) match_mode: String,
+    #[diesel(deserialize_as = String)]
+    pub(super) scopes: Scopes,
     pub(super) enabled: bool,
     sort_order: i64,
     created_at: i64,
     updated_at: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateRule {
     #[serde(default)]
@@ -42,17 +66,34 @@ pub(crate) struct CreateRule {
     match_text: String,
     #[serde(default)]
     replace_text: String,
+    match_mode: Option<String>,
+    #[serde(default)]
+    scopes: Scopes,
     enabled: Option<bool>,
 }
 
-#[derive(Deserialize, AsChangeset)]
-#[diesel(table_name = t)]
+impl From<Rule> for CreateRule {
+    fn from(rule: Rule) -> Self {
+        Self {
+            name: rule.name,
+            match_text: rule.match_text,
+            replace_text: rule.replace_text,
+            match_mode: Some(rule.match_mode),
+            scopes: rule.scopes,
+            enabled: Some(rule.enabled),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateRule {
     id: i64,
     name: Option<String>,
     match_text: Option<String>,
     replace_text: Option<String>,
+    match_mode: Option<String>,
+    scopes: Option<Scopes>,
     enabled: Option<bool>,
 }
 
@@ -82,17 +123,35 @@ fn require_row(count: usize) -> QueryResult<()> {
     }
 }
 
+struct ChangeError(GatewayError);
+
+impl From<diesel::result::Error> for ChangeError {
+    fn from(error: diesel::result::Error) -> Self {
+        Self(sql_error(error))
+    }
+}
+
 impl FilterStore {
     pub fn new(db: Db) -> Result<Self, String> {
         let rules = blocking(|| {
-            let mut conn = db.lock();
-            conn.batch_execute(SCHEMA)?;
-            rows(&mut conn)
+            db.lock().immediate_transaction(|conn| {
+                conn.batch_execute(SCHEMA)?;
+                let has_scopes = diesel::select(diesel::dsl::sql::<diesel::sql_types::Bool>(
+                    "EXISTS (SELECT 1 FROM pragma_table_info('filter_rules') WHERE name = 'scopes')",
+                )).get_result::<bool>(conn)?;
+                if !has_scopes {
+                    conn.batch_execute(
+                        "ALTER TABLE filter_rules ADD COLUMN match_mode TEXT NOT NULL DEFAULT 'literal';
+                         ALTER TABLE filter_rules ADD COLUMN scopes TEXT NOT NULL DEFAULT '[\"instructions\"]';",
+                    )?;
+                }
+                rows(conn)
+            })
         })
         .map_err(|e| e.to_string())?;
         Ok(Self {
             db,
-            active: RwLock::new(Filters::snapshot(&rules)),
+            active: RwLock::new(Filters::snapshot(&rules)?),
         })
     }
 
@@ -111,19 +170,29 @@ impl FilterStore {
         blocking(|| {
             // 持有数据库写锁直到发布新快照，避免并发写入导致缓存回退。
             let mut conn = self.db.lock();
-            let rules = conn
-                .transaction(|conn| {
+            let (rules, snapshot) = conn
+                .transaction::<_, ChangeError, _>(|conn| {
                     edit(conn)?;
-                    rows(conn)
+                    let rules = rows(conn)?;
+                    let snapshot = Filters::snapshot(&rules)
+                        .map_err(|msg| ChangeError(GatewayError::BadRequest(msg)))?;
+                    Ok((rules, snapshot))
                 })
-                .map_err(sql_error)?;
-            *self.active.write().expect("filter cache poisoned") = Filters::snapshot(&rules);
+                .map_err(|e| e.0)?;
+            *self.active.write().expect("filter cache poisoned") = snapshot;
             Ok(rules)
         })
     }
 
     pub fn create(&self, rule: CreateRule) -> Result<Vec<Rule>, GatewayError> {
-        if rule.match_text.is_empty() {
+        self.append(vec![rule])
+    }
+
+    pub fn append(&self, rules: Vec<CreateRule>) -> Result<Vec<Rule>, GatewayError> {
+        if rules.is_empty() {
+            return Err(GatewayError::BadRequest("导入的规则列表不能为空".into()));
+        }
+        if rules.iter().any(|rule| rule.match_text.is_empty()) {
             return Err(GatewayError::BadRequest("匹配内容不能为空".into()));
         }
         self.change(|conn| {
@@ -131,17 +200,22 @@ impl FilterStore {
                 .select(diesel::dsl::max(t::sort_order))
                 .first(conn)?;
             let now = unix_secs() as i64;
-            diesel::insert_into(t::table)
-                .values((
-                    t::name.eq(rule.name),
-                    t::match_text.eq(rule.match_text),
-                    t::replace_text.eq(rule.replace_text),
-                    t::enabled.eq(rule.enabled.unwrap_or(true)),
-                    t::sort_order.eq(last.unwrap_or(0) + 1),
-                    t::created_at.eq(now),
-                    t::updated_at.eq(now),
-                ))
-                .execute(conn)?;
+            for (index, rule) in rules.into_iter().enumerate() {
+                diesel::insert_into(t::table)
+                    .values((
+                        t::name.eq(rule.name),
+                        t::match_text.eq(rule.match_text),
+                        t::replace_text.eq(rule.replace_text),
+                        t::match_mode.eq(rule.match_mode.as_deref().unwrap_or("literal")),
+                        t::scopes.eq(serde_json::to_string(&rule.scopes)
+                            .expect("scope names are JSON strings")),
+                        t::enabled.eq(rule.enabled.unwrap_or(true)),
+                        t::sort_order.eq(last.unwrap_or(0) + index as i64 + 1),
+                        t::created_at.eq(now),
+                        t::updated_at.eq(now),
+                    ))
+                    .execute(conn)?;
+            }
             Ok(())
         })
     }
@@ -153,13 +227,28 @@ impl FilterStore {
         if rule.name.is_none()
             && rule.match_text.is_none()
             && rule.replace_text.is_none()
+            && rule.match_mode.is_none()
+            && rule.scopes.is_none()
             && rule.enabled.is_none()
         {
             return Err(GatewayError::BadRequest("请指定需要修改的字段".into()));
         }
+        let scopes = rule
+            .scopes
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         self.change(|conn| {
             let count = diesel::update(t::table.find(rule.id))
-                .set((rule, t::updated_at.eq(unix_secs() as i64)))
+                .set((
+                    rule.name.map(|v| t::name.eq(v)),
+                    rule.match_text.map(|v| t::match_text.eq(v)),
+                    rule.replace_text.map(|v| t::replace_text.eq(v)),
+                    rule.match_mode.map(|v| t::match_mode.eq(v)),
+                    scopes.map(|v| t::scopes.eq(v)),
+                    rule.enabled.map(|v| t::enabled.eq(v)),
+                    t::updated_at.eq(unix_secs() as i64),
+                ))
                 .execute(conn)?;
             require_row(count)
         })

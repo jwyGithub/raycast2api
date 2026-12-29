@@ -1,5 +1,5 @@
 import { LitElement, html, nothing } from 'https://cdn.jsdelivr.net/gh/lit/dist@3/core/lit-core.min.js';
-import { message } from '../components.js';
+import { copyWithTextarea, message } from '../components.js';
 import { modelAbilityColumn } from '../components/model-tags.js';
 import { tierIcon } from '../components/tier-icon.js';
 
@@ -10,10 +10,9 @@ const statuses = {
     expired: ['已过期', 'bg-amber-50 text-amber-900'],
     quota_exceeded: ['已超额', 'bg-red-50 text-red-800']
 };
-const field = 'h-9 w-full rounded-lg border border-line bg-white px-3 text-[13px] text-ink disabled:opacity-50';
 // 与 ui-button primary 同款；表单提交需要原生 submit 按钮（保留浏览器校验与回车提交）。
 const submit =
-    'inline-flex min-h-9 items-center justify-center rounded-lg border border-brand bg-brand px-3 py-2 text-[13px] leading-[18px] font-medium text-white hover:border-[#3d4450] hover:bg-[#3d4450] disabled:cursor-not-allowed disabled:opacity-40';
+    'inline-flex min-h-9 items-center justify-center rounded-lg border border-brand bg-brand px-3 py-2 text-[13px] leading-[18px] font-medium text-white disabled:cursor-not-allowed';
 const link = 'rounded px-1 py-1 text-blue-700 hover:bg-blue-50';
 const offset = 8 * 60 * 60;
 const toWallClock = seconds => (seconds == null ? '' : new Date((seconds + offset) * 1000).toISOString().slice(0, 19));
@@ -72,7 +71,7 @@ class ApiKeysPanel extends LitElement {
         this.filters = {};
         this.query = { ...blank };
         this.togglingId = '';
-        const secret = this.querySelector('dialog input[readonly], dialog input[type=password]');
+        const secret = this.querySelector('dialog ui-input[readonly], dialog ui-input[type=password]');
         if (secret) secret.value = '';
         this.querySelector('dialog')?.close();
         this.closeDialog();
@@ -229,21 +228,7 @@ class ApiKeysPanel extends LitElement {
             }
         } catch {}
         if (this.pendingCopy !== pending || this.dialog) return;
-        if (!copied) {
-            const input = document.createElement('textarea');
-            input.value = row.api_key;
-            input.readOnly = true;
-            input.style.cssText = 'position:fixed;left:-9999px;top:0';
-            this.append(input);
-            input.select();
-            input.setSelectionRange(0, input.value.length);
-            try {
-                copied = document.execCommand('copy');
-            } catch {
-            } finally {
-                input.remove();
-            }
-        }
+        if (!copied) copied = copyWithTextarea(this, row.api_key);
         if (copied) message('API Key 已复制', 'success');
         else this.dialog = { type: 'copy', row };
     }
@@ -339,8 +324,7 @@ class ApiKeysPanel extends LitElement {
                           ${draft.mode === 'custom'
                               ? html`<label class="grid gap-1 text-xs text-muted"
                                     >自定义 API Key
-                                    <input
-                                        class=${field}
+                                    <ui-input
                                         type="password"
                                         autocomplete="off"
                                         minlength="16"
@@ -348,23 +332,21 @@ class ApiKeysPanel extends LitElement {
                                         required
                                         .value=${draft.api_key}
                                         @input=${e => this.setDraft('api_key', e.target.value)}
-                                    />
+                                    ></ui-input>
                                     <span>16 至 128 个字符，不含空格；保存后不可修改。</span></label
                                 >`
                               : nothing}`}
                 <label class="grid gap-1 text-xs text-muted"
                     >名称（可选）
-                    <input
-                        class=${field}
+                    <ui-input
                         type="text"
                         maxlength="64"
                         .value=${draft.name}
                         @input=${e => this.setDraft('name', e.target.value)}
-                /></label>
+                ></ui-input></label>
                 <div class="grid gap-3 sm:grid-cols-2">
                     <label class="grid gap-1 text-xs text-muted"
-                        >并发上限<input
-                            class=${field}
+                        >并发上限<ui-input
                             type="number"
                             min="1"
                             max="4294967295"
@@ -372,7 +354,7 @@ class ApiKeysPanel extends LitElement {
                             required
                             .value=${String(draft.concurrency_limit)}
                             @input=${e => this.setDraft('concurrency_limit', e.target.value)}
-                    /></label>
+                    ></ui-input></label>
                     <div class="grid gap-1 text-xs text-muted">
                         <span>有效期类型</span
                         ><ui-select
@@ -418,15 +400,14 @@ class ApiKeysPanel extends LitElement {
                     ${draft.quota_kind !== 'unlimited'
                         ? html`<label class="grid gap-1 text-xs text-muted"
                               >总额度（${draft.quota_kind === 'credits' ? 'Credits' : 'Cost'}）
-                              <input
-                                  class=${field}
+                              <ui-input
                                   type="text"
                                   inputmode="decimal"
                                   pattern="[0-9]+([.][0-9]{1,9})?"
                                   required
                                   .value=${draft.quota_limit}
                                   @input=${e => this.setDraft('quota_limit', e.target.value)}
-                          /></label>`
+                          ></ui-input></label>`
                         : nothing}
                 </div>
             </fieldset>
@@ -443,23 +424,21 @@ class ApiKeysPanel extends LitElement {
             ...(edit
                 ? [
                       {
-                          label: html`<input
-                              type="checkbox"
+                          label: html`<ui-checkbox
                               aria-label="全选当前可用模型"
                               title="全选当前可用模型"
                               .checked=${available.length > 0 && picked === available.length}
                               .indeterminate=${picked > 0 && picked < available.length}
                               ?disabled=${!!busy || !available.length}
                               @change=${e => this.selectAll(e.target.checked)}
-                          />`,
+                          ></ui-checkbox>`,
                           render: item =>
-                              html`<input
-                                  type="checkbox"
+                              html`<ui-checkbox
                                   aria-label=${'选择模型 ' + item.id}
                                   .checked=${selected.has(item.id)}
                                   ?disabled=${!!busy}
                                   @change=${e => this.selectModel(item.id, e.target.checked)}
-                              />`
+                              ></ui-checkbox>`
                       }
                   ]
                 : []),
@@ -473,7 +452,7 @@ class ApiKeysPanel extends LitElement {
                     </div>`
             },
             { label: '名称', render: item => html`<ui-tooltip .content=${item.name || '—'}></ui-tooltip>` },
-            { ...modelAbilityColumn, class: 'api-key-model-abilities' },
+            { ...modelAbilityColumn, class: '[&>div]:flex-wrap [&>div]:whitespace-normal [&>div]:wrap-anywhere' },
             {
                 label: '全局别名',
                 render: item => html`<ui-tooltip .content=${item.aliases.map(alias => alias.alias).join('、') || '—'}></ui-tooltip>`
@@ -488,7 +467,9 @@ class ApiKeysPanel extends LitElement {
                 ? html`<p class="mb-2 text-xs text-muted">${unrestricted ? '当前不限制 · ' : ''}已勾选 ${selected.size} 个模型</p>`
                 : nothing}
             <ui-table
-                class="api-key-model-table max-h-[50dvh]"
+                class="max-h-[50dvh] [&_table]:table-fixed [&_th]:whitespace-normal [&_th]:wrap-anywhere
+                       max-[641px]:[&_:is(th,td)]:px-1.5 [&_:is(th,td):has(>ui-checkbox)]:w-8
+                       [&_:is(th,td):has(>ui-checkbox)]:px-0 [&_:is(th,td):has(>ui-checkbox)]:text-center"
                 caption="API Key 可用模型"
                 .columns=${columns}
                 .rows=${rows}
@@ -529,8 +510,8 @@ class ApiKeysPanel extends LitElement {
             title = '手动复制 API Key';
             content = html`<label class="grid gap-2 text-xs text-muted"
                 >自动复制不可用，请选中下方 Key 手动复制。
-                <input class="${field} font-mono" readonly autocomplete="off" .value=${dialog.row.api_key} @focus=${e => e.target.select()}
-            /></label>`;
+                <ui-input input-class="font-mono" readonly autocomplete="off" .value=${dialog.row.api_key} @focusin=${e => e.target.select()}
+            ></ui-input></label>`;
         } else if (dialog) {
             const revoke = dialog.type === 'delete';
             title = revoke ? '删除 API Key' : '重置用量';
@@ -565,16 +546,15 @@ class ApiKeysPanel extends LitElement {
             <div class="mb-4 flex shrink-0 flex-wrap items-center gap-3">
                 <div class="flex min-w-48 flex-1 items-center gap-3">
                     <label for="api-key-filter" class="shrink-0 whitespace-nowrap text-xs text-muted">API Key</label>
-                    <input
-                        id="api-key-filter"
-                        class=${field}
+                    <ui-input
+                        input-id="api-key-filter"
                         type="password"
                         autocomplete="off"
                         placeholder="输入完整 Key 精确匹配"
                         .value=${this.query.api_key}
                         @input=${e => this.setQuery('api_key', e.target.value)}
                         @keydown=${e => e.key === 'Enter' && !this.loading && this.search()}
-                    />
+                    ></ui-input>
                 </div>
                 <div class="flex items-center gap-3">
                     <span class="shrink-0 whitespace-nowrap text-xs text-muted">状态</span>

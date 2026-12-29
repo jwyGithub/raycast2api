@@ -365,14 +365,14 @@ class ImageGenPanel extends LitElement {
                                 class="h-9 shrink-0 cursor-pointer rounded-lg border border-line px-3 text-[13px] leading-9 select-none ${busy || this.references.length >= MAX_REFERENCE_COUNT ? 'pointer-events-none opacity-40' : ''}"
                             >
                                 ${this.references.length ? '再加一张' : '选择图片'}
-                                <input
+                                <ui-input
                                     type="file"
                                     accept=${ACCEPTED_REFERENCE_TYPES.join(',')}
                                     multiple
-                                    class="hidden"
+                                    hidden
                                     ?disabled=${busy || this.references.length >= MAX_REFERENCE_COUNT}
                                     @change=${e => this.pickReference(e)}
-                                />
+                                ></ui-input>
                             </label>
                             ${this.references.map((src, index) => html`<span class="relative shrink-0">
                                 <button
@@ -400,15 +400,15 @@ class ImageGenPanel extends LitElement {
                     </div>
                     <div class="flex flex-1 flex-col gap-1.5">
                         <label for="imagegen-prompt" class="text-xs text-muted">生图提示词</label>
-                        <textarea
-                            id="imagegen-prompt"
-                            class="min-h-28 w-full flex-1 resize-none rounded-lg border border-line bg-white px-3 py-2 text-[13px] leading-5"
+                        <ui-textarea
+                            input-id="imagegen-prompt"
+                            input-class="min-h-28 flex-1 resize-none"
                             placeholder=${this.references.length ? '描述要如何改编参考图…（支持粘贴图片）' : '描述要生成的图片…（支持 Ctrl/Cmd+V 粘贴参考图）'}
                             .value=${this.prompt}
                             ?disabled=${busy}
                             @input=${e => (this.prompt = e.target.value)}
                             @paste=${e => this.pasteReference(e)}
-                        ></textarea>
+                        ></ui-textarea>
                     </div>
                     <button
                         type="button"

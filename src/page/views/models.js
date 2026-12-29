@@ -1,5 +1,5 @@
 import { LitElement, html } from 'https://cdn.jsdelivr.net/gh/lit/dist@3/core/lit-core.min.js';
-import { message } from '../components.js';
+import { copyWithTextarea, message } from '../components.js';
 import { modelCapabilityColumns, modelTag } from '../components/model-tags.js';
 import { tierIcon } from '../components/tier-icon.js';
 import { formatDate } from '../utils.js';
@@ -153,19 +153,7 @@ class ModelsPanel extends LitElement {
             await navigator.clipboard.writeText(text);
             copied = true;
         } catch {
-            const input = document.createElement('textarea');
-            input.value = text;
-            input.readOnly = true;
-            input.style.cssText = 'position:fixed;left:-9999px;top:0';
-            // 模态弹窗打开时页面其余部分是 inert,临时输入框必须放进弹窗里才能选中。
-            (this.querySelector('dialog[open]') || this).append(input);
-            input.select();
-            try {
-                copied = document.execCommand('copy');
-            } catch {
-            } finally {
-                input.remove();
-            }
+            copied = copyWithTextarea(this.querySelector('dialog[open]') || this, text);
         }
         if (copied) message('模型ID已复制', 'success');
         else message('复制失败，请手动复制。');
@@ -369,15 +357,15 @@ class ModelsPanel extends LitElement {
                 @submit=${event => this.addAlias(event)}
             >
                 <label for="model-alias-input" class="sr-only">映射名称</label>
-                <input
-                    id="model-alias-input"
-                    class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 font-mono text-xs"
+                <ui-input
+                    input-id="model-alias-input"
+                    input-class="flex-1 font-mono"
                     placeholder="输入映射名称，例如 claude-sonnet-5-5"
                     autocomplete="off"
                     .value=${this.aliasInput}
                     ?disabled=${this.aliasBusy}
                     @input=${e => (this.aliasInput = e.target.value)}
-                />
+                ></ui-input>
                 <button class="h-9 shrink-0 rounded-lg bg-brand px-4 text-xs text-white disabled:opacity-40" ?disabled=${this.aliasBusy}>
                     添加
                 </button>

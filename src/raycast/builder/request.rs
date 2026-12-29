@@ -1,5 +1,6 @@
 //! Prepared chat request. Serde omits attachment upload work and local routing metadata.
 use super::super::wire::{RaycastMessage, RaycastMidConversation};
+use crate::filter::{FilterHit, Scope, ToolAliases};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -82,15 +83,39 @@ pub struct RaycastChatRequest {
 }
 
 impl RaycastChatRequest {
-    pub(crate) fn apply_filters(&mut self) -> Result<(), crate::error::GatewayError> {
-        if let Some(filters) = &self.filters {
-            let texts = self
-                .messages
-                .iter_mut()
-                .map(|message| &mut message.content.text);
-            filters.apply(self.additional_system_instructions.iter_mut().chain(texts))?;
+    pub(crate) fn apply_filters(
+        &mut self,
+    ) -> Result<(Vec<FilterHit>, ToolAliases), crate::error::GatewayError> {
+        let Some(filters) = &self.filters else {
+            return Ok(Default::default());
+        };
+        let mut run = filters.run();
+        if let Some(instructions) = &mut self.additional_system_instructions {
+            run.text(Scope::Instructions, instructions)?;
         }
-        Ok(())
+        let aliases = run.tools(&mut self.tools)?;
+        if let Some(choice) = &mut self.tool_choice
+            && !matches!(choice.as_str(), "none" | "required")
+        {
+            run.reference(choice, &aliases)?;
+        }
+        for message in &mut self.messages {
+            for call in &mut message.tool_calls {
+                run.reference(&mut call.function.name, &aliases)?;
+                run.arguments(&mut call.function.arguments, &aliases)?;
+            }
+            if let Some(name) = &mut message.name {
+                run.reference(name, &aliases)?;
+            }
+            let scope = match message.role.as_str() {
+                "user" => Scope::User,
+                "assistant" => Scope::Assistant,
+                "tool" => Scope::Tool,
+                _ => continue,
+            };
+            run.text(scope, &mut message.content.text)?;
+        }
+        Ok((run.finish(), aliases))
     }
 }
 

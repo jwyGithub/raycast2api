@@ -124,7 +124,7 @@ class UiSelect extends LitElement {
                 aria-expanded=${String(this.expanded)}
                 aria-controls=${this.listId}
                 aria-activedescendant=${this.expanded ? this.listId + '-' + this.activeIndex : ''}
-                class="flex h-9 w-full min-w-32 items-center justify-between gap-3 rounded-lg border border-line bg-white px-3 text-[13px] text-ink hover:border-[#c9ced7] hover:bg-slate-50 disabled:opacity-40"
+                class="flex h-9 w-full min-w-32 items-center justify-between gap-3 rounded-lg px-3 text-[13px] enabled:bg-white enabled:text-ink"
                 ?disabled=${this.disabled}
                 @click=${() => (this.expanded ? this.close() : this.open())}
                 @keydown=${this.onKeydown}
@@ -159,7 +159,7 @@ class UiSelect extends LitElement {
                             role="option"
                             aria-selected=${String(value === this.value)}
                             data-active=${String(index === this.activeIndex)}
-                            class="flex min-h-9 cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 hover:bg-slate-100 data-[active=true]:bg-slate-100 aria-selected:font-medium"
+                            class="flex min-h-9 cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2"
                             @click=${() => this.choose(index)}
                         >
                             <span>${label}</span>

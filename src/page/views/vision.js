@@ -287,15 +287,10 @@ class VisionPanel extends LitElement {
     renderDetailContent() {
         const detail = this.detail;
         const refs = detail?.reference_images || [];
-        return html`<div class="log-detail-content grid h-[min(54rem,82dvh)] min-h-52 grid-rows-[auto_minmax(0,2fr)_minmax(0,1fr)] gap-4">
+        return html`<div class="grid h-[min(54rem,82dvh)] min-h-52 grid-rows-[auto_minmax(0,2fr)_minmax(0,1fr)] gap-4 bg-white text-[#202948]">
             ${detail ? this.renderDetailSummary(detail) : ''}
-            <section
-                data-kind="headers"
-                class="log-region relative flex min-h-0 min-w-0 flex-col items-center justify-center rounded-lg border bg-slate-50 p-4"
-            >
-                <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">
-                    图片预览
-                </h3>
+            <section data-kind="headers" class="log-region items-center justify-center bg-slate-50 p-4">
+                <h3>图片预览</h3>
                 ${detail?.image_data_url
                     ? html`<button
                           type="button"
@@ -310,11 +305,8 @@ class VisionPanel extends LitElement {
             </section>
             <div class="grid min-h-0 min-w-0 ${refs.length ? 'grid-cols-2 max-[700px]:grid-cols-1' : 'grid-cols-1'} gap-4">
                 ${refs.length
-                    ? html`<section
-                          data-kind="references"
-                          class="log-region relative flex min-h-0 min-w-0 flex-col rounded-lg border bg-slate-50"
-                      >
-                          <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">
+                    ? html`<section data-kind="references" class="log-region border-[#ecc896] bg-slate-50">
+                          <h3 class="bg-[#fbe9cf] text-[#8a4b08]">
                               参考图（${refs.length} 张）
                           </h3>
                           <div class="flex min-h-0 min-w-0 flex-1 flex-wrap content-start items-start gap-2.5 overflow-auto overscroll-contain p-3 pt-4">
@@ -336,13 +328,13 @@ class VisionPanel extends LitElement {
                           </div>
                       </section>`
                     : ''}
-                <section data-kind="body" class="log-region relative flex min-h-0 min-w-0 flex-col rounded-lg border">
-                    <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">
+                <section data-kind="body" class="log-region">
+                    <h3>
                         ${detail?.kind === 'vision' ? '回答摘要（本请求响应文本 · 仅诊断参考）' : '生图参数（gpt_image arguments）'}
                     </h3>
                     <button
                         type="button"
-                        class="log-region-copy absolute right-2 top-1.5 grid size-7 place-items-center rounded-md"
+                        class="log-region-copy"
                         aria-label="复制内容"
                         title="复制内容"
                         @click=${() =>
@@ -392,23 +384,21 @@ ${this.formatArguments(detail?.kind === 'vision' ? detail?.answer_preview : deta
                     </div>
                     <div class="grid grid-cols-[2.5rem_minmax(0,1fr)] items-center gap-2">
                         <label for="vision-account" class="whitespace-nowrap text-xs text-muted">账号</label>
-                        <input
-                            id="vision-account"
-                            class="h-9 w-full min-w-0 rounded-lg border border-line bg-white px-3 text-[13px]"
+                        <ui-input
+                            input-id="vision-account"
                             placeholder="账号邮箱（可选）"
                             .value=${this.accountEmail}
                             @input=${e => (this.accountEmail = e.target.value)}
-                        />
+                        ></ui-input>
                     </div>
                     <div class="grid grid-cols-[2.5rem_minmax(0,1fr)] items-center gap-2">
                         <label for="vision-request-id" class="whitespace-nowrap text-xs text-muted">请求 ID</label>
-                        <input
-                            id="vision-request-id"
-                            class="h-9 w-full min-w-0 rounded-lg border border-line bg-white px-3 text-[13px]"
+                        <ui-input
+                            input-id="vision-request-id"
                             placeholder="输入完整客户端请求 ID"
                             .value=${this.requestId}
                             @input=${e => (this.requestId = e.target.value)}
-                        />
+                        ></ui-input>
                     </div>
                 </div>
                 <div class="flex flex-wrap items-center gap-3">

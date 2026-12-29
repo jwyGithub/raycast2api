@@ -36,6 +36,8 @@ diesel::table! {
         name -> Text,
         match_text -> Text,
         replace_text -> Text,
+        match_mode -> Text,
+        scopes -> Text,
         enabled -> Bool,
         sort_order -> BigInt,
         created_at -> BigInt,
@@ -65,6 +67,7 @@ diesel::table! {
         inbound_json -> Nullable<Text>,
         upstream_headers -> Nullable<Text>,
         upstream_json -> Nullable<Text>,
+        filter_hits -> Nullable<Text>,
         response_headers -> Nullable<Text>,
         response_text -> Nullable<Text>,
     }

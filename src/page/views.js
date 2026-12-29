@@ -225,23 +225,23 @@ class AccountConsole extends LitElement {
                 .content=${html`<form @submit=${event => this.login(event)}>
                     <p id="login-description" class="text-xs leading-5 text-muted">请输入控制台密码以继续。</p>
                     <label for="dashboard-password" class="mt-5 block text-xs font-medium">控制台密码</label>
-                    <input
-                        id="dashboard-password"
+                    <ui-input
+                        input-id="dashboard-password"
                         name="dashboard_password"
                         type="password"
                         autocomplete="current-password"
-                        autofocus
+                        input-autofocus
                         required
                         aria-invalid=${this.loginError ? 'true' : 'false'}
                         aria-describedby="login-error"
-                        class="mt-2 w-full rounded-lg border border-line bg-slate-50 px-3 py-2 text-sm outline-none focus:border-brand focus:bg-white max-[700px]:text-base"
+                        input-class="mt-2"
                         .value=${this.dashboardPassword}
                         ?disabled=${this.loggingIn}
                         @input=${event => {
                             this.dashboardPassword = event.target.value;
                             this.loginError = '';
                         }}
-                    />
+                    ></ui-input>
                     <p id="login-error" role="alert" class="mt-2 min-h-5 text-xs leading-5 text-red-600">${this.loginError}</p>
                     <button
                         type="submit"
@@ -276,9 +276,7 @@ class AccountConsole extends LitElement {
                         ].map(
                             ([value, label]) =>
                                 html`<button
-                                    class="rounded-md px-3 py-1.5 text-xs ${this.panel === value
-                                        ? 'bg-white text-ink shadow-sm'
-                                        : 'text-muted hover:bg-white/60'}"
+                                    class="rounded-md px-3 py-1.5 text-xs text-muted"
                                     aria-pressed=${this.panel === value ? 'true' : 'false'}
                                     @click=${() => this.switchPanel(value)}
                                 >

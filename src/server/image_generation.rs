@@ -115,7 +115,7 @@ pub(super) fn generate(
         .collect();
     pin_image_tool(&mut upstream.tools, &endpoint);
     // 换号时只重新上传附件，正文在循环外替换一次。
-    upstream.apply_filters()?;
+    let (hits, _) = upstream.apply_filters()?;
     let (accounts, call, stream) = match mode {
         GenerationMode::Inference(accounting) => {
             let mut call = CallContext::new(
@@ -208,7 +208,10 @@ pub(super) fn generate(
                     uploaded_references.push(uploaded);
                 }
             }
-            let body = serde_json::to_string(&upstream)?;
+            let body = crate::raycast::FilteredBody {
+                json: serde_json::to_string(&upstream)?,
+                hits: hits.clone(),
+            };
             let mut renewed_once = false;
             let mut previews = HashMap::new();
             let mut current_preview = None;

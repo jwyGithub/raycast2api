@@ -35,24 +35,38 @@ class UiDatePicker extends LitElement {
                 ariaDateFormat: 'Y年m月d日',
                 position: () => this.updatePosition?.(),
                 onReady: (_, __, picker) => {
-                    picker.calendarContainer.classList.add('raycast-calendar');
+                    picker.calendarContainer.classList.add(
+                        'raycast-calendar',
+                        'fixed', 'z-60', 'm-0', 'rounded-xl', 'border', 'border-line', 'bg-white', 'p-1.5',
+                        'font-sans', 'text-[13px]', 'leading-normal', 'text-ink', 'shadow-[0_8px_24px_#1018281a]',
+                        'before:hidden', 'after:hidden',
+                        'max-w-[calc(100vw-24px)]',
+                        '[&_.flatpickr-rContainer]:w-full',
+                        '[&_.flatpickr-days]:w-full',
+                        '[&_.dayContainer]:min-w-0',
+                        '[&_.flatpickr-day]:rounded-lg',
+                        '[&_.flatpickr-time]:mt-1.5',
+                        '[&_.flatpickr-time]:border-line'
+                    );
                     picker.hourElement.setAttribute('aria-label', '时');
                     picker.minuteElement.setAttribute('aria-label', '分');
                     picker.secondElement.setAttribute('aria-label', '秒');
                     const actions = document.createElement('div');
-                    actions.className = 'picker-actions';
-                    for (const [text, action] of [
+                    actions.className = 'flex justify-between gap-2 border-t border-line px-1 pt-2 pb-0.5';
+                    for (const [text, classes, action] of [
                         [
                             '清除',
+                            'border-line bg-white',
                             () => {
                                 picker.clear();
                                 picker.close();
                             }
                         ],
-                        ['确定', () => picker.close()]
+                        ['确定', 'border-brand bg-brand text-white', () => picker.close()]
                     ]) {
                         const button = document.createElement('button');
                         button.type = 'button';
+                        button.className = 'rounded-lg border px-3 py-1.5 focus-visible:outline-offset-1 ' + classes;
                         button.textContent = text;
                         button.addEventListener('click', action);
                         actions.append(button);
@@ -117,15 +131,15 @@ class UiDatePicker extends LitElement {
     }
     render() {
         return html`<label for=${this.inputId} class="mb-1 block text-xs text-muted">${this.label}</label>
-            <div class="relative">
-                <input
-                    id=${this.inputId}
+            <div class="relative w-56 max-w-full">
+                <ui-input
+                    input-id=${this.inputId}
+                    input-class="enabled:cursor-pointer pr-9"
                     type="text"
                     autocomplete="off"
-                    class="h-9 w-56 max-w-full cursor-pointer rounded-lg border border-line bg-white pl-3 pr-9 text-[13px] text-ink hover:border-[#c9ced7] disabled:opacity-40"
                     placeholder="请选择日期和时间"
                     ?disabled=${this.disabled}
-                />
+                ></ui-input>
                 <svg
                     class="pointer-events-none absolute right-3 top-2.5 size-4 text-muted"
                     viewBox="0 0 16 16"

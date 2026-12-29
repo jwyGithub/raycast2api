@@ -9,7 +9,9 @@ const deferred = () => Promise.withResolvers();
 
 function mount(file, globals = {}) {
     let Element;
-    const source = readFileSync(join(__dirname, '../src/page', file), 'utf8');
+    const source = ['components/clipboard.js', file].map(path =>
+        readFileSync(join(__dirname, '../src/page', path), 'utf8').replace(/^export /gm, '')
+    ).join('\n');
     runInNewContext(source.replace(/^import .*;\r?\n/gm, ''), {
         LitElement: class {
             isConnected = true;
@@ -68,7 +70,7 @@ test('non-JSON error bodies from the server surface their real text instead of f
 test('copy falls back to the full key and suppresses results after clearing', async () => {
     const notifications = [];
     const clipboard = deferred();
-    const input = { style: {}, select() {}, setSelectionRange() {}, remove() {} };
+    const input = { control: { style: {}, select() {}, setSelectionRange() {} }, remove() {} };
     let copied = true;
     let fallbackCalls = 0;
     const panel = mount('views/api-keys.js', {

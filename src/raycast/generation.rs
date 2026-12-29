@@ -79,7 +79,7 @@ impl RaycastClient {
     pub(crate) async fn generate_image<'a>(
         &self,
         token: &str,
-        body: &str,
+        body: &super::FilteredBody,
         log: &'a RequestLogStore,
         request_id: &'a str,
         inference: Option<(&CallContext, &str)>,
@@ -87,17 +87,19 @@ impl RaycastClient {
     {
         let context = match inference {
             Some((call, email)) => SendContext::Inference {
+                hits: &body.hits,
                 call,
                 email,
                 reserved: None,
             },
             None => SendContext::Dashboard {
+                hits: &body.hits,
                 log,
                 id: request_id,
             },
         };
         let request = self
-            .build_chat_post(token, &crate::util::new_device_id(), body)
+            .build_chat_post(token, &crate::util::new_device_id(), &body.json)
             .build()?;
         let mut response = self
             .send(request, Transport::ChatFetch, context)

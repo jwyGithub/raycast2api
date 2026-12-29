@@ -139,6 +139,9 @@ fn decode_events(
     let attempt = response
         .extensions_mut()
         .remove::<Arc<crate::statistics::Attempt>>();
+    let aliases = response
+        .extensions_mut()
+        .remove::<crate::filter::ToolAliases>();
     // Vision 日志捕获上下文(选号后由 dispatcher 挂上):store + 账号 + 模型。
     // 重试换号后随新响应更新。
     let vision = response
@@ -146,6 +149,7 @@ fn decode_events(
         .remove::<crate::vision::VisionCapture>();
 
     stream! {
+        let mut alias_growth = crate::filter::MAX_GROWTH;
         let mut payloads = String::new();
         let mut payload_count = 0;
         let mut image_arguments = None;
@@ -268,6 +272,12 @@ fn decode_events(
                     orphan_raw_result = Some(raw);
                 }
                 for event in &mut events {
+                    if let CanonicalEvent::ToolCall(call) = event
+                        && let Some(aliases) = &aliases
+                        && let Err(error) = aliases.restore(call, &mut alias_growth)
+                    {
+                        *event = CanonicalEvent::Error { status: 502, message: error.to_string() };
+                    }
                     if let CanonicalEvent::WebSearchReferences(web_search) = event
                         && !web_search.references.is_empty()
                     {

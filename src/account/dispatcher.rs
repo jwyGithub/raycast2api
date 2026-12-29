@@ -308,8 +308,11 @@ impl AccountDispatcher {
             } else {
                 None
             };
-            request.apply_filters()?;
-            let body = serde_json::to_string(&request)?;
+            let (hits, aliases) = request.apply_filters()?;
+            let body = crate::raycast::FilteredBody {
+                hits,
+                json: serde_json::to_string(&request)?,
+            };
             let mut attempt_call = call.clone();
             attempt_call.upstream_region = Some(crate::geo::Region {
                 locale: request.locale.clone(),
@@ -357,6 +360,9 @@ impl AccountDispatcher {
                             self.spawn_title(&client, title, &account, &device_id, &attempt_call);
                         }
                         let mut response = response;
+                        if !aliases.is_empty() {
+                            response.extensions_mut().insert(aliases);
+                        }
                         response
                             .extensions_mut()
                             .insert(client.fetch_clients(crate::proxies::Transport::ChatFetch)?);
@@ -519,7 +525,7 @@ impl AccountDispatcher {
     fn spawn_title(
         &self,
         client: &RaycastClient,
-        body: String,
+        body: crate::raycast::FilteredBody,
         account: &AccountRow,
         device_id: &str,
         call: &CallContext,

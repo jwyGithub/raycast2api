@@ -1,6 +1,7 @@
 import { LitElement, html } from 'https://cdn.jsdelivr.net/gh/lit/dist@3/core/lit-core.min.js';
 import { dayjs, formatDate } from '../utils.js';
-import { message } from '../components.js';
+import { copyWithTextarea, message } from '../components.js';
+import { filterHitList, hitTotal } from '../components/filter-hits.js';
 
 const detailTabs = {
     inbound_json: { label: '入站请求', headers: 'inbound_headers', headerLabel: '请求头', bodyLabel: '请求正文' },
@@ -150,21 +151,7 @@ class LogsPanel extends LitElement {
         if (!copied) {
             const dialog = this.querySelector('dialog');
             if (!dialog?.open) return;
-            const focus = document.activeElement;
-            const input = document.createElement('textarea');
-            input.value = text;
-            input.readOnly = true;
-            input.style.cssText = 'position:fixed;left:-9999px;top:0';
-            dialog.append(input);
-            try {
-                input.select();
-                input.setSelectionRange(0, text.length);
-                copied = document.execCommand('copy');
-            } catch {
-            } finally {
-                input.remove();
-                focus?.focus();
-            }
+            copied = copyWithTextarea(dialog, text);
         }
         if (copied) message('已复制到剪贴板', 'success');
         else message('复制失败，请选中内容后手动复制。');
@@ -209,19 +196,17 @@ class LogsPanel extends LitElement {
         const headers = this.detail?.[tab.headers];
         const body = this.detail?.[this.detailTab];
         const formattedBody = this.formatBody(body);
-        return html`<div class="log-detail-content grid h-[min(40rem,72dvh)] min-h-52 grid-rows-[minmax(0,1fr)_minmax(0,2fr)] gap-4">
+        return html`<div class="grid h-[min(40rem,72dvh)] min-h-52 grid-rows-[minmax(0,1fr)_minmax(0,2fr)] gap-4 bg-white text-[#202948]">
             ${this.renderDetailRegion('headers', tab.headerLabel, headers || '暂无记录', headers)}
             ${this.renderDetailRegion('body', tab.bodyLabel, formattedBody, body ? formattedBody : '')}
         </div>`;
     }
     renderDetailRegion(kind, label, content, copyText) {
-        return html`<section data-kind=${kind} class="log-region relative flex min-h-0 min-w-0 flex-col rounded-lg border">
-            <h3 class="log-region-label absolute left-2 top-0 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold">
-                ${label}
-            </h3>
+        return html`<section data-kind=${kind} class="log-region">
+            <h3>${label}</h3>
             <button
                 type="button"
-                class="log-region-copy absolute right-2 top-1.5 grid size-7 place-items-center rounded-md disabled:opacity-35"
+                class="log-region-copy disabled:opacity-35"
                 aria-label=${'复制' + label}
                 title=${'复制' + label}
                 ?disabled=${!copyText}
@@ -284,7 +269,28 @@ ${content}</pre
             { label: '上游模型', ...mono('upstream_model', 'max-w-48') },
             { label: '推理强度', ...mono('effort', 'max-w-40') },
             { label: '入站大小', ...size('inbound_bytes') },
-            { label: '上游大小', ...size('upstream_bytes') },
+            {
+                label: '上游大小',
+                class: 'tabular-nums text-muted',
+                render: item => {
+                    const bytes = this.bytes(item.upstream_bytes);
+                    const hits = item.filter_hits;
+                    if (!hits?.length) return bytes;
+                    const total = hitTotal(hits);
+                    return html`<span class="inline-flex items-center gap-1.5">
+                        ${bytes}
+                        <ui-tooltip always class="cursor-help">
+                            <span class="inline-flex min-w-5 justify-center rounded-full bg-emerald-50 px-1.5 text-[11px] font-medium leading-5 text-emerald-700">
+                                <span class="sr-only">内容过滤命中次数</span>${total}
+                            </span>
+                            <div slot="content" class="min-w-48 whitespace-normal">
+                                <div class="mb-2 border-b border-white/20 pb-1.5 font-medium">内容过滤 · ${hits.length} 条规则，共 ${total} 次</div>
+                                ${filterHitList(hits)}
+                            </div>
+                        </ui-tooltip>
+                    </span>`;
+                }
+            },
             { label: '响应大小', ...size('response_bytes') },
             {
                 label: '操作',
@@ -303,13 +309,13 @@ ${content}</pre
             <form class="mb-4 flex shrink-0 flex-wrap items-center gap-3" @submit=${this.search}>
                 <div class="flex min-w-48 flex-1 items-center gap-3">
                     <label for="log-request-id" class="shrink-0 whitespace-nowrap text-xs text-muted">请求 ID</label
-                    ><input
-                        id="log-request-id"
-                        class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 text-[13px]"
+                    ><ui-input
+                        input-id="log-request-id"
+                        input-class="flex-1"
                         placeholder="输入完整客户端请求 ID"
                         .value=${this.requestId}
                         @input=${e => (this.requestId = e.target.value)}
-                    />
+                    ></ui-input>
                 </div>
                 <ui-date-picker
                     class="flex items-center gap-3 [&>label]:mb-0 [&>label]:shrink-0 [&>label]:whitespace-nowrap"
@@ -359,9 +365,7 @@ ${content}</pre
                         ${Object.entries(detailTabs).map(
                             ([value, { label }]) =>
                                 html`<button
-                                    class="rounded-lg px-3 py-1.5 text-xs ${this.detailTab === value
-                                        ? 'bg-brand text-white'
-                                        : 'text-muted hover:bg-slate-100'}"
+                                    class="rounded-lg px-3 py-1.5 text-xs text-muted"
                                     aria-pressed=${this.detailTab === value ? 'true' : 'false'}
                                     @click=${() => (this.detailTab = value)}
                                 >

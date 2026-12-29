@@ -143,21 +143,47 @@ curl http://127.0.0.1:8787/v1/images/generations \
 
 控制台的「内容过滤」默认没有规则。新增规则后可编辑、启用、禁用、上移、下移或删除。规则保存在 SQLite，保存后对当前实例的新请求生效。每次请求及其重试使用同一份规则。
 
-网关发送对话、压缩摘要、标题和生图请求前，按列表顺序替换 `additional_system_instructions` 和每条 `messages[].content.text` 中的全部匹配项，包括历史消息和工具返回文本。匹配区分大小写，保留空格和换行。后续规则可以继续替换前一条规则的结果。规则不会改写 `system_instructions`、工具参数或附件。单次请求的累计文本扩展上限为 8 MiB。客户端请求日志仍可能包含原文。
+网关在发送对话、压缩摘要、标题和生图请求前，按列表顺序替换所选范围内的全部匹配项。后续规则可以继续替换前一条规则的结果。规则保留空格和换行，单次请求累计最多扩展 8 MiB。客户端请求日志仍可能包含原文。
 
-管理接口使用控制台会话或全局 API Key，均为 POST，成功响应的 `data` 是按执行顺序排列的规则数组。
+| 作用范围 | 上游字段 |
+| --- | --- |
+| `instructions`（默认） | `additional_system_instructions` |
+| `user` | 用户消息的 `content.text`，包括客户端放在用户消息里的自动上下文 |
+| `assistant` | 助手历史消息的 `content.text` |
+| `tool` | 工具返回消息的 `content.text` |
+| `tool_description` | 本地工具的 `function.description`，保留自定义工具末尾的输入语法 |
+| `tool_parameters` | 本地工具 `function.parameters` 中各层 Schema 的 `description`，保留字段名、必填项、枚举和默认值 |
+| `tool_arguments` | 历史 `tool_calls[].function.arguments` 解析为 JSON 后的字符串值，包括嵌套对象和数组，保留键名和非字符串值 |
+| `tool_name` | 本次请求声明的本地工具名及其引用，响应交给客户端前还原 |
+
+`scopes` 可多选，至少选择一项。新规则及升级前未配置范围的规则默认仅处理附加系统指令。字面量模式（`literal`）区分大小写，替换内容原样写入。正则模式（`regex`）使用 Rust 正则语法，最长 4096 字节，编译时限制自动机大小，拒绝能匹配空串或零宽位置的表达式。
+
+正则替换支持 `$0`（完整匹配）、`$1`、`${1}`、`$name` 和 `${name}`。例如 `ticket-(?P<id>\d+)` 替换为 `工单-${id}`，会将 `ticket-42` 改为 `工单-42`。`$$` 表示单个美元符号，未知引用保留原文，存在但未参与匹配的捕获组替换为空。
+
+启用历史调用参数过滤后，参数中的路径、命令等字符串也可能被改写，无法解析的 JSON 会返回 HTTP 400。预览工具参数说明时输入完整的 `parameters` JSON，预览历史调用参数时输入参数 JSON。
+
+工具名称规则会同步更新指定工具的 `tool_choice`、历史调用名、工具结果消息名和参数顶层 `query` 中的 `select:a,b` 引用。已映射的 `select:` 引用跳过参数文本替换。工具名称只在声明处计入命中，流式和非流式响应中的工具名及 `select:` 引用都会还原。改名后只允许字母、数字和 `_`、`-`、`.`、`:`，不得为空、使用保留策略名或与其他工具重名。预览只检查单个名称，实际请求会检查重名，冲突时返回 HTTP 400。
+
+「规则预览」用所选范围的测试文本执行已保存并启用的规则。预览不会发往上游，也不写入请求日志。规则列表的 `hit_count` 汇总近 7 天请求日志中该规则 ID 的命中次数。每处匹配计一次，同一日志只统计最终保留的上游请求，标题请求独立统计。日志管理的「上游大小」后会显示非零命中次数，悬停、聚焦或点击徽标可查看按执行顺序排列的规则、模式、命中范围及次数。列表和详情的 `filter_hits` 保留命中时的规则信息，规则改名或删除不影响历史记录。
+
+「导出规则」生成 `filter-rules.json`，只包含规则配置和启用状态，不含 ID、命中统计和时间戳。「导入规则」按文件顺序追加到末尾，整批校验通过后生效。重复导入会重复追加，导入前请确认启用状态，妥善保管可能含有敏感文本的文件。
+
+管理接口使用控制台会话或全局 API Key，均为 POST。预览返回 `data.text` 和 `data.hits`，导出的 `data` 可直接作为导入请求体，其余接口的 `data` 是按执行顺序排列的规则数组。
 
 | 接口 | JSON 请求体示例 |
 | --- | --- |
 | `/v1/filter/list` | `{}` |
-| `/v1/filter/create` | `{"name":"名称替换","match_text":"Claude Code","replace_text":"Raycast Agent","enabled":true}` |
-| `/v1/filter/update` | `{"id":1,"enabled":false}`，也可修改名称和匹配、替换内容 |
+| `/v1/filter/export` | `{}` |
+| `/v1/filter/import` | `{"rules":[{"name":"工具说明","match_text":"old","replace_text":"new","scopes":["tool_description"],"enabled":false}]}` |
+| `/v1/filter/create` | `{"name":"隐藏工单号","match_mode":"regex","scopes":["instructions","user"],"match_text":"ticket-\\d+","replace_text":"[工单]","enabled":true}` |
+| `/v1/filter/preview` | `{"scope":"user","text":"查询 ticket-12 和 ticket-34"}` |
+| `/v1/filter/update` | `{"id":1,"enabled":false}`，也可修改名称、模式、作用范围和匹配、替换内容 |
 | `/v1/filter/reorder` | `{"ids":[2,1]}`，须包含全部规则 ID，每个仅出现一次 |
 | `/v1/filter/delete` | `{"id":1}` |
 
 `match_text` 不能为空，`replace_text` 留空表示删除匹配内容。新增时默认启用并排在末尾。
 
-规则不会作用于工具定义（`tools[].function` 的 `description`、`parameters`）和历史工具调用参数（`tool_calls[].function.arguments`）。Claude Code、Codex 等客户端的标识在这几个字段中的分布和规则建议见 [客户端标识过滤分析](./doc/client-identity-filter-2026-12-28.md)。
+历史日志中的字段分布和规则建议见 [客户端标识过滤分析](./doc/client-identity-filter-2026-12-28.md)。文档中的规则需自行配置。
 
 ## 配置说明
 

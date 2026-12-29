@@ -22,3 +22,9 @@ mod transport;
 
 pub(crate) mod generation;
 pub(crate) mod image;
+
+/// 统计信息与实际发送的正文一同传递，不参与序列化和签名。
+pub(crate) struct FilteredBody {
+    pub json: String,
+    pub hits: Vec<crate::filter::FilterHit>,
+}

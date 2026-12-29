@@ -30,6 +30,8 @@ async-stream = "0.3"
 # Serialization for the OpenAI-compatible contract and Raycast wire types.
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+regex-automata = "0.4"
+regex-syntax = "0.8"
 
 # Structured logging.
 tracing = "0.1"

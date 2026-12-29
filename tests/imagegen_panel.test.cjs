@@ -178,7 +178,7 @@ test('oversized, non-image or over-count files are rejected before any request',
     // 张数上限:已满后再选直接拒绝,已选内容不动(沙箱 Array 不同源,
     // 比较用 JSON 序列化而不是 deepEqual)。
     panel.references = Array.from({ length: maxCount }, (_, at) => `d${at}`);
-    assert.match(panel.render(), /<input[\s\S]*?disabled/);
+    assert.match(panel.render(), /<ui-input\s+type="file"[\s\S]*?\?disabled=true/);
     await panel.pickReference({ target: { files: [{ type: 'image/png', size: 10 }], value: '' } });
     assert.equal(JSON.stringify(panel.references), JSON.stringify(Array.from({ length: maxCount }, (_, at) => `d${at}`)));
     assert.equal(calls.length, 0);

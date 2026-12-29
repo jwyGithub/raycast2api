@@ -96,6 +96,11 @@ impl ImageFixture {
                 .find_map(|tool| tool["name"].as_str())
                 .unwrap()
                 .to_owned();
+            let named = if prompt == "echo named tool" {
+                body["tool_choice"].as_str().map(str::to_owned)
+            } else {
+                None
+            };
             let first = {
                 let mut posts = requests.lock().unwrap();
                 posts.push(body);
@@ -104,6 +109,12 @@ impl ImageFixture {
             async move {
                 if auth == "Bearer expired" {
                     return (StatusCode::UNAUTHORIZED, "token expired".to_owned());
+                }
+                if let Some(name) = named {
+                    let args =
+                        json!({"query":format!("select:{name}"),"text":"upstream"}).to_string();
+                    let event = json!({"tool_calls":[{"id":"next","name":name,"arguments":args}],"finish_reason":"tool_calls"});
+                    return (StatusCode::OK, format!("data: {event}\n\n"));
                 }
                 if prompt == "clarify" {
                     return (

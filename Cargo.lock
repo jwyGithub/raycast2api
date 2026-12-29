@@ -1335,6 +1335,8 @@ dependencies = [
  "libsqlite3-sys",
  "md-5",
  "redis",
+ "regex-automata",
+ "regex-syntax",
  "reqwest",
  "rust-embed",
  "serde",

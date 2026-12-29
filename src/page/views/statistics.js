@@ -228,16 +228,16 @@ class StatisticsPanel extends LitElement {
                         ([key, label]) =>
                             html`<div class="flex min-w-0 items-center gap-3">
                                 <label for=${'statistic-' + key} class="shrink-0 whitespace-nowrap text-xs text-muted">${label}</label>
-                                <input
-                                    id=${'statistic-' + key}
+                                <ui-input
+                                    input-id=${'statistic-' + key}
                                     type=${key === 'api_key' ? 'password' : 'text'}
                                     autocomplete="off"
-                                    class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 text-[13px]"
+                                    input-class="flex-1"
                                     placeholder=${key === 'api_key' ? '输入完整 Key 精确匹配' : '输入完整值精确匹配'}
                                     .value=${this.draft[key] || ''}
                                     ?disabled=${this.loading}
                                     @input=${e => (this.draft = { ...this.draft, [key]: e.target.value })}
-                                />
+                                ></ui-input>
                             </div>`
                     )}
                     ${[

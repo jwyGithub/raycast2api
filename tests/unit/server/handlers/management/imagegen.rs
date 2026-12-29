@@ -155,7 +155,12 @@ async fn workbench_reports_account_retry_before_generation() {
     let state = &fixture.state;
     state
         .filters
-        .create(serde_json::from_value(json!({"match_text":"bus", "replace_text":"busy"})).unwrap())
+        .create(
+            serde_json::from_value(
+                json!({"match_text":"bus", "replace_text":"busy", "scopes":["user"]}),
+            )
+            .unwrap(),
+        )
         .unwrap();
     let second = "other@example.com";
     let proxy = state.accounts.usable_accounts()[0].proxy.clone();
@@ -188,6 +193,7 @@ async fn workbench_reports_account_retry_before_generation() {
         json!({"stage":"waiting", "attempt":2, "account":second})
     );
     assert_eq!(events.last().unwrap().0, "completed");
+    assert_eq!(state.log.filter_counts().unwrap()[&1], 1);
     let sent = fixture.posts.lock().unwrap();
     assert_eq!(sent.len(), 2);
     for request in sent.iter() {

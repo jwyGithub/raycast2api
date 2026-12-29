@@ -154,12 +154,22 @@ fn new_upstream_request_keeps_previous_response_until_a_new_one_arrives() {
             .build()
             .unwrap()
     };
-    s.record_upstream_request("a", &request("first"));
+    let hit = FilterHit {
+        id: 4,
+        name: "original".into(),
+        match_mode: "regex".into(),
+        count: 2,
+        scopes: [(crate::filter::Scope::User, 2)].into(),
+    };
+    s.record_upstream_request("a", &request("first"), &[hit]);
+    assert_eq!(s.filter_counts().unwrap()[&4], 2);
+    assert_eq!(s.detail("a").unwrap().filter_hits[0].name, "original");
     let mut headers = HeaderMap::new();
     headers.insert("content-type", "text/event-stream".parse().unwrap());
     s.record_response_headers("a", &headers);
     s.update_response("a", "upstream error");
-    s.record_upstream_request("a", &request("retry"));
+    s.record_upstream_request("a", &request("retry"), &[]);
+    assert!(s.filter_counts().unwrap().is_empty());
     s.update_upstream("a", &json!({"model":"unsent"}));
 
     let detail = s.detail("a").unwrap();

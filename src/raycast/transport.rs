@@ -8,10 +8,12 @@ use std::sync::Arc;
 pub(super) enum SendContext<'a> {
     Untracked,
     Dashboard {
+        hits: &'a [crate::filter::FilterHit],
         log: &'a RequestLogStore,
         id: &'a str,
     },
     Inference {
+        hits: &'a [crate::filter::FilterHit],
         call: &'a CallContext,
         email: &'a str,
         reserved: Option<Arc<Attempt>>,
@@ -38,8 +40,9 @@ impl RaycastClient {
             .map(<[u8]>::len);
         let (context, mut reserved, log) = match context {
             SendContext::Untracked => (None, None, None),
-            SendContext::Dashboard { log, id } => (None, None, Some((log, id))),
+            SendContext::Dashboard { log, id, hits } => (None, None, Some((log, id, hits))),
             SendContext::Inference {
+                hits,
                 call,
                 email,
                 reserved,
@@ -48,7 +51,7 @@ impl RaycastClient {
                 reserved,
                 self.log
                     .as_deref()
-                    .map(|log| (log, call.request.request_id.as_str())),
+                    .map(|log| (log, call.request.request_id.as_str(), hits)),
             ),
         };
         let account = context.map(|(_, email)| email);
@@ -76,8 +79,8 @@ impl RaycastClient {
             } else {
                 None
             };
-            if !request_logged && let Some((log, id)) = log {
-                log.record_upstream_request(id, &replay);
+            if !request_logged && let Some((log, id, hits)) = log {
+                log.record_upstream_request(id, &replay, hits);
                 request_logged = true;
             }
             // 失败日志带耗时:瞬间失败(复用到死连接)与等几秒才失败(上游收下
@@ -96,7 +99,7 @@ impl RaycastClient {
                         response.status().as_u16(),
                         started.elapsed().as_millis(),
                     );
-                    if let Some((log, id)) = log {
+                    if let Some((log, id, _)) = log {
                         log.record_response_headers(id, response.headers());
                     }
                     // Proxy authentication failure is a channel failure, unlike account 401/429.

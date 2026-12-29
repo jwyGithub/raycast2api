@@ -52,6 +52,7 @@ async fn statistics_record_each_network_channel_and_pending_header_cancellation(
             request,
             crate::raycast::client::Transport::Got,
             SendContext::Inference {
+                hits: &[],
                 call: &call,
                 email: "a@example.com",
                 reserved: Some(reserved),
@@ -75,6 +76,7 @@ async fn statistics_record_each_network_channel_and_pending_header_cancellation(
                 request,
                 crate::raycast::client::Transport::Got,
                 SendContext::Inference {
+                    hits: &[],
                     call: &call,
                     email: "b@example.com",
                     reserved: None

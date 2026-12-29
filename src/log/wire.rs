@@ -1,6 +1,7 @@
 //! src/log/wire.rs
 //! 请求日志的对外 JSON 形状:列表元信息与日志详情。
 
+use crate::filter::FilterHit;
 use serde::Serialize;
 
 /// `POST /v1/logs/list` 的一条列表项 —— 不含 body,只有元信息与各体大小。
@@ -18,6 +19,7 @@ pub struct LogEntry {
     pub effort: Option<String>,
     pub inbound_bytes: Option<i64>,
     pub upstream_bytes: Option<i64>,
+    pub filter_hits: Vec<FilterHit>,
     pub response_bytes: Option<i64>,
 }
 
@@ -42,6 +44,7 @@ pub struct LogDetail {
     /// 仅保留同一 `request_id` 最后一次上游尝试的请求(重试、压缩摘要会覆盖前一次)。
     pub upstream_headers: Option<String>,
     pub upstream_json: Option<String>,
+    pub filter_hits: Vec<FilterHit>,
     /// 响应侧在新响应到达时才覆盖,新一轮尝试尚未收到响应时仍是上一轮的内容。
     pub response_headers: Option<String>,
     pub response_text: Option<String>,

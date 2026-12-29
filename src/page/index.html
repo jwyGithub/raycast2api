@@ -6,21 +6,169 @@
         <meta name="color-scheme" content="light" />
         <title>Raycast 管理控制台</title>
         <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+        <link rel="stylesheet" href="/style.css" />
         <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
         <script defer src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
-        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.css" />
-        <link rel="stylesheet" href="/style.css" />
         <style type="text/tailwindcss">
             @theme {
-                --color-brand: #262b33;
+                --color-brand: #2759d6;
+                --color-brand-hover: #204cbd;
+                --color-brand-active: #193d9e;
+                --color-brand-soft: #edf3ff;
+                --color-brand-selected: #dce8ff;
+                --color-brand-line: #668ae0;
+                --color-error: #c83245;
                 --color-ink: #242933;
                 --color-muted: #667080;
                 --color-line: #e4e7ec;
             }
+
+            @layer base {
+                :where(button, a, [tabindex]):focus-visible {
+                    @apply outline-2 outline-brand;
+                }
+                :where(button, a):focus-visible {
+                    @apply outline-offset-2;
+                }
+            }
+            button.bg-brand {
+                @apply enabled:hover:border-brand-hover enabled:hover:bg-brand-hover enabled:active:border-brand-active enabled:active:bg-brand-active;
+                @apply disabled:border-transparent disabled:bg-[#e6ebf4] disabled:text-[#586980] disabled:opacity-100;
+            }
+            button.border-line:not(.text-red-600):enabled {
+                @apply hover:border-brand-line hover:bg-brand-soft hover:text-brand-hover active:bg-brand-selected;
+            }
+            button[aria-pressed='false']:enabled:hover,
+            ui-select [role='option']:is(:hover, [data-active='true']) {
+                @apply bg-brand-soft text-brand-hover;
+            }
+            button[aria-pressed='true'],
+            ui-select [role='option'][aria-selected='true'] {
+                @apply bg-brand-selected font-medium text-brand-active;
+            }
+
+            @layer components {
+                ui-table {
+                    @apply flex flex-col;
+                }
+
+                .log-region {
+                    @apply relative flex min-h-0 min-w-0 flex-col rounded-lg border;
+                    & > h3 {
+                        @apply absolute top-0 left-2 -translate-y-1/2 rounded-md px-2 text-xs leading-5 font-semibold;
+                    }
+                    & > .log-region-copy {
+                        @apply absolute top-1.5 right-2 grid size-7 place-items-center rounded-md;
+                    }
+                    &[data-kind='headers'] {
+                        @apply border-[#a5c9ef];
+                        & > :is(h3, .log-region-copy) {
+                            @apply bg-[#dcecff] text-[#18558e];
+                        }
+                        & > .log-region-copy {
+                            @apply enabled:hover:bg-[#a5c9ef];
+                        }
+                    }
+                    &[data-kind='body'] {
+                        @apply border-[#a2d5cb];
+                        & > :is(h3, .log-region-copy) {
+                            @apply bg-[#d5efe9] text-[#11645a];
+                        }
+                        & > .log-region-copy {
+                            @apply enabled:hover:bg-[#a2d5cb];
+                        }
+                    }
+                }
+
+                :is(ui-input, ui-textarea, ui-radio):not([hidden]) {
+                    @apply contents;
+                }
+                ui-input > input:not([type='file']),
+                ui-textarea > textarea {
+                    @apply block w-full min-w-0 rounded-lg bg-white px-3 text-[13px] leading-5 text-ink caret-brand max-[701px]:text-[1rem];
+                }
+                ui-input > input:not([type='file']) {
+                    @apply h-9 py-0;
+                }
+                ui-textarea > textarea {
+                    @apply py-2;
+                }
+                ui-input > input:where(:not([type='file'])),
+                ui-textarea > textarea,
+                ui-select > button {
+                    @apply border border-[#ced7e5] enabled:hover:border-brand-line disabled:cursor-not-allowed disabled:bg-[#f1f4f9] disabled:text-muted;
+                }
+                :is(ui-input > input, ui-textarea > textarea):enabled:focus,
+                ui-date-picker input.active:enabled,
+                ui-select > button:enabled:is(:focus-visible, [aria-expanded='true']) {
+                    @apply border-brand outline-hidden outline-offset-1 ring-3 ring-brand/16;
+                }
+                ui-textarea > textarea:enabled:focus {
+                    @apply ring-0;
+                }
+                :is(ui-input > input, ui-textarea > textarea):enabled:is(:user-invalid, [aria-invalid='true']) {
+                    @apply border-error ring-error/14;
+                }
+                :is(ui-input, ui-textarea, ui-checkbox, ui-radio) :is(input, textarea) {
+                    @apply motion-safe:transition-[border-color,background-color,box-shadow] motion-safe:duration-150;
+                }
+
+                ui-checkbox:not([hidden]),
+                ui-checkbox > label {
+                    @apply inline-flex w-fit max-w-full items-center gap-1.5 align-middle;
+                }
+                ui-checkbox > label,
+                label:has(> ui-radio) {
+                    @apply cursor-pointer has-disabled:cursor-not-allowed has-disabled:text-muted;
+                }
+                :is(ui-checkbox, ui-radio) input {
+                    @apply inline-grid size-4 flex-none cursor-[inherit] appearance-none place-items-center rounded-sm border border-[#8190aa] bg-[#f8faff] align-middle;
+                    @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:border-[#ccd5e2] disabled:bg-[#edf1f7];
+                    @apply forced-colors:appearance-auto;
+                }
+                ui-radio > input {
+                    @apply rounded-full;
+                }
+                @media not (forced-colors: active) {
+                    ui-radio > input:checked {
+                        @apply inset-ring-3 inset-ring-white;
+                    }
+                    ui-checkbox input:checked:not(:indeterminate)::before {
+                        @apply h-[9px] w-[5px] -translate-y-px rotate-45 border-r-2 border-b-2 border-white content-[''];
+                    }
+                    ui-checkbox input:indeterminate::before {
+                        @apply w-2 border-t-2 border-white content-[''];
+                    }
+                }
+                :where(label:hover > ui-radio, ui-checkbox > label:hover) input:enabled {
+                    @apply border-brand bg-brand-soft;
+                }
+                ui-checkbox input:indeterminate,
+                :is(ui-checkbox, ui-radio) input:checked {
+                    @apply border-brand bg-brand disabled:border-[#98a8c2] disabled:bg-[#98a8c2];
+                }
+                label:hover > ui-radio input:checked:enabled,
+                ui-checkbox > label:hover input:is(:checked, :indeterminate):enabled {
+                    @apply border-brand-hover bg-brand-hover;
+                }
+
+                .raycast-calendar .flatpickr-day {
+                    @apply focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand;
+                    &.today {
+                        @apply border-brand text-brand;
+                    }
+                    &:not(.flatpickr-disabled, .selected):is(:hover, :focus) {
+                        @apply border-brand-line bg-brand-soft text-brand-hover;
+                    }
+                    &.selected {
+                        @apply border-brand bg-brand text-white hover:border-brand-hover hover:bg-brand-hover;
+                    }
+                }
+            }
         </style>
     </head>
     <body
-        class="m-0 h-full w-full overflow-hidden bg-[#f7f8fa] font-sans text-ink [&_button]:cursor-pointer [&_select]:cursor-pointer [&_button]:transition-colors [&_button]:duration-150 [&_button:disabled]:cursor-not-allowed [&_button:focus-visible]:outline-3 [&_input:focus-visible]:outline-3 [&_select:focus-visible]:outline-3 [&_textarea:focus-visible]:outline-3 [&_:focus-visible]:outline-offset-3 [&_:focus-visible]:outline-blue-500/35 motion-reduce:[&_*]:animate-none motion-reduce:[&_*]:transition-none"
+        class="m-0 h-full w-full overflow-hidden bg-[#f7f8fa] font-sans text-ink [&_button]:cursor-pointer [&_select]:cursor-pointer [&_button]:transition-colors [&_button]:duration-150 [&_button:disabled]:cursor-not-allowed motion-reduce:[&_*]:animate-none motion-reduce:[&_*]:transition-none"
     >
         <account-console class="block h-dvh overflow-hidden"></account-console>
         <!-- 入口：views.js 加载 views/ 下的各面板，共享组件和工具按需导入 -->

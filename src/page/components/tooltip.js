@@ -3,7 +3,7 @@ import { computePosition, autoUpdate, offset, flip, shift } from 'https://cdn.js
 import { motionEnabled } from '../utils.js';
 
 class UiTooltip extends LitElement {
-    static properties = { content: { type: String } };
+    static properties = { content: { type: String }, always: { type: Boolean }, info: { type: String } };
     static styles = css`
         :host {
             display: block;
@@ -17,7 +17,22 @@ class UiTooltip extends LitElement {
             outline-offset: 3px;
         }
         .trigger:focus-visible {
-            outline: 2px solid #3b82f6;
+            outline: 2px solid var(--color-brand);
+        }
+        .info {
+            width: 1rem;
+            border-radius: 50%;
+            color: var(--color-muted);
+            cursor: help;
+        }
+        .info:is(:hover, :focus-visible) {
+            color: var(--color-brand);
+            background: var(--color-brand-soft);
+        }
+        .info svg {
+            display: block;
+            width: 100%;
+            height: auto;
         }
         .tip {
             position: fixed;
@@ -50,11 +65,11 @@ class UiTooltip extends LitElement {
     `;
     async show() {
         clearTimeout(this.hideTimer);
-        if (!this.content) return;
+        if (!this.content && !this.always) return;
         await this.updateComplete;
         if (!this.isConnected) return;
         const trigger = this.shadowRoot.querySelector('.trigger');
-        if (trigger.scrollWidth <= trigger.clientWidth) {
+        if (!this.always && trigger.scrollWidth <= trigger.clientWidth) {
             this.hide();
             return;
         }
@@ -69,7 +84,7 @@ class UiTooltip extends LitElement {
             tip.showPopover();
         }
         const update = async () => {
-            if (trigger.scrollWidth <= trigger.clientWidth) {
+            if (!this.always && trigger.scrollWidth <= trigger.clientWidth) {
                 this.hide();
                 return;
             }
@@ -125,18 +140,29 @@ class UiTooltip extends LitElement {
         super.disconnectedCallback();
     }
     render() {
+        const trigger = this.info
+            ? html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img" aria-label=${this.info}>
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <path d="M12 11v5M12 8h.01"></path>
+              </svg>`
+            : html`<slot>${this.content}</slot>`;
         return html`<span
-                class="trigger"
+                class="trigger ${this.info ? 'info' : ''}"
                 tabindex="0"
                 aria-describedby="tooltip"
                 @mouseenter=${this.show}
+                @click=${this.always ? this.show : null}
                 @mouseleave=${this.scheduleHide}
                 @focus=${this.show}
                 @blur=${this.scheduleHide}
                 @keydown=${e => {
                     if (e.key === 'Escape') this.hide();
+                    if (this.always && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        this.show();
+                    }
                 }}
-                ><slot>${this.content}</slot></span
+                >${trigger}</span
             >
             <div
                 id="tooltip"
@@ -149,7 +175,7 @@ class UiTooltip extends LitElement {
                     if (e.key === 'Escape') this.hide();
                 }}
             >
-                <div class="content">${this.content}</div>
+                <div class="content"><slot name="content">${this.content}</slot></div>
             </div>`;
     }
 }

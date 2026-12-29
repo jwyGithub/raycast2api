@@ -400,6 +400,9 @@ async fn management_requires_auth_without_credentials() {
     for path in [
         "/v1/accounts/list",
         "/v1/filter/list",
+        "/v1/filter/preview",
+        "/v1/filter/import",
+        "/v1/filter/export",
         "/v1/filter/create",
         "/v1/filter/update",
         "/v1/filter/reorder",
@@ -497,6 +500,7 @@ async fn console_page_and_assets_are_served_without_auth() {
         ("/utils.js", "text/javascript"),
         ("/components.js", "text/javascript"),
         ("/components/tooltip.js", "text/javascript"),
+        ("/components/filter-hits.js", "text/javascript"),
         ("/components/message.js", "text/javascript"),
         ("/components/button.js", "text/javascript"),
         ("/components/select.js", "text/javascript"),

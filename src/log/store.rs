@@ -4,6 +4,7 @@ use super::constants::{CLEANUP_BATCH_SIZE, INLINE_LIMIT};
 
 use crate::{
     core::page::Page,
+    filter::FilterHit,
     log::wire::{LogDetail, LogEntry},
     storage::{db::Db, schema::request_logs},
     util::unix_secs,
@@ -25,7 +26,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS request_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
     method TEXT, path TEXT, model TEXT, upstream_model TEXT, effort TEXT,
     inbound_headers TEXT, inbound_json TEXT, upstream_headers TEXT, upstream_json TEXT,
-    response_headers TEXT, response_text TEXT
+    response_headers TEXT, response_text TEXT, filter_hits TEXT
 ); CREATE INDEX IF NOT EXISTS idx_request_logs_created ON request_logs(created_at);
 CREATE TABLE IF NOT EXISTS request_log_bodies (
     request_id TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, body TEXT NOT NULL,
@@ -94,6 +95,7 @@ struct StoredLog {
     #[diesel(select_expression_type = diesel::expression::SqlLiteral<Nullable<Text>>)]
     #[diesel(select_expression = sql::<Nullable<Text>>("coalesce(upstream_json, (SELECT body FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'upstream'))"))]
     upstream_json: Option<String>,
+    filter_hits: Option<String>,
     response_headers: Option<String>,
     response_text: Option<String>,
 }
@@ -109,6 +111,11 @@ struct NewLog<'a> {
     inbound_headers: Option<&'a str>,
     inbound_json: Option<&'a str>,
 }
+fn parse_hits(json: Option<String>) -> Vec<FilterHit> {
+    json.and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
 impl StoredLog {
     fn detail(self) -> LogDetail {
         LogDetail {
@@ -123,6 +130,7 @@ impl StoredLog {
             inbound_json: self.inbound_json,
             upstream_headers: self.upstream_headers,
             upstream_json: self.upstream_json,
+            filter_hits: parse_hits(self.filter_hits),
             response_headers: self.response_headers,
             response_text: self.response_text,
         }
@@ -143,6 +151,7 @@ impl RequestLogStore {
                     "effort",
                     "inbound_headers",
                     "upstream_headers",
+                    "filter_hits",
                     "response_headers",
                 ] {
                     let exists = diesel::select(
@@ -161,7 +170,9 @@ impl RequestLogStore {
                 }
                 // 旧版把标题请求的 source 写进了路径，只修复仍能关联到主请求的记录。
                 conn.batch_execute(
-                    "UPDATE request_logs AS title SET path = client.path, model = client.model
+                    "CREATE INDEX IF NOT EXISTS idx_request_logs_filter_hits ON request_logs(created_at)
+                     WHERE filter_hits IS NOT NULL;
+                     UPDATE request_logs AS title SET path = client.path, model = client.model
                      FROM request_logs AS client
                      WHERE title.path = 'ai_chat_title' AND title.model IS NULL
                        AND title.request_id = client.request_id || '-title'
@@ -270,7 +281,7 @@ impl RequestLogStore {
         });
     }
     pub fn update_upstream(&self, id: &str, body: &serde_json::Value) {
-        self.write_upstream(id, body, None);
+        self.write_upstream(id, body, None, &[]);
     }
 
     /// 保存调用方提供的上游请求头和 JSON 正文。
@@ -280,16 +291,29 @@ impl RequestLogStore {
         body: &serde_json::Value,
         headers: &HeaderMap,
     ) {
-        self.write_upstream(id, body, Some(headers));
+        self.write_upstream(id, body, Some(headers), &[]);
     }
-    pub(crate) fn record_upstream_request(&self, id: &str, request: &reqwest::Request) {
+    pub(crate) fn record_upstream_request(
+        &self,
+        id: &str,
+        request: &reqwest::Request,
+        hits: &[FilterHit],
+    ) {
         let body = request
             .body()
             .and_then(reqwest::Body::as_bytes)
             .unwrap_or_default();
-        self.write_upstream(id, &body_to_value(body), Some(request.headers()));
+        self.write_upstream(id, &body_to_value(body), Some(request.headers()), hits);
     }
-    fn write_upstream(&self, id: &str, body: &serde_json::Value, headers: Option<&HeaderMap>) {
+    fn write_upstream(
+        &self,
+        id: &str,
+        body: &serde_json::Value,
+        headers: Option<&HeaderMap>,
+        hits: &[FilterHit],
+    ) {
+        let filter_hits = (!hits.is_empty())
+            .then(|| serde_json::to_string(hits).expect("filter metadata is JSON"));
         let headers = headers.map(headers_to_text);
         let upstream_model = body
             .get("model")
@@ -301,7 +325,7 @@ impl RequestLogStore {
             .map(str::to_owned);
         let body = serde_json::to_string_pretty(body).unwrap_or_default();
         let bytes = body.capacity()
-            + [&headers, &upstream_model, &upstream_effort]
+            + [&headers, &upstream_model, &upstream_effort, &filter_hits]
                 .into_iter()
                 .flatten()
                 .map(String::capacity)
@@ -335,6 +359,7 @@ impl RequestLogStore {
                 diesel::update(request_logs::table.filter(request_logs::request_id.eq(id)))
                     .set((
                         request_logs::upstream_json.eq(inline),
+                        request_logs::filter_hits.eq(filter_hits),
                         request_logs::upstream_model.eq(upstream_model),
                         request_logs::effort.eq(effort),
                         // 新一轮尝试只覆盖请求侧;响应侧保留到新响应真正到达时才被
@@ -406,6 +431,7 @@ impl RequestLogStore {
                             request_logs::model,
                             request_logs::upstream_model,
                             request_logs::effort,
+                            request_logs::filter_hits,
                             sql::<Nullable<BigInt>>("coalesce(length(CAST(inbound_json AS BLOB)), (SELECT bytes FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'inbound'))"),
                             sql::<Nullable<BigInt>>("coalesce(length(CAST(upstream_json AS BLOB)), (SELECT bytes FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'upstream'))"),
                             sql::<Nullable<BigInt>>("length(CAST(response_text AS BLOB))"),
@@ -414,6 +440,7 @@ impl RequestLogStore {
                             i64,
                             String,
                             i64,
+                            Option<String>,
                             Option<String>,
                             Option<String>,
                             Option<String>,
@@ -438,6 +465,7 @@ impl RequestLogStore {
                         model,
                         upstream_model,
                         effort,
+                        filter_hits,
                         inbound_bytes,
                         upstream_bytes,
                         response_bytes,
@@ -450,6 +478,7 @@ impl RequestLogStore {
                         model,
                         upstream_model,
                         effort,
+                        filter_hits: parse_hits(filter_hits),
                         inbound_bytes,
                         upstream_bytes,
                         response_bytes,
@@ -457,6 +486,26 @@ impl RequestLogStore {
                 )
                 .collect();
             Ok(Page::new(items, total, page, page_size))
+        })
+    }
+    pub(crate) fn filter_counts(&self) -> QueryResult<std::collections::HashMap<i64, i64>> {
+        #[derive(QueryableByName)]
+        struct Total {
+            #[diesel(sql_type = BigInt)]
+            rule_id: i64,
+            #[diesel(sql_type = BigInt)]
+            hits: i64,
+        }
+        self.queue.flush();
+        crate::storage::db::blocking(|| {
+            diesel::sql_query(
+                "SELECT json_extract(h.value, '$.id') AS rule_id, sum(json_extract(h.value, '$.count')) AS hits
+                 FROM request_logs r, json_each(r.filter_hits) h
+                 WHERE r.filter_hits IS NOT NULL AND r.created_at >= ? GROUP BY rule_id",
+            )
+            .bind::<BigInt, _>(unix_secs() as i64 - RETENTION_SECS)
+            .load::<Total>(&mut *self.db.read())
+            .map(|rows| rows.into_iter().map(|row| (row.rule_id, row.hits)).collect())
         })
     }
     pub fn detail(&self, id: &str) -> Option<LogDetail> {

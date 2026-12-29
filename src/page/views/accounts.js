@@ -557,16 +557,13 @@ class AccountsPanel extends LitElement {
                                         .disabled=${this.proxyLoading || !!this.workingEmail}
                                         @select-change=${e => (this.proxyId = e.detail.value)}
                                     ></ui-select>
-                                    <label class="flex items-center gap-2 text-xs">
-                                        <input
-                                            type="checkbox"
-                                            class="size-4 accent-brand"
-                                            .checked=${this.proxyFallbackDirect}
-                                            ?disabled=${!!this.workingEmail}
-                                            @change=${e => (this.proxyFallbackDirect = e.target.checked)}
-                                        />
-                                        代理失败回退直连
-                                    </label>
+                                    <ui-checkbox
+                                        class="text-xs"
+                                        label="代理失败回退直连"
+                                        .checked=${this.proxyFallbackDirect}
+                                        ?disabled=${!!this.workingEmail}
+                                        @change=${e => (this.proxyFallbackDirect = e.target.checked)}
+                                    ></ui-checkbox>
                                     ${!this.proxyOptions.length
                                         ? html`<p class="text-xs text-muted">
                                               ${this.proxyLoading ? '加载中…' : '暂无代理，请先在代理管理中新增'}
@@ -597,13 +594,13 @@ class AccountsPanel extends LitElement {
                     ? html`
                           <p class="text-xs leading-5 text-muted">粘贴单个账号 JSON 或账号 JSON 数组，按 user.email 更新账号。</p>
                           <label for="account-json" class="mt-5 block text-xs font-medium">账号 JSON</label>
-                          <textarea
-                              id="account-json"
-                              class="mt-2 h-64 w-full resize-y rounded-lg border border-line bg-slate-50 p-4 font-mono text-xs leading-5 outline-none focus:border-brand focus:bg-white max-[700px]:text-base"
+                          <ui-textarea
+                              input-id="account-json"
+                              input-class="mt-2 h-64 resize-y font-mono"
                               .value=${this.source}
                               @input=${e => (this.source = e.target.value)}
                               placeholder='[{"tag":"主账号","user":{"email":"name@example.com"},"access_token":"rca_...","refresh_token":"..."}]'
-                          ></textarea>
+                          ></ui-textarea>
                       `
                     : ''}
                 .footer=${html`

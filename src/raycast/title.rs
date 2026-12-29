@@ -10,6 +10,7 @@
 pub(crate) use super::constants::TITLE_MODEL;
 
 use super::wire::{RaycastChatRequest, RaycastMessage};
+use crate::filter::Scope;
 use serde::Serialize;
 
 /// 标题生成指令,逐字节取自真客户端 bundle(`L_a`,2026-12-07 2.15.1)。
@@ -85,16 +86,22 @@ struct TitleContent {
 ///
 /// 标题指令在真客户端里同时出现在 `additional_system_instructions` 和
 /// user 消息文本的尾部(抓包两处都有),照抄。
-pub(crate) fn build_title_body(request: &RaycastChatRequest) -> Option<String> {
+pub(crate) fn build_title_body(request: &RaycastChatRequest) -> Option<super::FilteredBody> {
     let text = first_user_text(request)?;
     if text.trim().is_empty() {
         return None;
     }
     let mut prompt = TITLE_PROMPT.to_owned();
     let mut message = format!("<user_message>\n{text}\n</user_message>\n\n{TITLE_PROMPT}");
-    if let Some(filters) = &request.filters {
-        filters.apply([&mut prompt, &mut message]).ok()?;
-    }
+    let hits = match &request.filters {
+        Some(filters) => filters
+            .apply([
+                (Scope::Instructions, &mut prompt),
+                (Scope::User, &mut message),
+            ])
+            .ok()?,
+        None => Vec::new(),
+    };
     let body = TitleRequest {
         locale: &request.locale,
         additional_system_instructions: &prompt,
@@ -108,7 +115,10 @@ pub(crate) fn build_title_body(request: &RaycastChatRequest) -> Option<String> {
         provider: "openai",
         buffer_id: crate::util::new_uuid(),
     };
-    serde_json::to_string(&body).ok()
+    Some(super::FilteredBody {
+        json: serde_json::to_string(&body).ok()?,
+        hits,
+    })
 }
 
 #[cfg(test)]

@@ -383,7 +383,10 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
     state
         .filters
         .create(
-            serde_json::from_value(json!({"match_text":"hello", "replace_text":"hello!"})).unwrap(),
+            serde_json::from_value(
+                json!({"match_text":"hello", "replace_text":"hello!", "scopes":["user"]}),
+            )
+            .unwrap(),
         )
         .unwrap();
     canonical.filters = state.filters.snapshot();
@@ -472,6 +475,9 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
     assert_eq!(row.path, log.path);
     assert_eq!(row.model, log.model);
     assert_eq!(row.upstream_model, log.upstream_model);
+    assert_eq!(row.filter_hits[0].count, 1);
+    assert_eq!(state.log.detail(&rid).unwrap().filter_hits[0].count, 1);
+    assert_eq!(state.log.filter_counts().unwrap()[&1], 2);
     assert!(row.inbound_bytes.is_none());
     assert!(
         log.upstream_headers.is_some(),

@@ -183,8 +183,8 @@ class ProxiesPanel extends LitElement {
     input(name, label, type = 'text') {
         return html`<label class="block text-xs font-medium"
             >${label}
-            <input
-                class="mt-2 w-full rounded-lg border border-line px-3 py-2 text-sm outline-none focus:border-brand"
+            <ui-input
+                input-class="mt-2"
                 type=${type}
                 .value=${String(this.form[name] ?? '')}
                 ?disabled=${!!this.busy}
@@ -192,7 +192,7 @@ class ProxiesPanel extends LitElement {
                 max=${type === 'number' ? '65535' : ''}
                 autocomplete="off"
                 @input=${e => this.setField(name, e.target.value)}
-            />
+            ></ui-input>
         </label>`;
     }
     closeExit() {

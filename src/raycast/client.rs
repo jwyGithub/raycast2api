@@ -287,16 +287,17 @@ impl RaycastClient {
         email: &str,
         token: &str,
         device_id: &str,
-        body: &str,
+        body: &super::FilteredBody,
         call: &CallContext,
         reserved: Option<Arc<Attempt>>,
     ) -> Result<reqwest::Response, GatewayError> {
-        let request = self.build_chat_post(token, device_id, body).build()?;
+        let request = self.build_chat_post(token, device_id, &body.json).build()?;
         let response = self
             .send(
                 request,
                 Transport::ChatFetch,
                 SendContext::Inference {
+                    hits: &body.hits,
                     call,
                     email,
                     reserved,
@@ -337,13 +338,13 @@ impl RaycastClient {
         email: &str,
         token: &str,
         device_id: &str,
-        body: &str,
+        body: &super::FilteredBody,
     ) {
         // 日志行 id:request_logs.request_id 唯一,与主请求行区分。
         let log_id = format!("{}-title", call.request.request_id);
         let attempt = Attempt::start(self.statistics.clone(), &call, Some(email));
         let request = match self
-            .build_chat_post(token, device_id, body)
+            .build_chat_post(token, device_id, &body.json)
             .timeout(TITLE_REQUEST_TIMEOUT)
             .build()
         {
@@ -361,7 +362,7 @@ impl RaycastClient {
         };
         if let Some(log) = &self.log {
             log.insert_title(&log_id, &call.request.request_id, &call.requested_model);
-            log.record_upstream_request(&log_id, &request);
+            log.record_upstream_request(&log_id, &request, &body.hits);
         }
         // Execute once on the account's primary chat channel.
         let channels = match self.request_channels(Transport::ChatFetch) {

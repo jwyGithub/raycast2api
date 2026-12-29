@@ -75,7 +75,7 @@ class UiMessage extends LitElement {
             background: #f1f5f9;
         }
         button:focus-visible {
-            outline: 2px solid #3b82f6;
+            outline: 2px solid var(--color-brand);
         }
     `;
     constructor() {
