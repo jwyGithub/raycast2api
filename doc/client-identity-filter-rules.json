@@ -369,7 +369,7 @@
       ],
       "match_text": "(?m)^mcp__claude-[a-z]+__[A-Za-z]+\\n",
       "replace_text": "",
-      "enabled": true
+      "enabled": false
     }
   ]
 }
