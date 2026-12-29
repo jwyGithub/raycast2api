@@ -543,8 +543,8 @@ impl AccountDispatcher {
         let title_call = CallContext {
             request: context,
             requested_model: call.requested_model.clone(),
-            requested_effort: None,
-            requested_thinking_json: None,
+            requested_effort: call.requested_effort.clone(),
+            requested_thinking_json: call.requested_thinking_json.clone(),
             upstream_provider: "openai".into(),
             upstream_model: crate::raycast::title::TITLE_MODEL.into(),
             upstream_effort: None,

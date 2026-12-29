@@ -248,16 +248,18 @@ fn legacy_schema_migration_preserves_rows_and_can_run_repeatedly() {
     }
 }
 #[test]
-fn legacy_title_logs_inherit_only_client_metadata_on_reopen() {
+fn legacy_title_logs_link_large_inbound_without_inheriting_chat_effort() {
     let db = Db::open(":memory:").unwrap();
     let log = RequestLogStore::new(db.clone());
-    log.insert_request(
+    let mut headers = HeaderMap::new();
+    headers.insert("x-trace", "client".parse().unwrap());
+    let body = json!({"model":"client-alias", "output_config":{"effort":"high"},
+        "messages":[{"role":"user","content":"中".repeat(INLINE_LIMIT)}]});
+    log.insert_inbound("main", "POST", "/v1/messages", Some(&headers), Some(&body));
+    log.update_upstream(
         "main",
-        "POST",
-        "/v1/messages",
-        &json!({"model":"client-alias", "output_config":{"effort":"high"}}),
+        &json!({"model":"chat-model", "reasoning_effort":"medium"}),
     );
-    log.update_upstream("main", &json!({"model":"chat-model"}));
     log.insert_request_without_body("main-title", "POST", "ai_chat_title");
     log.update_upstream("main-title", &json!({"model":"title-model"}));
     log.insert_request_without_body("missing-title", "POST", "ai_chat_title");
@@ -268,11 +270,19 @@ fn legacy_title_logs_inherit_only_client_metadata_on_reopen() {
     assert_eq!(title.path.as_deref(), Some("/v1/messages"));
     assert_eq!(title.model.as_deref(), Some("client-alias"));
     assert_eq!(title.upstream_model.as_deref(), Some("title-model"));
-    assert!(title.effort.is_none());
-    assert!(title.inbound_json.is_none());
+    assert_eq!(title.effort.as_deref(), Some("high(-)"));
+    assert_eq!(title.inbound_headers.as_deref(), Some("x-trace: client"));
+    let pretty = serde_json::to_string_pretty(&body).unwrap();
+    assert_eq!(title.inbound_json.as_ref(), Some(&pretty));
+    let page = reopened.list((1, 10), None, Some("main-title")).unwrap();
+    assert_eq!(page.items[0].inbound_bytes, Some(pretty.len() as i64));
+    assert_eq!(page.items[0].effort, title.effort);
     let orphan = reopened.detail("missing-title").unwrap();
     assert_eq!(orphan.path.as_deref(), Some("ai_chat_title"));
     assert!(orphan.model.is_none());
+    assert!(orphan.inbound_json.is_none());
+    assert!(orphan.inbound_headers.is_none());
+    assert!(orphan.effort.is_none());
 }
 #[test]
 fn pagination_and_cleanup() {

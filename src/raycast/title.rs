@@ -5,8 +5,7 @@
 //! 单条 `<user_message>` 包裹的用户消息 + 标题指令,`provider:"openai"`,
 //! 15s 超时、1 次重试)。网关不发这条请求时,上游看到的行为节奏是
 //! "每轮对话恰好 1 次 chat_completions",与真客户端的 2 次不符 ——
-//! 这是指纹缺口。本模块按抓包逐字段复刻该请求,后台发送、丢弃响应,
-//! 失败静默(标题对网关用户毫无价值,仅为行为对齐)。
+//! 这是指纹缺口。后台发送的标题响应仅用于日志和用量统计，失败不影响主请求。
 pub(crate) use super::constants::TITLE_MODEL;
 
 use super::wire::{RaycastChatRequest, RaycastMessage};

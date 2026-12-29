@@ -5,6 +5,10 @@
 //! of complete `data:` lines, so multi-byte UTF-8 characters are never split
 //! mid-decode (each full line is itself valid UTF-8).
 
+pub(super) fn data_payload(line: &str) -> Option<&str> {
+    line.trim().strip_prefix("data:").map(str::trim)
+}
+
 /// Buffers stream bytes and yields completed `data:` payloads.
 #[derive(Default)]
 pub struct SseDecoder {
@@ -25,8 +29,8 @@ impl SseDecoder {
         while let Some(end) = remaining.iter().position(|&b| b == b'\n') {
             self.buf.extend_from_slice(&remaining[..end]);
             let line = String::from_utf8_lossy(&self.buf);
-            if let Some(data) = line.trim().strip_prefix("data:") {
-                out.push(data.trim().to_owned());
+            if let Some(data) = data_payload(&line) {
+                out.push(data.to_owned());
             }
             self.buf.clear();
             remaining = &remaining[end + 1..];

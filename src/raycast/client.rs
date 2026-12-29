@@ -320,10 +320,8 @@ impl RaycastClient {
 
     /// Background title-generation POST (`source:"ai_chat_title"`), byte-level
     /// mirror of the real client's post-first-turn request (2026-12-07 capture):
-    /// same signed chat transport and endpoint as [`Self::chat`], non-streaming
-    /// body, response discarded. Never fails the caller — the title has no
-    /// gateway-visible effect, so any transport/HTTP error is swallowed after
-    /// logging.
+    /// same signed chat transport and endpoint as [`Self::chat`], response
+    /// retained for logs and statistics only. Errors never fail the caller.
     ///
     /// Recorded as `call_type = "title"` in statistics (same `request_id` as
     /// the originating request, consistent with rotation/retry rows) and as an
@@ -403,10 +401,15 @@ impl RaycastClient {
                     log.update_response(&log_id, text);
                 }
                 if let Some(attempt) = &attempt {
-                    // 与主请求同源的上报:上游若在响应里带 usage(标题响应有
-                    // usage JSON),记入统计行,配额核账可见。
                     if let Some(text) = &drained {
-                        attempt.observe_payload(text);
+                        // 标题也可能返回 SSE，usage 可在 finish_reason 之后单独到达。
+                        if text.trim_start().starts_with('{') {
+                            attempt.observe_payload(text);
+                        } else {
+                            for payload in text.lines().filter_map(super::sse::data_payload) {
+                                attempt.observe_payload(payload);
+                            }
+                        }
                     }
                     attempt.set_http_status(status);
                     if (200..300).contains(&status) {

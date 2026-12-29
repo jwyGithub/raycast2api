@@ -76,6 +76,21 @@ fn request_effort<'a>(path: &str, body: &'a serde_json::Value) -> Option<&'a str
         .and_then(|e| e.as_str())
 }
 
+// 标题日志按需关联主请求，避免重复保存入站凭证和大正文，也能读取已有标题行。
+const TITLE_CLIENT: &str = "client.request_id = CASE
+    WHEN substr(request_logs.request_id, -6) = '-title'
+    THEN substr(request_logs.request_id, 1, length(request_logs.request_id) - 6) END";
+const INBOUND_BYTES: &str = "coalesce(
+    length(CAST(coalesce(request_logs.inbound_json, client.inbound_json) AS BLOB)),
+    (SELECT bytes FROM request_log_bodies
+     WHERE request_id = coalesce(client.request_id, request_logs.request_id) AND part = 'inbound'))";
+const INBOUND_JSON: &str = "coalesce(request_logs.inbound_json, client.inbound_json,
+    (SELECT body FROM request_log_bodies
+     WHERE request_id = coalesce(client.request_id, request_logs.request_id) AND part = 'inbound'))";
+// 主请求的 effort 可能已拼上其上游强度，标题请求未发送该参数。
+const LOG_EFFORT: &str = "coalesce(request_logs.effort,
+    nullif(substr(client.effort, 1, instr(client.effort || '(', '(') - 1), '-') || '(-)')";
+
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = request_logs)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
@@ -86,14 +101,18 @@ struct StoredLog {
     path: Option<String>,
     model: Option<String>,
     upstream_model: Option<String>,
+    #[diesel(select_expression_type = diesel::expression::SqlLiteral<Nullable<Text>>)]
+    #[diesel(select_expression = sql::<Nullable<Text>>(LOG_EFFORT))]
     effort: Option<String>,
+    #[diesel(select_expression_type = diesel::expression::SqlLiteral<Nullable<Text>>)]
+    #[diesel(select_expression = sql::<Nullable<Text>>("coalesce(request_logs.inbound_headers, client.inbound_headers)"))]
     inbound_headers: Option<String>,
     #[diesel(select_expression_type = diesel::expression::SqlLiteral<Nullable<Text>>)]
-    #[diesel(select_expression = sql::<Nullable<Text>>("coalesce(inbound_json, (SELECT body FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'inbound'))"))]
+    #[diesel(select_expression = sql::<Nullable<Text>>(INBOUND_JSON))]
     inbound_json: Option<String>,
     upstream_headers: Option<String>,
     #[diesel(select_expression_type = diesel::expression::SqlLiteral<Nullable<Text>>)]
-    #[diesel(select_expression = sql::<Nullable<Text>>("coalesce(upstream_json, (SELECT body FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'upstream'))"))]
+    #[diesel(select_expression = sql::<Nullable<Text>>("coalesce(request_logs.upstream_json, (SELECT body FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'upstream'))"))]
     upstream_json: Option<String>,
     filter_hits: Option<String>,
     response_headers: Option<String>,
@@ -403,7 +422,10 @@ impl RequestLogStore {
                 return Err("page and page_size must be positive".into());
             }
             self.queue.flush();
-            let mut query = request_logs::table.into_boxed::<diesel::sqlite::Sqlite>();
+            let client = diesel::alias!(crate::storage::schema::request_logs as client);
+            let mut query = request_logs::table
+                .left_join(client.on(sql::<Bool>(TITLE_CLIENT)))
+                .into_boxed::<diesel::sqlite::Sqlite>();
             let mut count_query = request_logs::table.into_boxed::<diesel::sqlite::Sqlite>();
             if let Some(created_at) = created_at {
                 query = query.filter(request_logs::created_at.eq(created_at));
@@ -430,11 +452,11 @@ impl RequestLogStore {
                             request_logs::path,
                             request_logs::model,
                             request_logs::upstream_model,
-                            request_logs::effort,
+                            sql::<Nullable<Text>>(LOG_EFFORT),
                             request_logs::filter_hits,
-                            sql::<Nullable<BigInt>>("coalesce(length(CAST(inbound_json AS BLOB)), (SELECT bytes FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'inbound'))"),
-                            sql::<Nullable<BigInt>>("coalesce(length(CAST(upstream_json AS BLOB)), (SELECT bytes FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'upstream'))"),
-                            sql::<Nullable<BigInt>>("length(CAST(response_text AS BLOB))"),
+                            sql::<Nullable<BigInt>>(INBOUND_BYTES),
+                            sql::<Nullable<BigInt>>("coalesce(length(CAST(request_logs.upstream_json AS BLOB)), (SELECT bytes FROM request_log_bodies WHERE request_id = request_logs.request_id AND part = 'upstream'))"),
+                            sql::<Nullable<BigInt>>("length(CAST(request_logs.response_text AS BLOB))"),
                         ))
                         .load::<(
                             i64,
@@ -512,7 +534,9 @@ impl RequestLogStore {
         self.queue.flush();
         crate::storage::db::blocking(|| {
             let mut c = self.db.read();
+            let client = diesel::alias!(crate::storage::schema::request_logs as client);
             request_logs::table
+                .left_join(client.on(sql::<Bool>(TITLE_CLIENT)))
                 .filter(request_logs::request_id.eq(id))
                 .select(StoredLog::as_select())
                 .first::<StoredLog>(&mut *c)

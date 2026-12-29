@@ -353,9 +353,20 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        axum::serve(listener, axum::Router::new().route("/", axum::routing::post(
-                || async { (axum::http::StatusCode::OK, "data: {\"finish_reason\":\"stop\",\"usage\":{\"input_tokens\":3,\"total_credits\":2.5}}\n\n".to_string()) },
-            ))).await.unwrap();
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+                if body["source"] == "ai_chat_title" {
+                    format!(
+                        "data: {{\"finish_reason\":\"stop\"}}\r\n\r\ndata: {}\r\n\r\ndata: [DONE]",
+                        json!({"usage": crate::test_upstream::usage()})
+                    )
+                } else {
+                    "data: {\"finish_reason\":\"stop\",\"usage\":{\"input_tokens\":3}}\n\n".into()
+                }
+            }),
+        );
+        axum::serve(listener, app).await.unwrap();
     });
     let state = crate::server::state::compact_test_state();
     state
@@ -390,6 +401,7 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
         )
         .unwrap();
     canonical.filters = state.filters.snapshot();
+    canonical.requested_effort = Some("high".into());
     // 生产 agent 流量形状:前置指令 user + 真实 prompt user = 首轮,
     // 触发标题补发(2026-12-24 线上验证发现旧"单条 user"判定在这
     // 种形状上永不触发,title 请求从未发出)。
@@ -421,7 +433,7 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
         &rid,
         "POST",
         "/v1/responses",
-        &json!({"model": "client", "input": "hello there"}),
+        &json!({"model": "client", "input": "hello there", "reasoning":{"effort":"high"}}),
     );
     let response = dispatcher.send_chat(&request, &call, None).await.unwrap();
     let stream = dispatcher.events(response, request, state.log.clone(), call);
@@ -437,7 +449,7 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
                 .unwrap()
                 .items
                 .into_iter()
-                .find(|row| row.call_type == "title")
+                .find(|row| row.call_type == "title" && row.finished_at.is_some())
             {
                 found = Some(row);
                 break;
@@ -449,6 +461,12 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
     assert_eq!(title_row.account_email, "a@example.com");
     assert_eq!(title_row.upstream_model, "gpt-6-luna");
     assert_eq!(title_row.status, "completed");
+    assert_eq!(
+        serde_json::to_value(&title_row).unwrap()["usage_json"],
+        crate::test_upstream::usage()
+    );
+    assert_eq!(title_row.requested_effort.as_deref(), Some("high"));
+    assert!(title_row.upstream_effort.is_none());
     assert_eq!(
         title_row.request_id, rid,
         "title row shares the main request_id (same counting semantics as rotation rows)"
@@ -469,7 +487,9 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
     assert_eq!(log.path.as_deref(), Some("/v1/responses"));
     assert_eq!(log.model.as_deref(), Some("client"));
     assert_eq!(log.upstream_model.as_deref(), Some("gpt-6-luna"));
-    assert!(log.inbound_json.is_none());
+    let inbound = state.log.detail(&rid).unwrap().inbound_json.unwrap();
+    assert_eq!(log.inbound_json.as_ref(), Some(&inbound));
+    assert_eq!(log.effort.as_deref(), Some("high(-)"));
     let page = state.log.list((1, 10), None, Some(&title_id)).unwrap();
     let row = &page.items[0];
     assert_eq!(row.path, log.path);
@@ -478,7 +498,8 @@ async fn first_turn_inference_records_background_title_in_stats_and_logs() {
     assert_eq!(row.filter_hits[0].count, 1);
     assert_eq!(state.log.detail(&rid).unwrap().filter_hits[0].count, 1);
     assert_eq!(state.log.filter_counts().unwrap()[&1], 2);
-    assert!(row.inbound_bytes.is_none());
+    assert_eq!(row.inbound_bytes, Some(inbound.len() as i64));
+    assert_eq!(row.effort, log.effort);
     assert!(
         log.upstream_headers.is_some(),
         "title row keeps its request headers"
