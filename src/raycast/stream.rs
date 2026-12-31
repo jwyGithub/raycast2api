@@ -25,6 +25,7 @@ use crate::log::store::RequestLogStore;
 use super::image::{ImageConsumer, fetch_upstream_image};
 use super::parser::{late_usage, parse_frame};
 use super::sse::SseDecoder;
+use super::usage::{CachePricing, usd_nanos};
 
 use std::sync::Arc;
 
@@ -52,7 +53,8 @@ pub(crate) fn canonical_events_with_retry(
     + 'static,
 ) -> impl Stream<Item = CanonicalEvent> + Send + 'static {
     let id = debug::current_request_id();
-    let first = decode_events(response, log.clone(), timeout);
+    let pricing = response.extensions().get::<CachePricing>().copied();
+    let first = decode_events(response, log.clone(), timeout, pricing);
     stream! {
         let mut output_started = false;
         let mut first = std::pin::pin!(first);
@@ -94,7 +96,7 @@ pub(crate) fn canonical_events_with_retry(
                 return;
             }
         };
-        let retry = debug::REQUEST_ID.scope(id.clone(), async { decode_events(response, log, timeout) }).await;
+        let retry = debug::REQUEST_ID.scope(id.clone(), async { decode_events(response, log, timeout, pricing) }).await;
         let mut retry = std::pin::pin!(retry);
         while let Some(result) = retry.next().await {
             let event = match result {
@@ -126,6 +128,7 @@ fn decode_events(
     mut response: reqwest::Response,
     log: Arc<RequestLogStore>,
     timeout: std::time::Duration,
+    mut pricing: Option<CachePricing>,
 ) -> impl Stream<Item = Result<CanonicalEvent, ()>> + Send + 'static {
     // Grab the correlation id *here*: the task-local REQUEST_ID scope is only
     // valid inside the handler, while the stream below is polled outside it.
@@ -217,10 +220,17 @@ fn decode_events(
                 // ponytail: 打印原始 SSE 数据用于调试
                 crate::trace_debug!("stream", "upstream SSE payload: {}", payload);
                 let frame = parse_frame(&payload, &mut notifications);
+                if frame.model_updated {
+                    pricing = None;
+                }
                 if frame.image_arguments.is_some() { image_arguments = frame.image_arguments; }
                 let late = if held_finish.is_some() {
                     frame.raw_usage.as_ref().and_then(late_usage)
                 } else { None };
+                let bill = pricing.and_then(|prices| {
+                    let cost = usd_nanos(frame.raw_usage.as_ref()?.get("input_cost")?)?;
+                    Some((prices, cost))
+                });
                 if let (Some(attempt), Some(usage)) = (&attempt, frame.raw_usage) {
                     attempt.observe_usage(usage);
                 }
@@ -402,7 +412,10 @@ fn decode_events(
                     let web_search = held_web_search.take().unwrap();
                     events.insert(position, CanonicalEvent::WebSearchReferences(web_search));
                 }
-                for event in events {
+                for mut event in events {
+                    if let (Some((prices, cost)), CanonicalEvent::Finish { usage, .. }) = (bill, &mut event) {
+                        usage.cache_write_tokens = prices.write_tokens(usage, cost).unwrap_or(0);
+                    }
                     // The outbound adapters stop polling the stream at `Finish`,
                     // so this generator's tail code never runs on the streaming
                     // path — record as soon as the terminating payload is seen.

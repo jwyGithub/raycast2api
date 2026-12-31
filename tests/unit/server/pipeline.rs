@@ -17,6 +17,7 @@ async fn finish_records_input_usage_and_preserves_client_usage_for_both_paths() 
             input_tokens: 46_690,
             output_tokens: 1411,
             cached_tokens: 42_122,
+            cache_write_tokens: 0,
         };
         let source = vec![
             CanonicalEvent::TextDelta("done".into()),
@@ -102,6 +103,7 @@ async fn web_search_stream_clamps_polluted_usage_on_finish() {
                 input_tokens: 500_000,
                 output_tokens: 100,
                 cached_tokens: 490_000,
+                cache_write_tokens: 9_998,
             },
         });
         let events = track_usage(
@@ -118,6 +120,7 @@ async fn web_search_stream_clamps_polluted_usage_on_finish() {
             CanonicalEvent::Finish { usage, .. } => {
                 assert_eq!(usage.input_tokens, expected_input);
                 assert_eq!(usage.cached_tokens, expected_cached);
+                assert_eq!(usage.cache_write_tokens, if polluted { 0 } else { 9_998 });
             }
             other => panic!("expected Finish, got {other:?}"),
         }
@@ -141,4 +144,59 @@ fn web_search_clamp_covers_moderately_polluted_boundary() {
         super::super::compact::clamp_input_usage(239_000, 239_000),
         239_000
     );
+}
+
+#[tokio::test]
+async fn messages_split_input_from_upstream_cost_for_json_and_sse() {
+    use crate::protocol::messages::MessagesOutbound;
+    use serde_json::{Value, json};
+
+    let target = serde_json::from_value(json!({
+        "id":"anthropic-claude-sonnet-5-5", "provider":"anthropic", "model":"claude-sonnet-5-5",
+        "pricing":{"input_per_million_usd":2,"cached_input_per_million_usd":0.1}
+    }))
+    .unwrap();
+    for stream in [false, true] {
+        let usage = crate::test_upstream::usage();
+        let frames = if stream {
+            vec![json!({"finish_reason":"stop"}), json!({"usage":usage})]
+        } else {
+            vec![json!({"finish_reason":"stop", "usage":usage})]
+        };
+        let frames = frames
+            .iter()
+            .map(|frame| format!("data: {frame}\n\n"))
+            .collect();
+        let (state, server) =
+            crate::test_upstream::upstream_reply(axum::http::StatusCode::OK, frames).await;
+        let mut request = CanonicalRequest::new(Protocol::Messages, "client-alias");
+        request.messages = vec![Message::text(Role::User, "hi")];
+        request.stream = stream;
+        let response = run::<MessagesOutbound>(&state, request, &target, None)
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        server.abort();
+        let result: Value = if stream {
+            std::str::from_utf8(&body)
+                .unwrap()
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .map(|data| serde_json::from_str::<Value>(data).unwrap())
+                .find(|data| data["type"] == "message_delta")
+                .unwrap()
+        } else {
+            serde_json::from_slice(&body).unwrap()
+        };
+        assert_eq!(
+            result["usage"],
+            json!({
+                "input_tokens":3, "output_tokens":680,
+                "cache_read_input_tokens":116291, "cache_creation_input_tokens":567
+            }),
+            "stream={stream}"
+        );
+    }
 }

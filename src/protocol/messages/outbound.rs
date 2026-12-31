@@ -216,15 +216,21 @@ pub fn message_response(model: &str, response: &CanonicalResponse) -> MessageRes
         content,
         stop_reason: stop_reason(response.finish_reason),
         stop_sequence: None,
-        usage: OutputUsage {
-            input_tokens: response.usage.input_tokens,
-            output_tokens: response.usage.output_tokens,
-            // Raycast only reports a single cached-token count, which is the
-            // portion of the prompt read from cache. Cache creation is not
-            // reported, so it stays 0.
-            cache_creation_input_tokens: 0,
-            cache_read_input_tokens: response.usage.cached_tokens,
-        },
+        usage: output_usage(response.usage),
+    }
+}
+
+/// Raycast's `input_tokens` is the whole prompt; Anthropic's three input fields
+/// are disjoint, so cache reads and writes must be taken out of it.
+fn output_usage(usage: CanonicalUsage) -> OutputUsage {
+    let reads = usage.cached_tokens.min(usage.input_tokens);
+    let uncached = usage.input_tokens - reads;
+    let writes = usage.cache_write_tokens.min(uncached);
+    OutputUsage {
+        input_tokens: uncached - writes,
+        output_tokens: usage.output_tokens,
+        cache_creation_input_tokens: writes,
+        cache_read_input_tokens: reads,
     }
 }
 
@@ -292,17 +298,8 @@ impl StreamEncoder {
                     "content": [],
                     "stop_reason": null,
                     "stop_sequence": null,
-                    // Raycast reports usage only at stream end, so token counts
-                    // are still unknown here; the shape matches Anthropic's
-                    // four-field `usage` with zeros, and the real usage (input /
-                    // output / cache-read tokens) lands in the terminating
-                    // `message_delta`.
-                    "usage": {
-                        "input_tokens": 0,
-                        "output_tokens": 0,
-                        "cache_creation_input_tokens": 0,
-                        "cache_read_input_tokens": 0
-                    }
+                    // Raycast only reports usage at the end. Send it with message_delta.
+                    "usage": OutputUsage::default()
                 }
             }),
         }
@@ -497,16 +494,8 @@ impl StreamEncoder {
             data: json!({
                 "type": "message_delta",
                 "delta": delta,
-                // Full usage, matching the non-streaming `OutputUsage` shape:
-                // Raycast only reports a single cached-token count (prompt read
-                // from cache → `cache_read_input_tokens`); cache creation is
-                // never reported, so it stays 0.
-                "usage": {
-                    "input_tokens": self.usage.input_tokens,
-                    "output_tokens": self.usage.output_tokens,
-                    "cache_creation_input_tokens": 0,
-                    "cache_read_input_tokens": self.usage.cached_tokens
-                }
+                // Full usage, matching the non-streaming shape.
+                "usage": output_usage(self.usage)
             }),
         });
         frames.push(SseFrame {

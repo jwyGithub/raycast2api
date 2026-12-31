@@ -375,7 +375,7 @@ pub struct RaycastSseToolCall {
     pub arguments: String,
 }
 
-/// Token accounting from the terminating event. Cost fields are ignored.
+/// Token counts only. The stream reads input_cost from the raw usage object.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct RaycastUsage {
     #[serde(default)]

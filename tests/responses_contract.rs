@@ -374,6 +374,7 @@ fn non_streaming_response_shape() {
             input_tokens: 12,
             output_tokens: 7,
             cached_tokens: 0,
+            cache_write_tokens: 0,
         },
     };
 
@@ -424,6 +425,7 @@ fn non_streaming_usage_reports_cached_tokens_in_input_tokens_details() {
             input_tokens: 100,
             output_tokens: 20,
             cached_tokens: 80,
+            cache_write_tokens: 0,
         },
     };
 
@@ -500,6 +502,7 @@ fn text_stream_brackets_a_message_item() {
                     input_tokens: 3,
                     output_tokens: 5,
                     cached_tokens: 0,
+                    cache_write_tokens: 0,
                 },
             })
             .is_empty()
@@ -547,6 +550,7 @@ fn streaming_completed_frame_reports_cached_tokens() {
             input_tokens: 100,
             output_tokens: 20,
             cached_tokens: 80,
+            cache_write_tokens: 0,
         },
     });
 

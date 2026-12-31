@@ -238,6 +238,7 @@ fn non_streaming_message_shape() {
             input_tokens: 12,
             output_tokens: 7,
             cached_tokens: 0,
+            cache_write_tokens: 0,
         },
     };
 
@@ -280,13 +281,14 @@ fn non_streaming_message_shape() {
 
 #[test]
 fn cached_tokens_map_to_cache_read_input_tokens() {
-    // Raycast's single `cached_tokens` count surfaces as `cache_read_input_tokens`;
-    // cache creation is never reported, so it stays 0.
+    // Raycast's `input_tokens` includes the cached part; Anthropic's does not.
+    // Cached surfaces as `cache_read_input_tokens` and is taken out of `input_tokens`.
     let response = CanonicalResponse {
         usage: Usage {
             input_tokens: 100,
             output_tokens: 20,
             cached_tokens: 80,
+            cache_write_tokens: 0,
         },
         ..CanonicalResponse::default()
     };
@@ -296,7 +298,7 @@ fn cached_tokens_map_to_cache_read_input_tokens() {
     assert_eq!(
         value["usage"],
         json!({
-            "input_tokens": 100,
+            "input_tokens": 20,
             "output_tokens": 20,
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 80
@@ -411,6 +413,7 @@ fn streaming_message_delta_carries_full_usage_with_cached_tokens() {
             input_tokens: 100,
             output_tokens: 20,
             cached_tokens: 80,
+            cache_write_tokens: 0,
         },
     });
 
@@ -422,7 +425,7 @@ fn streaming_message_delta_carries_full_usage_with_cached_tokens() {
     assert_eq!(
         message_delta.data["usage"],
         json!({
-            "input_tokens": 100,
+            "input_tokens": 20,
             "output_tokens": 20,
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 80
@@ -1213,4 +1216,30 @@ fn test_abilities() -> raycast2api::raycast::builder::ModelAbilities {
         mid_conversation: Some(raycast2api::raycast::wire::RaycastMidConversation::Both),
         ..Default::default()
     }
+}
+
+#[test]
+fn cache_writes_are_reported_apart_from_input_and_cache_reads() {
+    // The three Anthropic input fields are disjoint and sum to the upstream total.
+    let response = CanonicalResponse {
+        usage: Usage {
+            input_tokens: 131_940,
+            output_tokens: 582,
+            cached_tokens: 131_279,
+            cache_write_tokens: 659,
+        },
+        ..CanonicalResponse::default()
+    };
+
+    let value = serde_json::to_value(message_response("claude-x", &response)).unwrap();
+
+    assert_eq!(
+        value["usage"],
+        json!({
+            "input_tokens": 2,
+            "output_tokens": 582,
+            "cache_creation_input_tokens": 659,
+            "cache_read_input_tokens": 131_279
+        })
+    );
 }

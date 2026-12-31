@@ -14,6 +14,7 @@ use crate::protocol::OutboundAdapter;
 use crate::raycast::builder::ModelAbilities;
 use crate::raycast::builder::build_chat_request;
 use crate::raycast::capabilities::model_vision_formats;
+use crate::raycast::usage::CachePricing;
 use crate::raycast::wire::RaycastRawModel;
 use crate::statistics::{Attempt, CallContext, CallType, REQUEST_CONTEXT};
 
@@ -194,7 +195,7 @@ pub(crate) async fn events(
     // by the upstream's server-side web_search turns.
     let wire_ceiling = compact::wire_token_ceiling(request);
 
-    let response = match state
+    let mut response = match state
         .dispatcher
         .send_chat(&raycast_request, &call, reserved)
         .await
@@ -211,6 +212,11 @@ pub(crate) async fn events(
         }
     };
 
+    if request.protocol == crate::core::protocol::Protocol::Messages
+        && let Some(pricing) = CachePricing::from_model(target)
+    {
+        response.extensions_mut().insert(pricing);
+    }
     let mut received = Some(call.request.received_at);
     let events = state
         .dispatcher
@@ -271,6 +277,8 @@ fn track_usage(
                     let clamped = compact::clamp_input_usage(usage.input_tokens, wire_ceiling);
                     if clamped != usage.input_tokens {
                         usage.input_tokens = clamped;
+                        // The original bill no longer describes the clamped input.
+                        usage.cache_write_tokens = 0;
                         // Cached tokens ride the same pollution; clamp below
                         // the corrected input count to keep accounting sane.
                         if usage.cached_tokens > clamped {

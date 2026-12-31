@@ -39,6 +39,84 @@ fn finish() -> serde_json::Value {
     json!({"finish_reason":"stop","usage":{"input_tokens":1,"output_tokens":2}})
 }
 
+#[tokio::test]
+async fn infer_cache_writes_only_when_the_bill_matches_the_model() {
+    let mut target: crate::raycast::wire::RaycastRawModel = serde_json::from_value(json!({
+        "id":"anthropic-claude-sonnet-5-5", "model":"claude-sonnet-5-5", "provider":"anthropic",
+        "pricing":{"input_per_million_usd":"2.00", "cached_input_per_million_usd":0.1}
+    }))
+    .unwrap();
+    let pricing = CachePricing::from_model(&target).unwrap();
+    for (total, reads, cost, writes) in [
+        (371, 0, json!(0.000742), 0),
+        (669, 0, json!(0.0016705), 665),
+        (669, 0, json!(0.0016725), 669),
+        (131_940, 131_279, json!("0.0147794"), 659),
+        (669, 0, json!(null), 0),
+        (669, 0, json!("invalid"), 0),
+        (669, 0, json!(0.0013375), 0), // below the ordinary input price
+        (669, 0, json!(0.0016706), 0), // fractional write
+        (669, 0, json!(0.001673), 0),  // more writes than input
+    ] {
+        let mut raw = json!({"input_tokens":total, "cached_tokens":reads});
+        if !cost.is_null() {
+            raw["input_cost"] = cost.clone();
+        }
+        let mut upstream = response(&[json!({"finish_reason":"stop", "usage":raw})]);
+        upstream.extensions_mut().insert(pricing);
+        let events: Vec<_> = canonical_events_with_retry(
+            upstream,
+            log(),
+            std::time::Duration::from_secs(2),
+            || panic!(),
+        )
+        .collect()
+        .await;
+        let [CanonicalEvent::Finish { usage, .. }] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(usage.input_tokens, total);
+        assert_eq!(usage.cached_tokens, reads);
+        assert_eq!(usage.cache_write_tokens, writes, "cost={cost}");
+    }
+    target.provider = "openai".into();
+    assert!(CachePricing::from_model(&target).is_none());
+    target.provider = "anthropic".into();
+    target.extra.clear();
+    assert!(CachePricing::from_model(&target).is_none());
+}
+
+#[tokio::test]
+async fn retry_keeps_prices_unless_the_upstream_changes_models() {
+    let target = serde_json::from_value(json!({
+        "id":"anthropic-claude-haiku-4-5", "model":"claude-haiku-4-5", "provider":"anthropic",
+        "pricing":{"input_per_million_usd":1}
+    }))
+    .unwrap();
+    for (notification, expected) in [("provider_status", 5_564), ("model_updated", 0)] {
+        let mut first = response(&[]);
+        first
+            .extensions_mut()
+            .insert(CachePricing::from_model(&target).unwrap());
+        let retry = response(&[
+            json!({"notification_type":notification}),
+            json!({"finish_reason":"stop", "usage":{"input_tokens":5574, "cached_tokens":0, "input_cost":0.006965}}),
+        ]);
+        let events: Vec<_> = canonical_events_with_retry(
+            first,
+            log(),
+            std::time::Duration::from_secs(2),
+            move || Box::pin(async move { Ok(retry) }),
+        )
+        .collect()
+        .await;
+        assert!(
+            matches!(events.last(), Some(CanonicalEvent::Finish { usage, .. }) if usage.cache_write_tokens == expected),
+            "{notification}: {events:?}"
+        );
+    }
+}
+
 /// gemini 收尾形状(2026-12-07 抓包):finish 帧不带 usage,token 数挂在
 /// `{"complete":true}` 哨兵帧上。Finish 必须合并到迟到 usage 才下发。
 #[tokio::test]

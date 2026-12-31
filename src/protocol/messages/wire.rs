@@ -330,11 +330,8 @@ pub enum OutputBlock {
     },
 }
 
-/// Anthropic keeps the canonical `input_tokens` / `output_tokens` names and
-/// additionally reports cache accounting. Raycast only surfaces a single
-/// `cached_tokens` count (the portion of the prompt served from cache), which
-/// maps to `cache_read_input_tokens`; cache **creation** is never reported, so
-/// `cache_creation_input_tokens` is always 0.
+/// Ordinary input, cache reads and cache writes are disjoint. Input whose
+/// write cost cannot be determined stays in `input_tokens`.
 #[derive(Debug, Default, Serialize)]
 pub struct OutputUsage {
     pub input_tokens: u32,

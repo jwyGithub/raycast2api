@@ -170,7 +170,10 @@ flowchart TB
   - **OpenAI Responses**:`response.created` → `response.output_text.delta` → `response.completed`(事件名带类型)
   - **OpenAI ChatCompletions**:连续 `data: {chunk}`,以 `data: [DONE]` 结束
 - **provider 无关**:Raycast 出站 SSE 无论 anthropic/openai 都用 `reasoning`+`text` 字段,出站适配器只按**客户端来源协议**分支,不按 provider 分支。
-- `usage` 映射:Raycast 的 `input_tokens`/`output_tokens`/`cached_tokens` → Anthropic 同名;OpenAI 系换算为 `prompt_tokens`/`completion_tokens`(+`prompt_tokens_details.cached_tokens`)。`finish_reason`(`stop`/`tool_calls`)按各协议字段名映射。
+- Raycast 的 `input_tokens` 包含缓存读取和写入。Messages 将总输入拆成普通输入 `input_tokens`、缓存读取 `cache_read_input_tokens` 和缓存写入 `cache_creation_input_tokens`，三者相加等于总输入。OpenAI 协议保持输入总量，缓存命中在详情中单列。
+- Messages 的 JSON 响应与 SSE 结束前的 `message_delta` 使用相同的 `usage`。Raycast 在推理结束时才提供用量，因此 `message_start` 先返回零值。流式客户端应读取 `message_delta.usage` 作为最终用量。
+- [缓存写入量的推算](./raycast-backend-protocol.md#34-usage-字段)只影响 Messages 的用量展示。上下文压缩仍使用总输入，托管 API Key 仍按上游原始费用结算。
+- `finish_reason`（`stop` 或 `tool_calls`）按各协议字段名映射。
 
 ---
 

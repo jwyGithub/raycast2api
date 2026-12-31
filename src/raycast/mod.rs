@@ -16,6 +16,7 @@ pub mod peek;
 pub mod sse;
 pub mod stream;
 pub mod title;
+pub(crate) mod usage;
 pub mod wire;
 
 mod transport;

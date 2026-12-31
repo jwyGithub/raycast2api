@@ -203,6 +203,16 @@ data: {"complete":true}
 }
 ```
 
+Raycast 的 `cached_tokens` 只表示缓存读取量。对于 Anthropic 上游，Messages 用解析别名后的模型目录价格和实际 `input_cost` 推算缓存写入量。以美元每百万 token 为单位，普通输入单价为 `P`，缓存读取单价为 `R`。按 [Claude 默认 5 分钟缓存](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 的写入单价 `1.25 × P` 计算，每个写入 token 比普通输入多收 `P / 4`。
+
+```text
+未命中数 = input_tokens - cached_tokens
+写入数 = (input_cost × 1,000,000 - cached_tokens × R - 未命中数 × P) × 4 / P
+普通输入数 = 未命中数 - 写入数
+```
+
+仅接受介于 0 和未命中数之间的整数结果。费用或所需价格缺失、上游通知模型变更、搜索用量被截断或计算结果无效时，写入数按 0 返回，未命中部分保留为普通输入。上游未报告缓存时长，其他时长或混合计价无法从总费用唯一还原。
+
 `finish_reason` 取值:`stop`(正常结束)、`tool_calls`(需要执行工具)。
 
 ### 3.5 流内错误 payload(限额拒绝)
@@ -259,7 +269,7 @@ data: {"complete":true}
 
 - **非流式客户端**:网关消费完整条 SSE(直到 `event: complete`),把 `reasoning`/`text` 拼接、tool_calls 归并、usage 汇总,再一次性序列化返回。
 - **provider 无关性**:无论 `anthropic` 还是 `openai`,Raycast 出站 SSE **格式一致**(都用 `reasoning`+`text`,签名在 `extra_content.<provider>.thought_signature`),所以出站适配器无需按 provider 分支,只按**客户端来源协议**分支。
-- **usage 映射**:Anthropic → `input_tokens`/`output_tokens`;OpenAI 系 → `prompt_tokens`/`completion_tokens`(用 Raycast 的 `input_tokens`/`output_tokens` 换算;`cached_tokens` 可填入 `prompt_tokens_details.cached_tokens`)。
+- **usage 映射** 按 §3.4 拆分 Messages 的三项输入，`output_tokens` 原样传递。OpenAI 系保留总输入和总输出，另在输入详情中报告 `cached_tokens`。
 
 ---
 

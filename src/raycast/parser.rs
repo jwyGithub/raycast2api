@@ -43,6 +43,7 @@ pub fn parse_events(payload: &str, notifications: &mut Vec<String>) -> Vec<Canon
 pub(crate) struct Frame {
     pub events: Vec<CanonicalEvent>,
     pub ping: bool,
+    pub model_updated: bool,
     pub raw_usage: Option<Value>,
     pub image_arguments: Option<String>,
     /// `tool_calls` 帧里该生图调用的 id,与 `image_arguments` 同时出现。
@@ -67,13 +68,16 @@ pub(crate) fn parse_frame(payload: &str, notifications: &mut Vec<String>) -> Fra
         image_call(&value).and_then(|call| call.get("id")?.as_str().map(str::to_owned));
     let tool_failed = tool_failed(&value);
     let (web_search_call, web_search_result) = web_search_metadata(&value);
-    let ping = value.get("notification_type").and_then(Value::as_str) == Some("ping");
+    let notification = value.get("notification_type").and_then(Value::as_str);
+    let ping = notification == Some("ping");
+    let model_updated = notification == Some("model_updated");
     let events = serde_json::from_value(value)
         .map(|data| events_from_data(data, notifications))
         .unwrap_or_default();
     Frame {
         events,
         ping,
+        model_updated,
         raw_usage,
         image_arguments,
         image_call_id,
@@ -304,13 +308,14 @@ fn finish_reason(raw: &str) -> FinishReason {
     }
 }
 
-/// Convert Raycast usage into canonical usage (dropping cost fields).
+/// The stream reconciles cache writes against the original bill after merging late usage.
 fn usage(raw: Option<RaycastUsage>) -> Usage {
     let raw = raw.unwrap_or_default();
     Usage {
         input_tokens: raw.input_tokens,
         output_tokens: raw.output_tokens,
         cached_tokens: raw.cached_tokens,
+        cache_write_tokens: 0,
     }
 }
 
@@ -411,8 +416,7 @@ pub(super) fn late_usage(raw: &Value) -> Option<Usage> {
     }
     let raw: RaycastUsage = serde_json::from_value(raw.clone()).ok()?;
     let parsed = usage(Some(raw));
-    (parsed.input_tokens != 0 || parsed.output_tokens != 0 || parsed.cached_tokens != 0)
-        .then_some(parsed)
+    (!parsed.is_empty()).then_some(parsed)
 }
 
 #[cfg(test)]
