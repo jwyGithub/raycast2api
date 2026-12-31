@@ -1,9 +1,9 @@
 import { LitElement, html } from 'https://cdn.jsdelivr.net/gh/lit/dist@3/core/lit-core.min.js';
 import { dayjs, formatDate } from '../utils.js';
-import { message } from '../components.js';
+import { copyWithTextarea, message } from '../components.js';
 
 class AccountCard extends LitElement {
-    static properties = { account: { attribute: false }, busy: { type: Boolean } };
+    static properties = { account: { attribute: false }, busy: { type: Boolean }, copying: { type: Boolean } };
     createRenderRoot() {
         return this;
     }
@@ -49,9 +49,24 @@ class AccountCard extends LitElement {
                 <div class="flex items-start justify-between gap-3">
                     <div class="flex min-w-0 items-center gap-3">
                         <div class="min-w-0">
-                            <h3 class="text-[13px] font-semibold text-ink">
-                                <ui-tooltip .content=${a.email || '未知账号'}></ui-tooltip>
-                            </h3>
+                            <div class="flex items-center gap-1">
+                                <h3 class="min-w-0 text-[13px] font-semibold text-ink">
+                                    <ui-tooltip .content=${a.email || '未知账号'}></ui-tooltip>
+                                </h3>
+                                <button
+                                    type="button"
+                                    class="grid size-6 shrink-0 place-items-center rounded-md text-muted hover:bg-slate-100 hover:text-ink disabled:opacity-50"
+                                    ?disabled=${this.copying}
+                                    aria-label="复制账号 JSON"
+                                    title="复制账号 JSON"
+                                    @click=${() => action('copy')}
+                                >
+                                    <svg class="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+                                        <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect>
+                                        <path d="M3 10.5H2.5V4A1.5 1.5 0 0 1 4 2.5h6.5V3"></path>
+                                    </svg>
+                                </button>
+                            </div>
                             ${a.tag ? html`<p class="text-xs text-muted"><ui-tooltip .content=${a.tag}></ui-tooltip></p>` : ''}
                         </div>
                     </div>
@@ -183,6 +198,7 @@ class AccountsPanel extends LitElement {
         status: { state: true },
         loading: { state: true },
         workingEmail: { state: true },
+        copying: { state: true },
         error: { state: true },
         dialog: { state: true },
         source: { state: true },
@@ -207,6 +223,7 @@ class AccountsPanel extends LitElement {
             status: 'all',
             loading: false,
             workingEmail: '',
+            copying: false,
             error: '',
             dialog: false,
             source: '',
@@ -367,8 +384,39 @@ class AccountsPanel extends LitElement {
             this.workingEmail = '';
         }
     }
+    // 复制可直接导入的账号 JSON(含 token)。
+    async copyAccount(email) {
+        if (this.copying) return;
+        this.copying = true;
+        try {
+            const json = this.request('export?email=' + encodeURIComponent(email), undefined, 'accounts', { method: 'GET' }).then(records => {
+                // 按邮箱匹配:旧版后端会忽略 ?email= 并返回全部账号。
+                const record = records.find(item => item.user?.email === email);
+                if (!record) throw new Error('账号不存在，请刷新列表。');
+                return JSON.stringify(record, null, 2);
+            });
+            let copied = false;
+            if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+                // Safari 要求在点击事件内同步发起写入。
+                const blob = json.then(text => new Blob([text], { type: 'text/plain' }));
+                // 写入可能在读取 blob 前被拒绝，导出错误由下方 await json 处理。
+                blob.catch(() => {});
+                try {
+                    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+                    copied = true;
+                } catch {}
+            }
+            if (!copied && !copyWithTextarea(this, await json)) throw new Error('复制失败，请手动复制。');
+            message(`${email} 的账号 JSON 已复制`, 'success');
+        } catch (error) {
+            message(error.message || '复制失败');
+        } finally {
+            this.copying = false;
+        }
+    }
     async accountAction(e) {
         const { action, email } = e.detail;
+        if (action === 'copy') return this.copyAccount(email);
         if (this.workingEmail) return;
         if (action === 'proxy') {
             await this.openProxy(email);
@@ -460,6 +508,7 @@ class AccountsPanel extends LitElement {
                                                     class="block min-w-0"
                                                     .account=${account}
                                                     .busy=${this.workingEmail === account.email}
+                                                    .copying=${this.copying}
                                                 ></account-card>`
                                         )}
                                     </div>

@@ -62,6 +62,7 @@ class ModelsPanel extends LitElement {
         pages: { state: true },
         pageSize: { state: true },
         loading: { state: true },
+        refreshing: { state: true },
         error: { state: true }
     };
     constructor() {
@@ -85,6 +86,7 @@ class ModelsPanel extends LitElement {
             pages: 0,
             pageSize: 20,
             loading: false,
+            refreshing: false,
             error: ''
         });
     }
@@ -158,11 +160,14 @@ class ModelsPanel extends LitElement {
         if (copied) message('模型ID已复制', 'success');
         else message('复制失败，请手动复制。');
     }
-    async load() {
+    async load(refresh = false) {
         if (this.loading) return;
         this.loading = true;
+        this.refreshing = refresh;
         this.error = '';
+        let refreshed;
         try {
+            if (refresh) refreshed = await this.request('refresh', {});
             const query = () =>
                 this.request('list', {
                     page: this.page,
@@ -179,11 +184,13 @@ class ModelsPanel extends LitElement {
             this.total = data.total || 0;
             this.pages = data.total_pages || 0;
             this.providers = data.providers || [];
+            if (refreshed) message(`缓存已刷新，共 ${refreshed.total} 个模型`, 'success');
         } catch (error) {
-            this.error = error.message || '加载模型失败';
+            this.error = error.message || (refresh && !refreshed ? '刷新缓存失败' : '加载模型失败');
             message(this.error);
         } finally {
             this.loading = false;
+            this.refreshing = false;
         }
     }
     search() {
@@ -234,12 +241,18 @@ class ModelsPanel extends LitElement {
                     <ui-button
                         class="inline-flex"
                         variant="primary"
-                        label=${this.loading ? '查询中…' : '查询'}
+                        label=${this.loading && !this.refreshing ? '查询中…' : '查询'}
                         .disabled=${this.loading}
                         @button-click=${this.search}
                     ></ui-button>
                     <ui-button class="inline-flex" label="重置" .disabled=${this.loading} @button-click=${this.reset}></ui-button>
                     <ui-button class="inline-flex" label="映射预览" @button-click=${this.openPreview}></ui-button>
+                    <ui-button
+                        class="inline-flex"
+                        label=${this.refreshing ? '刷新中…' : '刷新缓存'}
+                        .disabled=${this.loading}
+                        @button-click=${() => this.load(true)}
+                    ></ui-button>
                 </div>
             </div>
             <ui-table
@@ -257,6 +270,7 @@ class ModelsPanel extends LitElement {
                 .summary=${`共 ${this.total} 个模型`}
                 @page-change=${e => this.changePage(e.detail.page)}
                 @page-size-change=${e => {
+                    if (this.loading) return;
                     this.pageSize = e.detail.pageSize;
                     this.page = 1;
                     this.load();

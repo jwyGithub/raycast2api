@@ -370,12 +370,12 @@ class FilterPanel extends LitElement {
     render() {
         return html`<section class="flex h-full min-h-0 flex-col p-4" aria-label="内容过滤">
                 <div class="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
-                    <div class="text-xs leading-5 text-muted">
-                        <p class="font-medium text-ink">
+                    <p class="text-xs leading-5 text-muted">
+                        <span class="font-medium text-ink">
                             已启用 ${this.rules.filter(rule => rule.enabled).length} / ${this.rules.length} 条规则
-                        </p>
-                        <p>发送前按顺序替换选定范围内的文本，保留空格和换行。命中次数按近 7 天的上游请求日志统计。</p>
-                    </div>
+                        </span>
+                        <span class="mx-2 text-slate-300">·</span>发送前按顺序替换选定范围内的文本，保留空格和换行。命中次数按近 7 天的上游请求日志统计。
+                    </p>
                     <div class="flex flex-wrap gap-2">
                         <ui-button label="刷新列表" .disabled=${!!this.busy} @button-click=${() => this.load()}></ui-button>
                         <ui-input hidden type="file" accept=".json,application/json" @change=${e => this.importRules(e.target)}></ui-input>

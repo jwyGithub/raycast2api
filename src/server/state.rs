@@ -228,12 +228,7 @@ impl AppState {
         }
         match self.dispatcher.fetch_models().await {
             Ok(models) => {
-                *self.models_failed_at.lock().await = None;
-                *self.models_cache.write().await = Some(ModelsCache {
-                    fetched_at: Instant::now(),
-                    models: models.clone(),
-                });
-                self.store_redis_models(&models).await;
+                self.cache_models(&models).await;
                 Ok(models)
             }
             Err(err) => {
@@ -245,6 +240,32 @@ impl AppState {
                 Err(err)
             }
         }
+    }
+
+    /// Console-triggered refresh: always asks upstream, ignoring both caches and
+    /// the failure backoff. A failed or empty fetch keeps the current cache and
+    /// is reported to the caller instead of falling back to it.
+    pub async fn refresh_models(&self) -> Result<usize, GatewayError> {
+        let _refresh = self.models_refresh.lock().await;
+        let models = self.dispatcher.fetch_models().await?;
+        if models.is_empty() {
+            return Err(GatewayError::Upstream {
+                status: 502,
+                message: "upstream returned an empty model list".into(),
+            });
+        }
+        self.cache_models(&models).await;
+        Ok(models.len())
+    }
+
+    /// Store a freshly fetched list in both cache layers. Callers hold `models_refresh`.
+    async fn cache_models(&self, models: &[RaycastRawModel]) {
+        *self.models_failed_at.lock().await = None;
+        *self.models_cache.write().await = Some(ModelsCache {
+            fetched_at: Instant::now(),
+            models: models.to_vec(),
+        });
+        self.store_redis_models(models).await;
     }
 
     /// 仅测试:让进程内模型缓存过期,迫使下一次读取走 Redis / 上游。

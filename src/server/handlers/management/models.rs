@@ -131,6 +131,17 @@ pub async fn list(
 }
 
 #[derive(Debug, Serialize)]
+pub struct Refreshed {
+    total: usize,
+}
+
+/// `POST /v1/models/refresh` — 丢弃缓存语义,强制从上游重新拉取模型列表。
+pub async fn refresh(State(state): State<SharedState>) -> Result<Json<Refreshed>, GatewayError> {
+    let total = state.refresh_models().await?;
+    Ok(Json(Refreshed { total }))
+}
+
+#[derive(Debug, Serialize)]
 pub struct AliasRow {
     pub alias: String,
     pub model_id: String,

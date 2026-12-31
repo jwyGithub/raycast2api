@@ -416,6 +416,11 @@ async fn export_can_be_posted_directly_to_upsert() {
     assert_eq!(export[0]["access_token"], "rca_secret");
     assert_eq!(export[1]["user"]["id"], "user-2");
 
+    let second = export[1]["user"]["email"].as_str().unwrap();
+    let uri = format!("/v1/accounts/export?email={second}");
+    let (_, one) = call(&source_app, Method::GET, &uri, None).await;
+    assert_eq!(one["data"], serde_json::json!([export[1]]));
+
     let (destination_app, destination_store) = app();
     let (status, response) = call(
         &destination_app,

@@ -462,10 +462,14 @@ impl AccountStore {
     }
 
     /// 导出可直接提交给 POST /v1/accounts/create 的原始账号凭据。
-    pub fn export_records(&self) -> Result<Vec<AccountRecord>, GatewayError> {
+    pub fn export_records(&self, email: Option<&str>) -> Result<Vec<AccountRecord>, GatewayError> {
         crate::storage::db::blocking(|| {
             let mut conn = self.db.read();
-            accounts::table
+            let mut query = accounts::table.into_boxed::<Sqlite>();
+            if let Some(email) = email {
+                query = query.filter(accounts::email.eq(email));
+            }
+            query
                 .select((
                     accounts::user_json,
                     accounts::tag,

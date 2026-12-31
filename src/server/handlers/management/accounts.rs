@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -113,11 +113,19 @@ fn account_view(row: AccountRow, proxy_labels: &HashMap<String, String>) -> Acco
     }
 }
 
-/// GET /v1/accounts/export — 导出可直接导入的账号凭据。
+#[derive(serde::Deserialize)]
+pub struct ExportParams {
+    email: Option<String>,
+}
+
+/// GET /v1/accounts/export — 导出可直接导入的账号凭据;带 `?email=` 时只导出该账号。
 pub async fn export(
     State(state): State<SharedState>,
+    Query(params): Query<ExportParams>,
 ) -> Result<Json<Vec<AccountRecord>>, GatewayError> {
-    Ok(Json(state.accounts.export_records()?))
+    Ok(Json(
+        state.accounts.export_records(params.email.as_deref())?,
+    ))
 }
 
 /// `POST /v1/accounts/detail` — 查询单个账号详情。

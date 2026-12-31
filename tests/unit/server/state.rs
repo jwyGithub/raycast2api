@@ -108,3 +108,59 @@ async fn failed_model_refresh_keeps_known_model_instead_of_default() {
         ("openai", "test")
     );
 }
+
+#[tokio::test]
+async fn manual_refresh_replaces_fresh_cache_and_reports_failures() {
+    let mut state = compact_test_state();
+    // No account can reach upstream: the error surfaces and the cache survives.
+    assert!(state.refresh_models().await.is_err());
+    assert_eq!(state.models().await.unwrap()[0].id, "test-model");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let app = axum::Router::new()
+            .route(
+                "/empty",
+                axum::routing::get(|| async { r#"{"models":[]}"# }),
+            )
+            .route(
+                "/",
+                axum::routing::get(|| async {
+                    r#"{"models":[{"id":"new","model":"m","provider":"openai"}]}"#
+                }),
+            );
+        axum::serve(listener, app).await.unwrap();
+    });
+    let inner = Arc::get_mut(&mut state).unwrap();
+    inner
+        .accounts
+        .upsert(
+            &serde_json::from_value(serde_json::json!({
+                "user": {"email": "a@example.com"},
+                "device_id": "1".repeat(64),
+                "access_token": "tok"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    inner
+        .accounts
+        .set_use_status("a@example.com", "enable")
+        .unwrap();
+    inner.dispatcher.client.models_url = Some(format!("{url}empty"));
+    assert!(matches!(
+        state.refresh_models().await,
+        Err(GatewayError::Upstream { status: 502, .. })
+    ));
+    assert_eq!(state.models().await.unwrap()[0].id, "test-model");
+
+    // The L1 copy is still fresh, yet the refresh goes upstream.
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .dispatcher
+        .client
+        .models_url = Some(url);
+    assert_eq!(state.refresh_models().await.unwrap(), 1);
+    assert_eq!(state.models().await.unwrap()[0].id, "new");
+}

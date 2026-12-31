@@ -291,7 +291,7 @@ class AccountConsole extends LitElement {
                 class="min-h-0 flex-1 flex-col ${this.panel === 'accounts' ? 'flex' : 'hidden'}"
                 ?inert=${this.panel !== 'accounts'}
                 .active=${this.panel === 'accounts'}
-                .request=${(path, body, resource) => this.request(path, body, resource)}
+                .request=${(path, body, resource, options) => this.request(path, body, resource, options)}
             ></accounts-panel>
             <logs-panel
                 class="min-h-0 flex-1 overflow-hidden ${this.panel === 'logs' ? 'block' : 'hidden'}"

@@ -1,31 +1,9 @@
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { join } = require('node:path');
 const { test } = require('node:test');
-const { runInNewContext } = require('node:vm');
+const mount = require('./support/panel.cjs');
 
 const key = { id: 'test-id', api_key: 'sk-fixture-for-panel-tests' };
 const deferred = () => Promise.withResolvers();
-
-function mount(file, globals = {}) {
-    let Element;
-    const source = ['components/clipboard.js', file].map(path =>
-        readFileSync(join(__dirname, '../src/page', path), 'utf8').replace(/^export /gm, '')
-    ).join('\n');
-    runInNewContext(source.replace(/^import .*;\r?\n/gm, ''), {
-        LitElement: class {
-            isConnected = true;
-            querySelector() { return null; }
-            querySelectorAll() { return []; }
-        },
-        html: (parts, ...values) => ({ parts, values }),
-        nothing: null,
-        closeImagePreview() {},
-        customElements: { define: (_, element) => { Element = element; } },
-        ...globals
-    }, { filename: file });
-    return new Element();
-}
 
 test('a stale list or model response cannot restore the closed panel data', async () => {
     const panel = mount('views/api-keys.js');

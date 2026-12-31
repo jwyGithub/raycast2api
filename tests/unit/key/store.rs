@@ -190,6 +190,7 @@ async fn management_crud_model_catalog_and_exact_route_authorization() {
         (Method::HEAD, "/v1/models"),
         (Method::POST, "/v1/models"),
         (Method::POST, "/v1/models/list"),
+        (Method::POST, "/v1/models/refresh"),
         (Method::POST, "/v1/models/alias/list"),
         (Method::GET, "/v1/accounts/export"),
         (Method::POST, "/v1/api-keys/list"),

@@ -33,6 +33,23 @@ fn all(store: &AccountStore) -> Vec<AccountRow> {
     store.list_all().unwrap()
 }
 
+#[test]
+fn single_export_skips_unrelated_invalid_user_json() {
+    let store = store();
+    store.upsert(&rec("broken@x", "first")).unwrap();
+    store.upsert(&rec("ok@x", "second")).unwrap();
+    diesel::update(accounts::table.filter(accounts::email.eq("broken@x")))
+        .set(accounts::user_json.eq("{"))
+        .execute(&mut *store.db.lock())
+        .unwrap();
+
+    assert!(store.export_records(None).is_err());
+    assert!(store.export_records(Some("missing@x")).unwrap().is_empty());
+    let records = store.export_records(Some("ok@x")).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].access_token, "second");
+}
+
 /// 粘性选号:可用时返回指定账号(不推进轮询游标),不可用返回 None。
 #[test]
 fn preferred_available_returns_usable_account_or_none() {
