@@ -1,20 +1,14 @@
 //! Shared application state passed to every handler.
 
-use super::constants::{
-    MAX_CONCURRENT_INFERENCES, MODELS_CACHE_TTL, MODELS_REDIS_TTL, MODELS_REFRESH_BACKOFF,
-};
-
+use super::constants::MAX_CONCURRENT_INFERENCES;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
-
-use tokio::sync::{Mutex, RwLock};
 
 use crate::account::dispatcher::AccountDispatcher;
 use crate::account::store::AccountStore;
 use crate::config::Settings;
 use crate::error::GatewayError;
 use crate::log::store::RequestLogStore;
+use crate::model::catalog::ModelCatalog;
 use crate::model::store::ModelAliasStore;
 use crate::raycast::client::RaycastClient;
 use crate::raycast::wire::RaycastRawModel;
@@ -53,17 +47,7 @@ pub struct AppState {
     /// 仅测试:直接操作底层 SQLite(建触发器、重载 store)。
     #[cfg(test)]
     pub(crate) db: crate::storage::db::Db,
-    models_cache: RwLock<Option<ModelsCache>>,
-    models_refresh: Mutex<()>,
-    models_failed_at: Mutex<Option<Instant>>,
-    /// The last Redis write of the model list failed, so the Redis copy may be
-    /// older than L1 and must not overwrite it.
-    models_redis_stale: AtomicBool,
-}
-
-struct ModelsCache {
-    fetched_at: Instant,
-    models: Vec<RaycastRawModel>,
+    catalog: ModelCatalog,
 }
 
 /// 构造 `AppState` 所需的依赖，调用方使用同一个 `Db` 创建各 store。
@@ -126,10 +110,7 @@ impl AppState {
             compact: CompactCache::default(),
             #[cfg(test)]
             db,
-            models_cache: RwLock::new(None),
-            models_refresh: Mutex::new(()),
-            models_failed_at: Mutex::new(None),
-            models_redis_stale: AtomicBool::new(false),
+            catalog: ModelCatalog::default(),
         })
     }
 
@@ -139,141 +120,23 @@ impl AppState {
         self
     }
 
-    fn models_redis_key(&self) -> Option<(&RedisKv, String)> {
-        self.redis.as_ref().map(|r| (r, r.key("models", "v1")))
-    }
-
-    /// Shared (L2) copy. Empty, undecodable, or possibly outdated copies count
-    /// as a miss so a bad list can never be pinned for a day.
-    async fn redis_models(&self) -> Option<Vec<RaycastRawModel>> {
-        if self.models_redis_stale.load(Ordering::Relaxed) {
-            return None;
-        }
-        let (redis, key) = self.models_redis_key()?;
-        let bytes = redis.get(key).await?;
-        match serde_json::from_slice::<Vec<RaycastRawModel>>(&bytes) {
-            Ok(models) if !models.is_empty() => Some(models),
-            Ok(_) => None,
-            Err(error) => {
-                crate::trace_warn!(
-                    "models",
-                    "ignoring undecodable model list in Redis: {}",
-                    error
-                );
-                None
-            }
-        }
-    }
-
-    async fn store_redis_models(&self, models: &[RaycastRawModel]) {
-        let Some((redis, key)) = self.models_redis_key() else {
-            return;
-        };
-        if models.is_empty() {
-            return;
-        }
-        let stored = match serde_json::to_vec(models) {
-            Ok(bytes) => redis.set_ex(key, bytes, MODELS_REDIS_TTL).await,
-            Err(error) => {
-                crate::trace_warn!(
-                    "models",
-                    "failed to serialize model list for Redis: {}",
-                    error
-                );
-                false
-            }
-        };
-        self.models_redis_stale.store(!stored, Ordering::Relaxed);
-        if !stored {
-            crate::trace_warn!("models", "failed to cache model list in Redis");
-        }
-    }
-
-    /// Return the model list: the in-process copy while fresh, else the shared
-    /// Redis copy (1 day), else upstream. Upstream failures fall back to the
-    /// last known list and back off for 30s; backoff skips Redis entirely.
+    /// 优先使用目录缓存，过期时由同一进程内的读取请求共享一次刷新。
     pub async fn models(&self) -> Result<Vec<RaycastRawModel>, GatewayError> {
-        if let Some(cache) = self.models_cache.read().await.as_ref()
-            && cache.fetched_at.elapsed() < MODELS_CACHE_TTL
-        {
-            return Ok(cache.models.clone());
-        }
-
-        let _refresh = self.models_refresh.lock().await;
-        if let Some(cache) = self.models_cache.read().await.as_ref()
-            && cache.fetched_at.elapsed() < MODELS_CACHE_TTL
-        {
-            return Ok(cache.models.clone());
-        }
-        if self
-            .models_failed_at
-            .lock()
+        self.catalog
+            .models(self.redis.as_ref(), self.dispatcher.fetch_models())
             .await
-            .is_some_and(|at| at.elapsed() < MODELS_REFRESH_BACKOFF)
-        {
-            if let Some(cache) = self.models_cache.read().await.as_ref() {
-                return Ok(cache.models.clone());
-            }
-            return Err(GatewayError::Upstream {
-                status: 503,
-                message: "model registry refresh temporarily unavailable".into(),
-            });
-        }
-        if let Some(models) = self.redis_models().await {
-            *self.models_cache.write().await = Some(ModelsCache {
-                fetched_at: Instant::now(),
-                models: models.clone(),
-            });
-            return Ok(models);
-        }
-        match self.dispatcher.fetch_models().await {
-            Ok(models) => {
-                self.cache_models(&models).await;
-                Ok(models)
-            }
-            Err(err) => {
-                *self.models_failed_at.lock().await = Some(Instant::now());
-                if let Some(cache) = self.models_cache.read().await.as_ref() {
-                    crate::trace_warn!("models", "using stale model cache: {}", err);
-                    return Ok(cache.models.clone());
-                }
-                Err(err)
-            }
-        }
     }
 
-    /// Console-triggered refresh: always asks upstream, ignoring both caches and
-    /// the failure backoff. A failed or empty fetch keeps the current cache and
-    /// is reported to the caller instead of falling back to it.
+    /// 控制台手动刷新直接请求上游，失败时保留旧目录并返回错误。
     pub async fn refresh_models(&self) -> Result<usize, GatewayError> {
-        let _refresh = self.models_refresh.lock().await;
-        let models = self.dispatcher.fetch_models().await?;
-        if models.is_empty() {
-            return Err(GatewayError::Upstream {
-                status: 502,
-                message: "upstream returned an empty model list".into(),
-            });
-        }
-        self.cache_models(&models).await;
-        Ok(models.len())
+        self.catalog
+            .refresh(self.redis.as_ref(), self.dispatcher.fetch_models())
+            .await
     }
 
-    /// Store a freshly fetched list in both cache layers. Callers hold `models_refresh`.
-    async fn cache_models(&self, models: &[RaycastRawModel]) {
-        *self.models_failed_at.lock().await = None;
-        *self.models_cache.write().await = Some(ModelsCache {
-            fetched_at: Instant::now(),
-            models: models.to_vec(),
-        });
-        self.store_redis_models(models).await;
-    }
-
-    /// 仅测试:让进程内模型缓存过期,迫使下一次读取走 Redis / 上游。
     #[cfg(test)]
     pub(crate) fn expire_models_l1(&mut self) {
-        if let Some(cache) = self.models_cache.get_mut() {
-            cache.fetched_at = Instant::now() - MODELS_CACHE_TTL;
-        }
+        self.catalog.expire();
     }
 
     /// Apply a console-managed model alias (exact match, one hop) to a

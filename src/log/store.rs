@@ -530,7 +530,16 @@ impl RequestLogStore {
             .map(|rows| rows.into_iter().map(|row| (row.rule_id, row.hits)).collect())
         })
     }
+
+    /// 兼容只需要可选结果的调用方，管理接口用 try_detail 区分查询失败与记录缺失。
     pub fn detail(&self, id: &str) -> Option<LogDetail> {
+        self.try_detail(id).unwrap_or_else(|error| {
+            crate::trace_warn!("log-store", "request log detail: {}", error);
+            None
+        })
+    }
+
+    pub fn try_detail(&self, id: &str) -> Result<Option<LogDetail>, String> {
         self.queue.flush();
         crate::storage::db::blocking(|| {
             let mut c = self.db.read();
@@ -540,10 +549,12 @@ impl RequestLogStore {
                 .filter(request_logs::request_id.eq(id))
                 .select(StoredLog::as_select())
                 .first::<StoredLog>(&mut *c)
-                .ok()
-                .map(StoredLog::detail)
+                .optional()
+                .map(|row| row.map(StoredLog::detail))
+                .map_err(|error| error.to_string())
         })
     }
+
     pub fn cleanup_expired(&self) -> usize {
         crate::storage::db::blocking(|| {
             let before = unix_secs() as i64 - RETENTION_SECS;

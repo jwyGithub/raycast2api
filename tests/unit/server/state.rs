@@ -36,13 +36,12 @@ async fn model_alias_can_override_an_existing_model_id() {
 
     use crate::server::handlers::management::models::{DeleteAliasParams, delete_alias};
 
-    let state = compact_test_state();
+    let mut state = compact_test_state();
     let opus = "claude-opus-5-5";
     let sonnet = "claude-sonnet-5-5";
     let haiku = "claude-haiku-5-5";
-    *state.models_cache.write().await = Some(ModelsCache {
-        fetched_at: Instant::now(),
-        models: [opus, sonnet, haiku]
+    Arc::get_mut(&mut state).unwrap().catalog.seed(
+        [opus, sonnet, haiku]
             .into_iter()
             .map(|id| {
                 serde_json::from_value(serde_json::json!({
@@ -52,7 +51,7 @@ async fn model_alias_can_override_an_existing_model_id() {
                 .unwrap()
             })
             .collect(),
-    });
+    );
     assert_eq!(state.resolve_model(opus).await.unwrap().model, opus);
     let app = crate::server::build_router(state.clone());
     let create = |target| {
@@ -110,7 +109,7 @@ async fn failed_model_refresh_keeps_known_model_instead_of_default() {
 }
 
 #[tokio::test]
-async fn manual_refresh_replaces_fresh_cache_and_reports_failures() {
+async fn model_refresh_preserves_the_last_nonempty_catalog() {
     let mut state = compact_test_state();
     // No account can reach upstream: the error surfaces and the cache survives.
     assert!(state.refresh_models().await.is_err());
@@ -155,12 +154,50 @@ async fn manual_refresh_replaces_fresh_cache_and_reports_failures() {
     ));
     assert_eq!(state.models().await.unwrap()[0].id, "test-model");
 
-    // The L1 copy is still fresh, yet the refresh goes upstream.
+    // Automatic refresh treats an empty catalog as a failure and backs off.
+    Arc::get_mut(&mut state).unwrap().expire_models_l1();
+    assert_eq!(
+        state.resolve_model("test-model").await.unwrap().id,
+        "test-model"
+    );
+
+    // Manual refresh bypasses backoff and replaces the stale copy.
     Arc::get_mut(&mut state)
         .unwrap()
         .dispatcher
         .client
-        .models_url = Some(url);
+        .models_url = Some(url.clone());
+    assert_eq!(state.models().await.unwrap()[0].id, "test-model");
     assert_eq!(state.refresh_models().await.unwrap(), 1);
     assert_eq!(state.models().await.unwrap()[0].id, "new");
+
+    // No cached catalog on a cold start. The first failure and its backoff are distinct.
+    let inner = Arc::get_mut(&mut state).unwrap();
+    inner.catalog = ModelCatalog::default();
+    inner.dispatcher.client.models_url = Some(format!("{url}empty"));
+    for expected in [502, 503] {
+        let error = state.models().await.unwrap_err();
+        assert_eq!(error.status_and_message().0.as_u16(), expected);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_catalog_reads_share_one_fetch() {
+    let catalog = ModelCatalog::default();
+    let calls = std::cell::Cell::new(0);
+    let fetch = || async {
+        calls.set(calls.get() + 1);
+        tokio::task::yield_now().await;
+        Ok(vec![
+            serde_json::from_value(serde_json::json!({
+                "id":"shared", "model":"m", "provider":"openai"
+            }))
+            .unwrap(),
+        ])
+    };
+    let (first, second) =
+        tokio::join!(catalog.models(None, fetch()), catalog.models(None, fetch()));
+    assert_eq!(first.unwrap()[0].id, "shared");
+    assert_eq!(second.unwrap()[0].id, "shared");
+    assert_eq!(calls.get(), 1);
 }

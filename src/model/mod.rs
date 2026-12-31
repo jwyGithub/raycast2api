@@ -1,4 +1,6 @@
-//! 模型域:控制台维护的模型别名(客户端模型 ID → 网关模型 ID)。
-//! 建在 [`crate::storage`] 之上;不依赖 HTTP 层。
+//! [`store`] 持久化模型别名。内部目录管理缓存、并发刷新和失败退避，
+//! 由 [`crate::server::state::AppState`] 提供模型查询、刷新与解析入口。
 
+pub(crate) mod catalog;
+mod constants;
 pub mod store;

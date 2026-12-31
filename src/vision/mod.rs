@@ -1,12 +1,7 @@
-//! Vision 日志:识图 / 生图图片的元数据记录与图片文件落盘。
-//!
-//! 捕获点:
-//! - 识图:`dispatcher::upload_attachments` 上传(或缓存命中)时记录;
-//! - 生图:stream 层下载生成图转 data URL 时记录(字节已就绪,不二次下载)。
-//!
-//! 图片字节落磁盘(`store/vision/{content_hash}.{ext}`),DB 只存元数据;
-//! 按 content_hash 去重 —— 同一会话同一张识图只存一份文件,多行可引用同一
-//! 路径。全量保留,不做自动清理。
+//! [`VisionStore`] 管理识图附件、生图参考图和生成结果。
+//! 账号调度器记录附件与参考图，生图流程复用已下载的图片字节。
+//! SQLite 保存元数据，图片按内容哈希去重。应用将图片目录设在账号数据库旁的 `vision/`。
+//! 多条记录可以引用同一文件，图片记录保留到手动删除。
 mod constants;
 pub(crate) use constants::ANSWER_PREVIEW_CHARS;
 pub mod store;

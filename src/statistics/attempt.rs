@@ -29,7 +29,7 @@ struct AttemptState {
 
 impl Attempt {
     /// An unbound attempt reserves a record before streaming response headers are sent.
-    pub fn start(
+    pub(crate) fn start(
         store: Arc<StatisticsStore>,
         call: &CallContext,
         email: Option<&str>,
@@ -62,7 +62,7 @@ impl Attempt {
         }))
     }
 
-    pub fn bind_account(
+    pub(crate) fn bind_account(
         &self,
         email: &str,
         region: Option<&crate::geo::Region>,
@@ -82,11 +82,11 @@ impl Attempt {
         Ok(())
     }
 
-    pub fn set_http_status(&self, status: u16) {
+    pub(crate) fn set_http_status(&self, status: u16) {
         self.state.lock().unwrap().http_status = Some(i32::from(status));
     }
 
-    pub fn observe_payload(&self, payload: &str) {
+    pub(crate) fn observe_payload(&self, payload: &str) {
         if let Ok(mut value) = serde_json::from_str::<Value>(payload)
             && let Some(usage) = value.get_mut("usage").filter(|usage| usage.is_object())
         {
@@ -98,11 +98,11 @@ impl Attempt {
         self.state.lock().unwrap().usage = Some(usage);
     }
 
-    pub fn fail(&self, error: &crate::error::GatewayError) {
+    pub(crate) fn fail(&self, error: &crate::error::GatewayError) {
         self.finish("failed", Some(&error.to_string()));
     }
 
-    pub fn finish(&self, status: &str, error: Option<&str>) {
+    pub(crate) fn finish(&self, status: &str, error: Option<&str>) {
         let mut state = self.state.lock().unwrap();
         if state.finished {
             return;

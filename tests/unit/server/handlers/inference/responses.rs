@@ -337,6 +337,63 @@ async fn compaction_trigger_emits_single_compaction_item_without_inference() {
 }
 
 #[tokio::test]
+async fn compaction_json_matches_the_completed_stream_response() {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    let (state, upstream) = crate::test_upstream::upstream_fixture().await;
+    let app = crate::server::build_router(state);
+    let mut responses = Vec::new();
+    for stream in [false, true] {
+        let request = Request::post("/v1/responses")
+            .header("content-type", "application/json")
+            .header("x-api-key", "test-key")
+            .body(Body::from(
+                json!({
+                    "model":"test-model", "stream":stream,
+                    "input":[{"role":"user","content":"hello"},{"type":"compaction_trigger"}]
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 65536).await.unwrap();
+        let mut completed: Value = if stream {
+            let frames = decode(&body);
+            let last = frames.last().unwrap();
+            assert_eq!(last["type"], "response.completed");
+            last["response"].clone()
+        } else {
+            serde_json::from_slice(&body).unwrap()
+        };
+        assert!(
+            completed["id"]
+                .take()
+                .as_str()
+                .unwrap()
+                .starts_with("resp_")
+        );
+        assert!(completed["created_at"].take().is_u64());
+        assert!(
+            completed["output"][0]["id"]
+                .take()
+                .as_str()
+                .unwrap()
+                .starts_with("cmp_")
+        );
+        assert_eq!(
+            completed["usage"],
+            json!({"input_tokens":0,"output_tokens":0,"total_tokens":0})
+        );
+        responses.push(completed);
+    }
+    assert_eq!(responses[0], responses[1]);
+    upstream.abort();
+}
+
+#[tokio::test]
 async fn remote_images_are_omitted_before_network_for_both_response_modes() {
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};

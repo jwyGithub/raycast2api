@@ -24,6 +24,24 @@ struct ErrorDetail {
 
 impl IntoResponse for GatewayError {
     fn into_response(self) -> Response {
+        let (status, kind, message) = self.http_parts();
+        let body = ErrorBody {
+            error: ErrorDetail {
+                message,
+                kind,
+                param: match &self {
+                    GatewayError::InvalidParameter { param, .. } => Some(param.clone()),
+                    _ => None,
+                },
+                code: self.code(),
+            },
+        };
+        self.with_retry_headers((status, Json(body)).into_response())
+    }
+}
+
+impl GatewayError {
+    pub(crate) fn http_parts(&self) -> (StatusCode, &'static str, String) {
         let (status, kind, message) = self.parts();
         if status.is_server_error() {
             crate::trace_error!(
@@ -34,34 +52,30 @@ impl IntoResponse for GatewayError {
                 message
             );
         }
-        let body = ErrorBody {
-            error: ErrorDetail {
-                message,
-                kind,
-                param: match &self {
-                    GatewayError::InvalidParameter { param, .. } => Some(param.clone()),
-                    _ => None,
-                },
-                code: match &self {
-                    GatewayError::InvalidParameter { .. } => Some("invalid_value"),
-                    GatewayError::Admission { code, .. } => Some(code),
-                    GatewayError::UsageTrackingUnavailable => Some("usage_tracking_unavailable"),
-                    GatewayError::Upstream { status: 403, .. } if self.is_account_flagged() => {
-                        // 账号被上游风控标记:终止而非轮换(见 is_account_flagged)。
-                        Some("account_flagged")
-                    }
-                    _ => None,
-                },
-            },
-        };
-        let mut response = (status, Json(body)).into_response();
+        (status, kind, message)
+    }
+
+    pub(crate) fn code(&self) -> Option<&'static str> {
+        match self {
+            GatewayError::InvalidParameter { .. } => Some("invalid_value"),
+            GatewayError::Admission { code, .. } => Some(*code),
+            GatewayError::UsageTrackingUnavailable => Some("usage_tracking_unavailable"),
+            GatewayError::Upstream { status: 403, .. } if self.is_account_flagged() => {
+                // 账号被上游风控标记:终止而非轮换(见 is_account_flagged)。
+                Some("account_flagged")
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_retry_headers(&self, mut response: Response) -> Response {
         // Retry hints the Claude Code harness understands:
         // * `Retry-After` on 429 → it pauses exactly that long and shows
         //   "rate limited until <time>" instead of blind-retrying.
         // * `x-should-retry: false` on 5xx → its `shouldRetry` returns false
         //   immediately (a 503 without it is retried on exponential backoff,
         //   which is the "client waits forever" symptom).
-        match &self {
+        match self {
             GatewayError::RateLimited {
                 retry_after_secs, ..
             } => {

@@ -1,5 +1,5 @@
-//! Shared persistence infrastructure: no business tables or logic live here,
-//! only what the domain stores (`account`, `log`, `statistics`) build on.
+//! Shared database connections and Diesel table declarations.
+//! Domain stores own table initialization, queries and transactions.
 //!
 //! * [`db`]          — SQLite connection management.
 //! * [`schema`]      — the diesel table definitions.

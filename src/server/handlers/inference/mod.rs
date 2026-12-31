@@ -1,4 +1,5 @@
-//! Client-facing inference protocols and model discovery.
+//! Conversation and image generation, local token estimates and model discovery.
+//! Route classification is shared by authentication, admission, logging and response formatting.
 
 pub mod chat;
 pub mod images;
@@ -15,29 +16,34 @@ use axum::{
 use crate::server::state::SharedState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InferenceRoute {
+pub(in crate::server) enum InferenceRoute {
     Generate,
+    Messages,
     CountTokens,
     Models,
 }
 
 impl InferenceRoute {
-    pub(crate) fn from_path(path: &str) -> Option<Self> {
+    pub(in crate::server) fn from_path(path: &str) -> Option<Self> {
         match path {
-            "/v1/chat/completions"
-            | "/v1/responses"
-            | "/v1/messages"
-            | "/v1/images/generations" => Some(Self::Generate),
+            "/v1/chat/completions" | "/v1/responses" | "/v1/images/generations" => {
+                Some(Self::Generate)
+            }
+            "/v1/messages" => Some(Self::Messages),
             "/v1/messages/count_tokens" => Some(Self::CountTokens),
             "/v1/models" => Some(Self::Models),
             _ => None,
         }
     }
 
-    pub(crate) fn method(self) -> axum::http::Method {
+    pub(in crate::server) fn is_messages(self) -> bool {
+        matches!(self, Self::Messages | Self::CountTokens)
+    }
+
+    pub(in crate::server) fn method(self) -> axum::http::Method {
         match self {
             Self::Models => axum::http::Method::GET,
-            Self::Generate | Self::CountTokens => axum::http::Method::POST,
+            Self::Generate | Self::Messages | Self::CountTokens => axum::http::Method::POST,
         }
     }
 }
@@ -55,11 +61,11 @@ fn openai_json_error(error: axum::extract::rejection::JsonRejection) -> axum::re
 }
 
 /// Client API routes, relative to `/v1`.
-pub(crate) fn routes() -> Router<SharedState> {
+pub(in crate::server) fn routes() -> Router<SharedState> {
     Router::new()
         .route("/chat/completions", post(chat::chat_completions))
-        .route("/messages", post(messages::messages))
-        .route("/messages/count_tokens", post(messages::count_tokens))
+        .route("/messages", post(messages::post_messages))
+        .route("/messages/count_tokens", post(messages::post_count_tokens))
         .route("/responses", post(responses::responses))
         .route("/images/generations", post(images::generate))
         .route("/models", get(models::list_models))

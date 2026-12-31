@@ -18,7 +18,9 @@ use crate::error::GatewayError;
 use crate::key::Accounting;
 
 use crate::protocol::InboundAdapter;
-use crate::protocol::responses::outbound::{StreamEncoder, custom_names, to_event};
+use crate::protocol::responses::outbound::{
+    StreamEncoder, compaction_response, custom_names, to_event,
+};
 use crate::protocol::responses::wire::ResponsesRequest;
 use crate::protocol::responses::{ResponsesInbound, ResponsesOutbound};
 use crate::raycast::wire::RaycastRawModel;
@@ -47,10 +49,7 @@ pub async fn responses(
         if canonical.compaction_trigger {
             let messages = canonical.messages.clone();
             let summary = compact::summarize_messages(&canonical, messages, summarize).await?;
-            let mut encoder =
-                StreamEncoder::new(format!("resp_{}", new_uuid()), canonical.model, unix_secs());
-            encoder.compaction(summary);
-            Json(encoder.finalize().pop().unwrap().data["response"].take()).into_response()
+            Json(compaction_response(&canonical.model, summary)).into_response()
         } else {
             let plan = compact::plan(&state.compact, &canonical, &model).await;
             let canonical = compact::apply(&state.compact, canonical, plan, summarize).await?;

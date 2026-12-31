@@ -11,41 +11,41 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct IdRequest {
-    pub id: String,
+pub(super) struct IdRequest {
+    id: String,
 }
 #[derive(Deserialize)]
-pub struct UpdateRequest {
-    pub id: String,
+pub(super) struct UpdateRequest {
+    id: String,
     #[serde(flatten)]
-    pub input: ProxyInput,
+    input: ProxyInput,
 }
 
-pub async fn list(
+pub(super) async fn list(
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<ProxyListItem>>, GatewayError> {
     Ok(Json(state.proxies.list()?))
 }
-pub async fn create(
+pub(super) async fn create(
     State(state): State<SharedState>,
     Json(input): Json<ProxyInput>,
 ) -> Result<Json<ProxyRow>, GatewayError> {
     Ok(Json(state.proxies.save(None, input)?))
 }
-pub async fn update(
+pub(super) async fn update(
     State(state): State<SharedState>,
     Json(input): Json<UpdateRequest>,
 ) -> Result<Json<ProxyRow>, GatewayError> {
     Ok(Json(state.proxies.save(Some(&input.id), input.input)?))
 }
-pub async fn delete(
+pub(super) async fn delete(
     State(state): State<SharedState>,
     Json(input): Json<IdRequest>,
 ) -> Result<StatusCode, GatewayError> {
     state.proxies.delete(&input.id)?;
     Ok(StatusCode::OK)
 }
-pub async fn test(
+pub(super) async fn test(
     State(state): State<SharedState>,
     Json(input): Json<IdRequest>,
 ) -> Result<Json<ProxyTestResult>, GatewayError> {
@@ -57,7 +57,7 @@ pub async fn test(
 }
 
 /// 只测试提交的配置，不读取或写入代理记录。
-pub async fn test_config(
+pub(super) async fn test_config(
     State(state): State<SharedState>,
     Json(input): Json<ProxyInput>,
 ) -> Result<Json<ProxyProbeResult>, GatewayError> {
@@ -66,7 +66,7 @@ pub async fn test_config(
     ))
 }
 
-pub async fn exit_details(
+pub(super) async fn exit_details(
     State(state): State<SharedState>,
     Json(input): Json<IdRequest>,
 ) -> Result<Json<serde_json::Value>, GatewayError> {

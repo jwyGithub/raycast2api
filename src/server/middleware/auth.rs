@@ -47,9 +47,17 @@ pub async fn auth(
         if request.method() != route.method() {
             return Err(invalid_key());
         }
-        let id = state
-            .api_keys
-            .verify(key.as_deref().ok_or_else(invalid_key)?)?;
+        let verified = key
+            .as_deref()
+            .ok_or_else(invalid_key)
+            .and_then(|key| state.api_keys.verify(key));
+        let id = match verified {
+            Ok(id) => id,
+            Err(error) if route.is_messages() => {
+                return Ok(crate::protocol::messages::error::render(error));
+            }
+            Err(error) => return Err(error),
+        };
         request.extensions_mut().insert(id);
     } else if is_management {
         if key

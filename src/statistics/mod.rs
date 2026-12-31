@@ -1,4 +1,5 @@
-//! Per-request context and upstream attempt accounting.
+//! [`store`] persists call attempts and usage. [`wire`] defines the query results.
+//! Request context and the lifetime of each upstream attempt stay internal.
 mod attempt;
 mod context;
 pub mod store;

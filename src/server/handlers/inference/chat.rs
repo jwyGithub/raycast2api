@@ -1,11 +1,7 @@
 //! `POST /v1/chat/completions` — OpenAI-compatible chat, streaming or not.
 //!
-//! The handler is deliberately thin: it names the OpenAI adapters — inbound (②)
-//! and outbound (⑤) — and hands off to the shared
-//! [`pipeline`], which owns the protocol-agnostic flow
-//! (resolve the model, build the upstream request, send it, and turn the
-//! response into canonical events). All OpenAI-specific mapping lives in the
-//! adapters; all provider-specific work lives in the Raycast layer.
+//! The handler selects the Chat Completions adapters and delegates admission,
+//! account dispatch and response rendering to the shared [`pipeline`].
 
 use axum::Json;
 use axum::extract::State;

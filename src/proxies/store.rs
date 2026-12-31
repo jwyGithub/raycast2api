@@ -1,5 +1,6 @@
 //! 页面管理的代理配置、延迟及账号引用，存入共享 SQLite。
-use super::constants::{EXIT_QUERY_TIMEOUT_LIMIT, PROXY_VALIDATION_TIMEOUT};
+use super::constants::PROXY_VALIDATION_TIMEOUT;
+use super::probe::{self, ProbeTarget};
 use crate::geo::IP_API_JSON_URL;
 
 use std::{collections::HashMap, sync::Mutex, time::Duration};
@@ -15,75 +16,10 @@ use diesel::{
     sql_types::{BigInt, Integer, Nullable, Text},
 };
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProxyInput {
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub host: String,
-    pub port: u16,
-    #[serde(default)]
-    pub user_name: String,
-    #[serde(default)]
-    pub password: String,
-}
-
-impl ProxyInput {
-    fn validated(mut self) -> Result<Self, GatewayError> {
-        self.host = self.host.trim().to_owned();
-        if !matches!(self.kind.as_str(), "http" | "https" | "socks5")
-            || self.port == 0
-            || self.host.is_empty()
-            || self.host.contains(['/', '@', '?', '#'])
-        {
-            return Err(GatewayError::BadRequest(
-                "代理类型、HOST 或 PORT 无效".into(),
-            ));
-        }
-        self.url()?;
-        Ok(self)
-    }
-
-    fn url(&self) -> Result<reqwest::Url, GatewayError> {
-        let mut url = reqwest::Url::parse(&format!("{}://localhost", self.kind))
-            .map_err(|_| GatewayError::BadRequest("代理类型无效".into()))?;
-        url.set_host(Some(&self.host))
-            .map_err(|_| GatewayError::BadRequest("HOST 无效".into()))?;
-        url.set_port(Some(self.port))
-            .map_err(|_| GatewayError::BadRequest("PORT 无效".into()))?;
-        Ok(url)
-    }
-
-    fn client(
-        &self,
-        timeout: Duration,
-        transport: super::Transport,
-    ) -> Result<Client, GatewayError> {
-        let mut proxy = reqwest::Proxy::all(self.url()?)
-            .map_err(|_| GatewayError::BadRequest("代理配置无效".into()))?;
-        if !self.user_name.is_empty() || !self.password.is_empty() {
-            // SOCKS credentials must be encoded in the URL; basic_auth is HTTP-only.
-            if self.kind == "socks5" {
-                let mut url = self.url()?;
-                url.set_username(&self.user_name)
-                    .map_err(|_| GatewayError::BadRequest("USER_NAME 无效".into()))?;
-                url.set_password(Some(&self.password))
-                    .map_err(|_| GatewayError::BadRequest("PASSWORD 无效".into()))?;
-                proxy = reqwest::Proxy::all(url)
-                    .map_err(|_| GatewayError::BadRequest("代理配置无效".into()))?;
-            } else {
-                proxy = proxy.basic_auth(&self.user_name, &self.password);
-            }
-        }
-        super::base_builder(timeout, transport)
-            .no_proxy()
-            .proxy(proxy)
-            .build()
-            .map_err(|_| GatewayError::BadRequest("代理客户端构造失败".into()))
-    }
-}
+pub use super::ProxyInput;
+pub use super::probe::ProxyProbeResult;
 
 #[derive(Clone, Serialize, QueryableByName)]
 pub struct ProxyRow {
@@ -130,15 +66,6 @@ pub struct ProxyListItem {
 }
 
 #[derive(Serialize)]
-pub struct ProxyProbeResult {
-    pub latency_ms: i64,
-    pub exit_ip: Option<String>,
-    pub exit_location: Option<String>,
-    pub exit_details: Option<serde_json::Value>,
-    pub exit_error: Option<String>,
-}
-
-#[derive(Serialize)]
 pub struct ProxyTestResult {
     #[serde(flatten)]
     pub probe: ProxyProbeResult,
@@ -155,12 +82,6 @@ fn serialize_exit_details<S: serde::Serializer>(
         .serialize(serializer)
 }
 
-struct ProxyExit {
-    ip: String,
-    location: String,
-    details: serde_json::Value,
-}
-
 impl ProxyRow {
     fn input(&self) -> ProxyInput {
         ProxyInput {
@@ -174,6 +95,8 @@ impl ProxyRow {
 }
 
 type Clients = (Client, Client);
+
+/// 代理配置、客户端缓存及测试结果。上游默认测试入口由 `raycast/proxy.rs` 提供。
 pub struct ProxyStore {
     db: Db,
     clients: Mutex<HashMap<(String, String, Duration), Clients>>,
@@ -442,11 +365,20 @@ impl ProxyStore {
     }
 
     pub fn clients(&self, id: &str, timeout: Duration) -> Result<Clients, GatewayError> {
+        self.clients_with_revision(id, timeout)
+            .map(|(_, clients)| clients)
+    }
+
+    pub(crate) fn clients_with_revision(
+        &self,
+        id: &str,
+        timeout: Duration,
+    ) -> Result<(String, Clients), GatewayError> {
         let row = self.get(id)?;
         let key = (row.id.clone(), row.revision.clone(), timeout);
         let mut cache = self.clients.lock().expect("proxy clients lock");
         if let Some(clients) = cache.get(&key) {
-            return Ok(clients.clone());
+            return Ok((row.revision, clients.clone()));
         }
         let input = row.input();
         let clients = (
@@ -454,44 +386,18 @@ impl ProxyStore {
             input.client(timeout, super::Transport::ChatFetch)?,
         );
         cache.insert(key, clients.clone());
-        Ok(clients)
+        Ok((row.revision, clients))
     }
 
-    /// 测试尚未保存的表单配置，仅发起网络请求，不访问数据库。
-    pub async fn test_input(
-        input: ProxyInput,
-        timeout: Duration,
-    ) -> Result<ProxyProbeResult, GatewayError> {
-        let input = input.validated()?;
-        Self::probe_url(
-            &input,
-            "unsaved",
-            timeout,
-            crate::raycast::endpoints::RAYCAST_API_URL,
-            IP_API_JSON_URL,
-        )
-        .await
-    }
-
-    pub async fn test(&self, id: &str, timeout: Duration) -> Result<ProxyTestResult, GatewayError> {
-        self.test_url(
-            id,
-            timeout,
-            crate::raycast::endpoints::RAYCAST_API_URL,
-            IP_API_JSON_URL,
-        )
-        .await
-    }
-
-    async fn test_url(
+    /// 探测期间不持有数据库锁，写回时核对代理版本。
+    pub(crate) async fn test_url(
         &self,
         id: &str,
         timeout: Duration,
-        url: &str,
-        exit_url: &str,
+        target: ProbeTarget<'_>,
     ) -> Result<ProxyTestResult, GatewayError> {
         let row = self.get(id)?;
-        let result = Self::probe_url(&row.input(), id, timeout, url, exit_url).await;
+        let result = target.probe(&row.input(), id, timeout).await;
         let tested_at = unix_secs() as i64;
         let exit_details = result
             .as_ref()
@@ -541,204 +447,6 @@ impl ProxyStore {
         Ok(ProxyTestResult { probe, tested_at })
     }
 
-    /// 新建连接测量上游延迟，出口查询耗时不计入延迟，不回退直连。
-    async fn probe_url(
-        input: &ProxyInput,
-        id: &str,
-        timeout: Duration,
-        url: &str,
-        exit_url: &str,
-    ) -> Result<ProxyProbeResult, GatewayError> {
-        let request_id = crate::log::context::current_request_id();
-        crate::trace_info!(
-            "proxy-test",
-            "test started proxy={} type={} host={}:{} upstream={} timeout={}ms",
-            id,
-            input.kind,
-            input.host,
-            input.port,
-            url,
-            timeout.as_millis()
-        );
-        let client = input
-            .client(timeout, super::Transport::ChatFetch)
-            .inspect_err(|error| {
-                crate::trace_warn!(
-                    "proxy-test",
-                    "test client build failed proxy={} error={}",
-                    id,
-                    error
-                );
-            })?;
-        let started = std::time::Instant::now();
-        let response = client
-            .post(url)
-            .header("User-Agent", crate::raycast::endpoints::STREAM_USER_AGENT)
-            .json(&serde_json::json!({}))
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(|error| {
-                crate::trace_warn!(
-                    "proxy-test",
-                    "test request failed proxy={} elapsed={}ms is_timeout={} is_connect={} error={}",
-                    id,
-                    started.elapsed().as_millis(),
-                    error.is_timeout(),
-                    error.is_connect(),
-                    crate::error::error_chain(&error)
-                );
-                GatewayError::Upstream {
-                    status: 502,
-                    message: "代理测试连接失败或超时".into(),
-                }
-            })?;
-        let status = response.status().as_u16();
-        let latency_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
-        if request_id != "-" {
-            crate::log::context::record_channel(&request_id, id);
-        }
-        crate::trace_info!(
-            "proxy-test",
-            "upstream response received proxy={} status={} latency={}ms",
-            id,
-            status,
-            latency_ms
-        );
-        // 未提供账号凭据，400/401/405/422 属于预期响应。
-        if !(response.status().is_success() || matches!(status, 400 | 401 | 405 | 422)) {
-            crate::trace_warn!(
-                "proxy-test",
-                "unexpected response status proxy={} status={}",
-                id,
-                status
-            );
-            return Err(GatewayError::Upstream {
-                status: 502,
-                message: format!("代理测试失败：HTTP {status}"),
-            });
-        }
-        drop(response);
-        let (exit_ip, exit_location, exit_details, exit_error) =
-            match Self::query_exit(&client, id, timeout, exit_url).await {
-                Ok(exit) => (Some(exit.ip), Some(exit.location), Some(exit.details), None),
-                Err(error) => {
-                    crate::trace_warn!(
-                        "proxy-test",
-                        "exit query failed proxy={} error={}",
-                        id,
-                        error
-                    );
-                    (None, None, None, Some(error.to_string()))
-                }
-            };
-        Ok(ProxyProbeResult {
-            latency_ms,
-            exit_ip,
-            exit_location,
-            exit_details,
-            exit_error,
-        })
-    }
-
-    async fn query_exit(
-        client: &Client,
-        id: &str,
-        timeout: Duration,
-        url: &str,
-    ) -> Result<ProxyExit, GatewayError> {
-        crate::trace_info!(
-            "proxy-test",
-            "exit query started proxy={} exit_api={}",
-            id,
-            url
-        );
-        let response = client
-            .get(url)
-            .query(&[("lang", "zh-CN")])
-            .timeout(timeout.min(EXIT_QUERY_TIMEOUT_LIMIT))
-            .send()
-            .await
-            .map_err(|_| GatewayError::Upstream {
-                status: 502,
-                message: "出口查询连接失败或超时".into(),
-            })?;
-        if !response.status().is_success() {
-            return Err(GatewayError::Upstream {
-                status: 502,
-                message: if response.status().as_u16() == 429 {
-                    "出口查询被限流，请稍后重试".into()
-                } else {
-                    format!("出口查询失败：HTTP {}", response.status().as_u16())
-                },
-            });
-        }
-        #[derive(Deserialize)]
-        struct IpApiResponse {
-            status: String,
-            #[serde(default)]
-            query: String,
-            #[serde(default)]
-            country: String,
-            #[serde(default, rename = "regionName")]
-            region: String,
-            #[serde(default)]
-            city: String,
-        }
-        let details =
-            response
-                .json::<serde_json::Value>()
-                .await
-                .map_err(|_| GatewayError::Upstream {
-                    status: 502,
-                    message: "出口查询响应格式无效".into(),
-                })?;
-        let data = serde_json::from_value::<IpApiResponse>(details.clone()).map_err(|_| {
-            GatewayError::Upstream {
-                status: 502,
-                message: "出口查询响应格式无效".into(),
-            }
-        })?;
-        if data.status != "success" {
-            return Err(GatewayError::Upstream {
-                status: 502,
-                message: "出口查询返回失败".into(),
-            });
-        }
-        let ip = data
-            .query
-            .parse::<std::net::IpAddr>()
-            .map_err(|_| GatewayError::Upstream {
-                status: 502,
-                message: "出口查询未返回有效 IP".into(),
-            })?
-            .to_string();
-        let mut parts = Vec::new();
-        for part in [&data.country, &data.region, &data.city] {
-            let part = part.trim();
-            if !part.is_empty() && !parts.contains(&part) {
-                parts.push(part);
-            }
-        }
-        let location = if parts.is_empty() {
-            "未知地区".into()
-        } else {
-            parts.join(" / ")
-        };
-        crate::trace_info!(
-            "proxy-test",
-            "exit query completed proxy={} exit_ip={} exit_location={}",
-            id,
-            ip,
-            location
-        );
-        Ok(ProxyExit {
-            ip,
-            location,
-            details,
-        })
-    }
-
     /// 优先返回测试快照；旧记录按已保存的 IP 补查详情，避免轮换出口导致 IP 不一致。
     pub async fn exit_details(
         &self,
@@ -761,7 +469,7 @@ impl ProxyStore {
             .to_string();
         let client = row.input().client(timeout, super::Transport::ChatFetch)?;
         let exit =
-            Self::query_exit(&client, id, timeout, &format!("{IP_API_JSON_URL}/{ip}")).await?;
+            probe::query_exit(&client, id, timeout, &format!("{IP_API_JSON_URL}/{ip}")).await?;
         if exit.ip != ip {
             return Err(GatewayError::Upstream {
                 status: 502,

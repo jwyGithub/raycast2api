@@ -42,14 +42,18 @@ pub async fn list(
     Ok(Json(result).into_response())
 }
 
-/// `POST /v1/logs/detail` — 头部和正文详情;不存在 404。
+/// `POST /v1/logs/detail` 查询头部和正文，记录不存在返回 404，查询失败返回 500。
 pub async fn detail(
     State(state): State<SharedState>,
     Json(params): Json<DetailParams>,
 ) -> Result<Json<LogDetail>, GatewayError> {
     state
         .log
-        .detail(&params.request_id)
+        .try_detail(&params.request_id)
+        .map_err(|error| {
+            crate::trace_error!("log-store", "request log detail: {}", error);
+            GatewayError::Internal("日志详情查询失败".into())
+        })?
         .map(Json)
         .ok_or_else(|| GatewayError::NotFound(format!("no request log {}", params.request_id)))
 }

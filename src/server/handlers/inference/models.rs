@@ -11,7 +11,7 @@ use crate::server::state::SharedState;
 use crate::util::unix_secs;
 
 /// 上游模型 → 对外条目(按 id 排序);`/v1/models` 与控制台模型面板共用。
-pub(crate) fn model_entries(models: &[RaycastRawModel]) -> Vec<ModelEntry> {
+pub(in crate::server::handlers) fn model_entries(models: &[RaycastRawModel]) -> Vec<ModelEntry> {
     let created = unix_secs();
     let mut data: Vec<ModelEntry> = models
         .iter()
@@ -27,7 +27,7 @@ pub(crate) fn model_entries(models: &[RaycastRawModel]) -> Vec<ModelEntry> {
     data
 }
 
-pub(crate) async fn list_models(
+pub(super) async fn list_models(
     State(state): State<SharedState>,
     key: Option<Extension<crate::key::KeyId>>,
 ) -> Result<Response, GatewayError> {

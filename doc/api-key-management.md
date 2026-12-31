@@ -146,16 +146,16 @@ Images 以执行图像工具的对话模型 ID 校验模型白名单。同一引
 
 启动时自动为旧表增加可空的 `name` 列。存量 Key 的名称初始为 `null`，并沿用各自已保存的并发上限。
 
-1. **存储与鉴权**：新增 `src/apikey/` 和 `api_keys` 表，接入 [AppState](../src/server/state.rs) 和 [存储 schema](../src/storage/schema.rs)。在 [鉴权中间件](../src/server/middleware/auth.rs) 区分凭证和方法白名单；在 [推理入口](../src/server/handlers/inference/mod.rs) 接入模型校验、并发和列表过滤，在 [统计结算](../src/statistics/mod.rs) 接入托管用量。SQLite 持久化策略和用量，缓存和并发计数在网关进程内；本期按单实例部署设计。
+1. **存储与鉴权**　[Key 存储](../src/key/store.rs)通过 [AppState](../src/server/state.rs) 提供准入服务。[推理入口](../src/server/handlers/inference/mod.rs)校验模型、限制并发并过滤模型列表。SQLite 的 `api_keys` 表持久化策略和用量，缓存与并发计数保存在单个网关进程内。
 2. **管理接口**：在 [管理路由](../src/server/handlers/management/mod.rs) 注册 `/api-keys/*`，接入管理鉴权和响应包络。由后端处理参数校验、Key 值冲突、额度重置和启停。
 3. **前端面板**：新增 `src/page/views/api-keys.js`，由 [控制台入口](../src/page/views.js) 导入和挂载，复用 `ui-table`、日期选择器和提示组件。
 
-第 1 步还牵涉下列现有代码的改动，实现前需按此估算工作量：
+请求从鉴权到结算经过以下模块。
 
+* [鉴权中间件](../src/server/middleware/auth.rs)将托管 Key ID 写入请求扩展。[请求上下文中间件](../src/server/middleware/request_context.rs)在日志采集前读取它，延迟生成时也会恢复相同的请求 ID 和托管 Key。
+* [推理流水线](../src/server/pipeline.rs)在准入时解析模型并取得单 Key 名额。[Responses 处理器](../src/server/handlers/inference/responses.rs)把同一目标交给[压缩计划](../src/server/compact/plan.rs)和正式推理。响应体读完或丢弃后释放名额。
 * [网关错误](../src/error/mod.rs)通过 `GatewayError::Admission` 携带状态码和错误码。[HTTP 响应](../src/error/response.rs)为单 Key 并发超限返回 429 和 `Retry-After: 1`，用量跟踪不可用时返回 503 和 `usage_tracking_unavailable`。
-* [pipeline.rs](../src/server/pipeline.rs) 的 `events` 内部调用 `resolve_model`，[compact.rs](../src/server/compact.rs) 的 `plan` 又单独解析一次别名。要让压缩和推理使用入口已授权的目标，两处签名都要改为接收已解析的目标，[responses.rs](../src/server/handlers/inference/responses.rs) 的流式与非流式路径同步调整。
-* [statistics/store.rs](../src/statistics/store.rs) 的 `finish` 丢弃了受影响行数，须改为返回该值，“仅本次更新了尚未结算的统计行时才累加”依赖它。
-* 托管 Key ID 由鉴权中间件写入请求扩展，[request_logging.rs](../src/server/middleware/request_logging.rs) 构造 `RequestContext` 时读取，两处都要改。
+* [统计结算](../src/statistics/store.rs)在同一事务内更新统计和额度。只有本次更新了尚未结算的统计行，才累加对应的正式推理用量。事务提交后更新缓存。
 
 这是一次配置兼容性变更：旧部署若未设置 `api_key`，升级前须参照 [配置模板](../config.example.json) 填写非空的全局 Key，并为原本匿名调用的客户端配置 API Key，否则新版本无法启动或原调用收到 `401`。实现时同步更新 `Settings`、启动提示、账号导出中不再适用的“未配置”分支、测试配置、README 和配置模板。升级自动建表，已有统计不回填托管额度。
 

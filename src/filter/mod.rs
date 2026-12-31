@@ -16,6 +16,7 @@ pub(crate) use store::{CreateRule, FilterStore, Rule, UpdateRule};
 pub(crate) type Snapshot = Option<Arc<Filters>>;
 pub(crate) const MAX_GROWTH: usize = 8 * 1024 * 1024;
 
+/// 日志中按位置统计过滤命中次数时使用的键。
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -105,7 +106,7 @@ impl Filters {
         }))
     }
 
-    pub fn run(&self) -> FilterRun<'_> {
+    pub(crate) fn run(&self) -> FilterRun<'_> {
         FilterRun {
             rules: &self.rules,
             hits: vec![None; self.rules.len()],
@@ -113,7 +114,7 @@ impl Filters {
         }
     }
 
-    pub fn apply<'a>(
+    pub(crate) fn apply<'a>(
         &self,
         fields: impl IntoIterator<Item = (Scope, &'a mut String)>,
     ) -> Result<Vec<FilterHit>, GatewayError> {
@@ -133,15 +134,15 @@ pub(crate) struct FilterRun<'a> {
 }
 
 impl FilterRun<'_> {
-    pub fn includes(&self, scope: Scope) -> bool {
+    fn includes(&self, scope: Scope) -> bool {
         self.rules.iter().any(|r| r.rule.scopes.0.contains(&scope))
     }
 
-    pub fn finish(self) -> Vec<FilterHit> {
+    pub(crate) fn finish(self) -> Vec<FilterHit> {
         self.hits.into_iter().flatten().collect()
     }
 
-    pub fn text(&mut self, scope: Scope, text: &mut String) -> Result<bool, GatewayError> {
+    pub(crate) fn text(&mut self, scope: Scope, text: &mut String) -> Result<bool, GatewayError> {
         let mut matched = false;
         for (active, hit) in self.rules.iter().zip(&mut self.hits) {
             let rule = &active.rule;

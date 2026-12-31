@@ -1,9 +1,7 @@
 //! Request-correlation support for the request-log store.
 //!
-//! [`REQUEST_ID`] is a task-local correlation id set by the `request_logging`
-//! middleware; the upstream client and the SSE bridge use it to attribute
-//! their log writes to the originating inbound request — without threading an
-//! id through every handler and pipeline signature.
+//! 推理中间件将 [`REQUEST_ID`] 绑定到请求，并在读取延迟响应时恢复它。
+//! 日志采集、上游客户端和 SSE 解码器共享该标识。
 
 use axum::http::HeaderMap;
 use serde_json::Value;
@@ -11,10 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 tokio::task_local! {
-    /// Correlation id for the request currently being handled. Set by the
-    /// `request_logging` middleware so the Raycast client can name its upstream
-    /// dump after the originating inbound one — without threading an id through
-    /// every handler and pipeline signature.
+    /// 当前请求的关联 ID。计数和代理测试仅在记录完成日志时单独建立作用域。
     pub static REQUEST_ID: String;
 }
 
@@ -53,8 +48,7 @@ pub(super) fn headers_to_text(headers: &HeaderMap) -> String {
 /// 账号请求或代理测试收到上游响应后写入，中间件的完成日志读取后打印，便于查看
 /// 请求按账号设置走直连、指定代理还是失败后回退直连；直连也会上报。
 ///
-/// 进程内旁路表(与请求日志 store 同级),条目由中间件在请求结束后取走,
-/// 只在极端情况(请求被 abort)下残留,量级为单条字符串,不做主动清理。
+/// 响应头发出时读取已知出口，延迟生成的出口在流结束或响应体丢弃时清理。
 fn channel_registry() -> &'static Mutex<HashMap<String, String>> {
     static REGISTRY: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))

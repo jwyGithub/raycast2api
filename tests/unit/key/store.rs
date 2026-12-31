@@ -27,9 +27,10 @@ async fn late_usage_settles_once_with_or_without_a_heartbeat() {
             format!("data: {}\n\n", json!({"notification_type":"ping"}))
         };
         let body = format!(
-            "{pre}data: {}\n\ndata: {}\n\n",
+            "{pre}data: {}\n\ndata: {}\n\ndata: {}\n\n",
             json!({"text":"ok","finish_reason":"stop"}),
-            json!({"complete":true,"usage":crate::test_upstream::usage()})
+            json!({"complete":true,"usage":crate::test_upstream::usage()}),
+            json!({"finish_reason":"stop","usage":crate::test_upstream::usage()})
         );
         let (state, server) = crate::test_upstream::upstream_reply(StatusCode::OK, body).await;
         let app = build_router(state.clone());
@@ -120,7 +121,81 @@ async fn json_body(response: axum::response::Response) -> Value {
 }
 
 #[tokio::test]
-async fn management_crud_model_catalog_and_exact_route_authorization() {
+async fn managed_key_matches_the_registered_inference_methods() {
+    let app = build_router(compact_test_state());
+    api(
+        &app,
+        "create",
+        json!({"mode":"custom","api_key":KEY}),
+        StatusCode::OK,
+    )
+    .await;
+
+    for path in [
+        "/v1/chat/completions",
+        "/v1/messages",
+        "/v1/messages/count_tokens",
+        "/v1/responses",
+        "/v1/images/generations",
+    ] {
+        // 缺少 Content-Type 时应由处理器的 JSON 提取器拒绝，无需调用上游。
+        let post = Request::post(path)
+            .header("x-api-key", KEY)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(post).await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "POST {path}"
+        );
+        let response = request(&app, Method::GET, path, Some(KEY), json!(null)).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "GET {path}");
+    }
+
+    for (method, path) in [
+        (Method::HEAD, "/v1/models"),
+        (Method::POST, "/v1/models"),
+        (Method::POST, "/v1/models/list"),
+        (Method::POST, "/v1/models/refresh"),
+        (Method::POST, "/v1/models/alias/list"),
+        (Method::GET, "/v1/accounts/export"),
+        (Method::POST, "/v1/api-keys/list"),
+        (Method::POST, "/v1/api-keys/unknown"),
+        (Method::POST, "/v1/images/endpoints"),
+        (Method::POST, "/v1/images/workbench/generations"),
+    ] {
+        let response = request(&app, method, path, Some(KEY), json!({})).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+    assert_eq!(
+        request(&app, Method::HEAD, "/v1/models", Some(GLOBAL), json!(null))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/models")
+                .header("authorization", "Bearer invalid")
+                .header("x-api-key", KEY)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "invalid_api_key"
+    );
+    let response = request(&app, Method::GET, "/v1/models", Some(KEY), json!(null)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn management_crud_and_model_catalog() {
     let state = compact_test_state();
     state.aliases.create("my-alias", "test-model").unwrap();
     let app = build_router(state.clone());
@@ -186,45 +261,6 @@ async fn management_crud_model_catalog_and_exact_route_authorization() {
     let conflict = ApiKeyStore::new(state.db.clone(), KEY).err().unwrap();
     assert!(conflict.contains(id.as_str().unwrap()) && !conflict.contains(KEY));
 
-    for (method, path) in [
-        (Method::HEAD, "/v1/models"),
-        (Method::POST, "/v1/models"),
-        (Method::POST, "/v1/models/list"),
-        (Method::POST, "/v1/models/refresh"),
-        (Method::POST, "/v1/models/alias/list"),
-        (Method::GET, "/v1/accounts/export"),
-        (Method::POST, "/v1/api-keys/list"),
-        (Method::POST, "/v1/api-keys/unknown"),
-        (Method::GET, "/v1/chat/completions"),
-        (Method::GET, "/v1/images/generations"),
-        (Method::POST, "/v1/images/endpoints"),
-        (Method::POST, "/v1/images/workbench/generations"),
-    ] {
-        let response = request(&app, method, path, Some(KEY), json!({})).await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
-    }
-    assert_eq!(
-        request(&app, Method::HEAD, "/v1/models", Some(GLOBAL), json!(null))
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/v1/models")
-                .header("authorization", "Bearer invalid")
-                .header("x-api-key", KEY)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        json_body(response).await["error"]["code"],
-        "invalid_api_key"
-    );
     let response = app
         .clone()
         .oneshot(

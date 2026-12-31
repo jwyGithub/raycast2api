@@ -243,28 +243,33 @@ flowchart LR
 ```text
 src/
     main.rs                       程序入口与退出码
+    lib.rs                        库模块声明与公开接口边界
     app/                          启动与恢复、依赖组装、后台任务、HTTP 监听与停机
     config/                       启动配置加载与校验、运行时配置
     error/                        网关错误定义、账号状态判定、错误转换与 HTTP 响应
     storage/                      共享存储基础设施(SQLite 连接、diesel 表定义、Redis 连接)
     core/                         统一请求、响应与事件类型
     protocol/                     三个对话协议与 OpenAI Images 的输入与输出适配
-    raycast/                      Raycast 客户端与模型解析
-    account/                      账号存储、续期与额度刷新
+    raycast/                      上游请求构造、客户端、模型能力与 SSE 解码
+    signature.rs                  上游请求签名
+    util.rs                       标识符与时间等共享工具
+    account/                      账号存储、调度、附件上传、续期与额度刷新
     geo/                          出口地区探测与缓存
     proxies/                      代理存储与 HTTP 客户端构建
-    model/                        模型别名存储
+    model/                        模型目录缓存、刷新与别名存储
+    key/                          托管 API Key 的准入、并发与额度管理
     filter/                       内容过滤规则存储与文本替换
     server/                       HTTP 路由、中间件、推理流程与会话
+        compact/                  历史压缩计划、输入用量与摘要缓存
         handlers/
             inference/            推理与模型查询接口
-            management/           登录、账号、日志、模型和统计接口
+            management/           登录、账号、Key、代理、模型、过滤、日志、统计与图片管理
     log/                          请求日志
     statistics/                   调用统计
+    vision/                       图片记录、文件存储与去重
     page/                         内置管理控制台
-        views/                    账号、日志、模型与统计面板
+        views/                    各管理面板与生图工作台
         components/               共享组件
-deploy/                           部署辅助脚本
 doc/                              项目文档
 tests/                            接口与行为测试
 config.example.json               应用配置模板
@@ -281,7 +286,7 @@ Dockerfile                        容器镜像构建
 
 ## 延伸文档
 
-[Redis 会话与缓存](./doc/redis.md) · [调用统计与查询接口](./doc/statistics.md)
+[架构与请求流程](./doc/architecture.md) · [架构评审与修复记录](./doc/architecture-review-2026-12-31.md) · [Redis 会话与缓存](./doc/redis.md) · [调用统计与查询接口](./doc/statistics.md)
 
 ## 开源协议
 

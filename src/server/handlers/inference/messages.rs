@@ -1,26 +1,50 @@
 //! `POST /v1/messages` — Anthropic Messages, streaming or not.
 //!
-//! Like [`chat`](super::chat), the handler is deliberately thin: it names the
-//! Anthropic adapters — inbound (②) and outbound (⑤) — and hands off to the
-//! shared [`pipeline`]. All Anthropic-specific mapping
-//! lives in the adapters; the pipeline and Raycast layers are unchanged.
+//! Generation uses the shared [`pipeline`] with Anthropic adapters. Both routes
+//! use the Messages error envelope, including for malformed JSON.
 //!
-//! `POST /v1/messages/count_tokens` is answered locally: the Claude Code
-//! harness calls it before every turn, and forwarding it upstream (e.g. to a
-//! sub2api gateway) just burns a request on an endpoint the relay may not
-//! authenticate or implement. The count is an estimate — the Anthropic shape is
-//! what the harness needs, not an exact figure.
+//! `POST /v1/messages/count_tokens` estimates input locally using cached
+//! usage for matching history or the compaction module's size estimate.
 
 use axum::Json;
-use axum::extract::State;
-use axum::response::Response;
+use axum::extract::{State, rejection::JsonRejection};
+use axum::response::{IntoResponse, Response};
 
 use crate::error::GatewayError;
-use crate::protocol::InboundAdapter;
 use crate::protocol::messages::wire::{CountTokensResponse, MessagesRequest};
 use crate::protocol::messages::{MessagesInbound, MessagesOutbound};
+use crate::protocol::{InboundAdapter, OutboundAdapter};
 use crate::server::pipeline;
 use crate::server::state::SharedState;
+
+fn json_error(error: JsonRejection) -> Response {
+    crate::protocol::messages::error::invalid_input(error.status(), error.body_text())
+}
+
+pub(super) async fn post_messages(
+    state: State<SharedState>,
+    request: Result<Json<MessagesRequest>, JsonRejection>,
+) -> Response {
+    match request {
+        Ok(body) => messages(state, body)
+            .await
+            .unwrap_or_else(MessagesOutbound::render_error),
+        Err(error) => json_error(error),
+    }
+}
+
+pub(super) async fn post_count_tokens(
+    state: State<SharedState>,
+    request: Result<Json<MessagesRequest>, JsonRejection>,
+) -> Response {
+    match request {
+        Ok(body) => count_tokens(state, body)
+            .await
+            .map(IntoResponse::into_response)
+            .unwrap_or_else(MessagesOutbound::render_error),
+        Err(error) => json_error(error),
+    }
+}
 
 pub async fn messages(
     State(state): State<SharedState>,

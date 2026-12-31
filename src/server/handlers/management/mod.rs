@@ -1,4 +1,6 @@
-//! Console login and account, request-log, and usage-statistics management.
+//! Console routes for accounts, API keys, proxies, models, filters, logs,
+//! statistics, images and the generation workbench. [`crate::server::build_router`]
+//! mounts [`login`] separately from the protected routes.
 
 pub mod accounts;
 mod api_keys;
@@ -18,8 +20,8 @@ use axum::{
 
 use crate::server::state::SharedState;
 
-/// Session/API-key-protected routes, relative to /v1; login is public.
-pub(crate) fn routes() -> Router<SharedState> {
+/// Routes under `/v1` that require a console session or the global API key.
+pub(in crate::server) fn routes() -> Router<SharedState> {
     Router::new()
         .route("/proxies/list", post(proxies::list))
         .route("/proxies/create", post(proxies::create))

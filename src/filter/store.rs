@@ -132,7 +132,7 @@ impl From<diesel::result::Error> for ChangeError {
 }
 
 impl FilterStore {
-    pub fn new(db: Db) -> Result<Self, String> {
+    pub(crate) fn new(db: Db) -> Result<Self, String> {
         let rules = blocking(|| {
             db.lock().immediate_transaction(|conn| {
                 conn.batch_execute(SCHEMA)?;
@@ -155,11 +155,11 @@ impl FilterStore {
         })
     }
 
-    pub fn snapshot(&self) -> Snapshot {
+    pub(crate) fn snapshot(&self) -> Snapshot {
         self.active.read().expect("filter cache poisoned").clone()
     }
 
-    pub fn list(&self) -> Result<Vec<Rule>, GatewayError> {
+    pub(crate) fn list(&self) -> Result<Vec<Rule>, GatewayError> {
         blocking(|| rows(&mut self.db.read())).map_err(sql_error)
     }
 
@@ -184,11 +184,11 @@ impl FilterStore {
         })
     }
 
-    pub fn create(&self, rule: CreateRule) -> Result<Vec<Rule>, GatewayError> {
+    pub(crate) fn create(&self, rule: CreateRule) -> Result<Vec<Rule>, GatewayError> {
         self.append(vec![rule])
     }
 
-    pub fn append(&self, rules: Vec<CreateRule>) -> Result<Vec<Rule>, GatewayError> {
+    pub(crate) fn append(&self, rules: Vec<CreateRule>) -> Result<Vec<Rule>, GatewayError> {
         if rules.is_empty() {
             return Err(GatewayError::BadRequest("导入的规则列表不能为空".into()));
         }
@@ -220,7 +220,7 @@ impl FilterStore {
         })
     }
 
-    pub fn update(&self, rule: UpdateRule) -> Result<Vec<Rule>, GatewayError> {
+    pub(crate) fn update(&self, rule: UpdateRule) -> Result<Vec<Rule>, GatewayError> {
         if rule.match_text.as_deref() == Some("") {
             return Err(GatewayError::BadRequest("匹配内容不能为空".into()));
         }
@@ -254,11 +254,11 @@ impl FilterStore {
         })
     }
 
-    pub fn delete(&self, id: i64) -> Result<Vec<Rule>, GatewayError> {
+    pub(crate) fn delete(&self, id: i64) -> Result<Vec<Rule>, GatewayError> {
         self.change(|conn| require_row(diesel::delete(t::table.find(id)).execute(conn)?))
     }
 
-    pub fn reorder(&self, ids: &[i64]) -> Result<Vec<Rule>, GatewayError> {
+    pub(crate) fn reorder(&self, ids: &[i64]) -> Result<Vec<Rule>, GatewayError> {
         if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
             return Err(GatewayError::BadRequest("规则顺序中存在重复 ID".into()));
         }

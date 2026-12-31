@@ -23,7 +23,7 @@ use super::state::SharedState;
 
 /// Drive one canonical request all the way to a response rendered in the
 /// protocol selected by outbound adapter `O`.
-pub(crate) async fn run<O: OutboundAdapter>(
+pub(super) async fn run<O: OutboundAdapter>(
     state: &SharedState,
     mut request: CanonicalRequest,
     model: &RaycastRawModel,
@@ -56,7 +56,7 @@ pub(crate) async fn run<O: OutboundAdapter>(
     }
 }
 
-pub(crate) async fn admit(
+pub(super) async fn admit(
     state: &SharedState,
     request: &mut CanonicalRequest,
 ) -> Result<(RaycastRawModel, Option<(Permit, Accounting)>), GatewayError> {
@@ -94,7 +94,7 @@ pub(super) fn admit_model(
     .transpose()
 }
 
-pub(crate) fn hold_permit(response: Response, permit: Option<Permit>) -> Response {
+pub(super) fn hold_permit(response: Response, permit: Option<Permit>) -> Response {
     let Some(permit) = permit else {
         return response;
     };
@@ -107,7 +107,7 @@ pub(crate) fn hold_permit(response: Response, permit: Option<Permit>) -> Respons
     Response::from_parts(parts, axum::body::Body::from_stream(stream))
 }
 
-pub(crate) async fn run_admitted<O: OutboundAdapter>(
+pub(super) async fn run_admitted<O: OutboundAdapter>(
     state: &SharedState,
     mut request: CanonicalRequest,
 ) -> Result<Response, GatewayError> {
@@ -119,7 +119,7 @@ pub(crate) async fn run_admitted<O: OutboundAdapter>(
 
 /// Reserve the first formal attempt before committing SSE headers. The
 /// account is selected later, since compaction may use or rotate accounts.
-pub(crate) fn reserve_attempt(
+pub(super) fn reserve_attempt(
     state: &SharedState,
     request: &CanonicalRequest,
     model: &RaycastRawModel,
@@ -136,7 +136,7 @@ pub(crate) fn reserve_attempt(
 }
 
 /// Open the shared upstream path without choosing a client response renderer.
-pub(crate) async fn events(
+pub(super) async fn events(
     state: &SharedState,
     request: &mut CanonicalRequest,
     target: &RaycastRawModel,

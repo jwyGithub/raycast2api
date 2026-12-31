@@ -12,7 +12,7 @@ pub(crate) enum QuotaKind {
 }
 
 impl QuotaKind {
-    pub fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Unlimited => "unlimited",
             Self::Credits => "credits",

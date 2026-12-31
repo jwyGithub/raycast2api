@@ -40,9 +40,7 @@ pub(crate) fn compact_test_state() -> SharedState {
         vision,
     })
     .unwrap();
-    state.models_cache = RwLock::new(Some(ModelsCache {
-        fetched_at: Instant::now(),
-        models: vec![
+    state.catalog.seed(vec![
             serde_json::from_value(serde_json::json!({
                 "id": "test-model", "model": "test", "provider": "openai", "context": 32,
                 "abilities": {
@@ -51,7 +49,6 @@ pub(crate) fn compact_test_state() -> SharedState {
                 }
             }))
             .unwrap(),
-        ],
-    }));
+        ]);
     Arc::new(state)
 }

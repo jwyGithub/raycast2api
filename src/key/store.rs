@@ -153,7 +153,7 @@ pub(crate) struct ApiKeyStore {
 }
 
 impl ApiKeyStore {
-    pub fn new(db: Db, global: &str) -> Result<Self, String> {
+    pub(crate) fn new(db: Db, global: &str) -> Result<Self, String> {
         let rows = blocking(|| {
             let mut conn = db.lock();
             conn.immediate_transaction(|conn| {
@@ -200,7 +200,7 @@ impl ApiKeyStore {
         })
     }
 
-    pub fn verify(&self, credential: &str) -> Result<KeyId, GatewayError> {
+    pub(crate) fn verify(&self, credential: &str) -> Result<KeyId, GatewayError> {
         let cache = self.cache.read().unwrap();
         let entry = cache
             .values()
@@ -210,7 +210,7 @@ impl ApiKeyStore {
         Ok(KeyId(entry.row.id.clone()))
     }
 
-    pub fn contains(&self, credential: &str) -> bool {
+    pub(crate) fn contains(&self, credential: &str) -> bool {
         self.cache
             .read()
             .unwrap()
@@ -218,7 +218,7 @@ impl ApiKeyStore {
             .any(|entry| entry.row.api_key == credential)
     }
 
-    pub fn admit(
+    pub(crate) fn admit(
         &self,
         id: &KeyId,
         target: &str,
@@ -254,19 +254,22 @@ impl ApiKeyStore {
         ))
     }
 
-    pub fn permitted_models(&self, id: &KeyId) -> Result<Option<BTreeSet<String>>, GatewayError> {
+    pub(crate) fn permitted_models(
+        &self,
+        id: &KeyId,
+    ) -> Result<Option<BTreeSet<String>>, GatewayError> {
         let cache = self.cache.read().unwrap();
         let entry = cache.get(&id.0).ok_or_else(invalid_key)?;
         entry.check()?;
         Ok(entry.models.clone())
     }
 
-    pub fn models(&self, id: &str) -> Result<Option<BTreeSet<String>>, GatewayError> {
+    pub(crate) fn models(&self, id: &str) -> Result<Option<BTreeSet<String>>, GatewayError> {
         let cache = self.cache.read().unwrap();
         Ok(cache.get(id).ok_or_else(not_found)?.models.clone())
     }
 
-    pub fn list(&self, params: ListParams) -> Result<Page<Item>, GatewayError> {
+    pub(crate) fn list(&self, params: ListParams) -> Result<Page<Item>, GatewayError> {
         let (page, size) = page_params(params.page, params.page_size)?;
         let now = unix_secs() as i64;
         let cache = self.cache.read().unwrap();
@@ -298,7 +301,7 @@ impl ApiKeyStore {
         Ok(Page::new(items, total, page, size))
     }
 
-    pub fn create(&self, params: Create, global: &str) -> Result<Item, GatewayError> {
+    pub(crate) fn create(&self, params: Create, global: &str) -> Result<Item, GatewayError> {
         let api_key = match params.mode {
             Mode::Random if params.api_key.is_none() => {
                 let mut bytes = [0; GENERATED_KEY_BYTES];
@@ -377,7 +380,7 @@ impl ApiKeyStore {
         })
     }
 
-    pub fn update(&self, change: Update) -> Result<Item, GatewayError> {
+    pub(crate) fn update(&self, change: Update) -> Result<Item, GatewayError> {
         self.edit(&change.id, |entry| {
             let row = &mut entry.row;
             if let Some(value) = change.name {
@@ -405,7 +408,7 @@ impl ApiKeyStore {
         })
     }
 
-    pub fn update_models(
+    pub(crate) fn update_models(
         &self,
         id: &str,
         models: Option<Vec<String>>,
@@ -430,7 +433,7 @@ impl ApiKeyStore {
         })
     }
 
-    pub fn reset_usage(&self, id: &str) -> Result<Item, GatewayError> {
+    pub(crate) fn reset_usage(&self, id: &str) -> Result<Item, GatewayError> {
         self.edit(id, |entry| {
             entry.row.used_credits = 0;
             entry.row.used_cost = 0;
@@ -469,7 +472,7 @@ impl ApiKeyStore {
         })
     }
 
-    pub fn delete(&self, id: &str) -> Result<(), GatewayError> {
+    pub(crate) fn delete(&self, id: &str) -> Result<(), GatewayError> {
         blocking(|| {
             let mut conn = self.db.lock();
             if diesel::delete(k::table.find(id))
@@ -484,7 +487,7 @@ impl ApiKeyStore {
         })
     }
 
-    pub fn add_usage(
+    pub(crate) fn add_usage(
         conn: &mut SqliteConnection,
         id: &KeyId,
         credits: i64,
@@ -509,7 +512,7 @@ impl ApiKeyStore {
     }
 
     /// Called after commit while the shared SQLite connection is still locked.
-    pub fn publish_usage(&self, id: &KeyId, (credits, cost): (i64, i64)) {
+    pub(crate) fn publish_usage(&self, id: &KeyId, (credits, cost): (i64, i64)) {
         if let Some(entry) = self.cache.write().unwrap().get_mut(&id.0) {
             entry.row.used_credits = credits;
             entry.row.used_cost = cost;

@@ -27,11 +27,11 @@ pub async fn restore(
             }
             Ok(None) => {
                 // token 已死:恢复没意义,摘回去并明确告知。
-                store.mark_unavailable(email, "token 失效 (401)");
+                store.mark_unavailable(email, "token 失效 (401)")?;
                 upstream_note = Some("token 已失效 (401),恢复后仍不可用;需重新授权".into());
             }
             Err(err) if err.is_account_dead() => {
-                let err = crate::account::quota_refresh::record_refresh_error(store, email, err);
+                crate::account::quota_refresh::record_refresh_error(store, email, &err)?;
                 upstream_note = Some(err.to_string());
             }
             Err(_) => {

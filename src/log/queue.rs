@@ -60,7 +60,7 @@ pub(super) struct WriteQueue {
 }
 
 impl WriteQueue {
-    pub fn new(db: Db) -> Self {
+    pub(super) fn new(db: Db) -> Self {
         let shared = Arc::new(Shared::default());
         let queue = shared.clone();
         let worker = thread::Builder::new()
@@ -116,7 +116,7 @@ impl WriteQueue {
         }
     }
 
-    pub fn submit(
+    pub(super) fn submit(
         &self,
         id: &str,
         part: &'static str,
@@ -166,7 +166,7 @@ impl WriteQueue {
         }
     }
 
-    pub fn flush(&self) -> u64 {
+    pub(super) fn flush(&self) -> u64 {
         self.wait_for_submitted(self.shared.pending.lock().unwrap())
     }
 

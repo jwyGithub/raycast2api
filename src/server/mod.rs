@@ -1,5 +1,6 @@
-//! The HTTP gateway layer: shared state, health tracking, middleware, route
-//! handlers, and router assembly.
+//! [`build_router`] mounts inference and management [`handlers`]. The API layers
+//! run authentication, request context and log capture in that order.
+//! Login, session endpoints and the console fallback are registered separately.
 
 pub mod compact;
 mod constants;
@@ -29,15 +30,18 @@ pub fn build_router(state: SharedState) -> Router {
         .allow_headers(Any)
         .max_age(constants::CORS_MAX_AGE);
 
-    // The authenticated API surface: shared management routes plus inference
-    // and health endpoints. The debug-capture layer sits inside the auth layer.
+    // 请求按鉴权、准入与上下文、日志采集的顺序进入处理器。
     let api = Router::new()
         .nest("/v1", management::routes().merge(inference::routes()))
         .route("/health", get(handlers::health::health))
         .route("/ready", get(handlers::health::ready))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            middleware::request_logging,
+            middleware::record_request,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::request_context,
         ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

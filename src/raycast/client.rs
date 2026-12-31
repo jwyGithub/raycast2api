@@ -35,6 +35,7 @@ pub use crate::proxies::Transport;
 #[derive(Clone)]
 pub(super) struct AccountProxy {
     pub id: String,
+    pub revision: String,
     pub fallback_direct: bool,
     pub http: Client,
     pub chat_http: Client,
@@ -111,9 +112,11 @@ impl RaycastClient {
                 .proxy_store
                 .as_ref()
                 .ok_or_else(|| GatewayError::Internal("proxy store unavailable".into()))?;
-            let (http, chat) = store.clients(&account.proxy, self.settings.upstream_timeout())?;
+            let (revision, (http, chat)) =
+                store.clients_with_revision(&account.proxy, self.settings.upstream_timeout())?;
             client.account_route = AccountRoute::Proxy(AccountProxy {
                 id: account.proxy.clone(),
+                revision,
                 fallback_direct: account.proxy_fallback_direct,
                 http,
                 chat_http: chat,
@@ -155,17 +158,19 @@ impl RaycastClient {
         matches!(&self.account_route, AccountRoute::Proxy(proxy) if proxy.fallback_direct)
     }
 
-    /// geo 出口探测入口(选号后调用):`(缓存键, 可选代理 got 客户端)`。
-    /// direct 账号 → `("direct", None)`(resolver 用自己的直连客户端);
-    /// 代理账号 → `(proxy_id, Some(该代理的 got 客户端))`——探测请求走
-    /// 账号同一条代理,出口与 chat 一致。未选号返回错误。
-    pub(crate) fn geo_probe_channel(&self) -> Result<(String, Option<&Client>), GatewayError> {
+    /// 地区缓存版本必须与当前客户端来自同一份代理配置。
+    pub(crate) async fn resolve_region(
+        &self,
+        regions: &crate::geo::EgressResolver,
+    ) -> Result<crate::geo::Region, GatewayError> {
         match &self.account_route {
             AccountRoute::Unselected => Err(GatewayError::Internal(
                 "upstream account must be selected before geo probe".into(),
             )),
-            AccountRoute::Direct => Ok(("direct".to_string(), None)),
-            AccountRoute::Proxy(proxy) => Ok((proxy.id.clone(), Some(&proxy.http))),
+            AccountRoute::Direct => Ok(regions.resolve_for("direct", None).await),
+            AccountRoute::Proxy(proxy) => Ok(regions
+                .resolve_versioned(&proxy.id, Some(&proxy.revision), Some(&proxy.http))
+                .await),
         }
     }
 
@@ -464,6 +469,13 @@ impl RaycastClient {
         let mut parsed: RaycastModelsResponse = self
             .get_json_with_experimental(url, token, Some("autoModels"))
             .await?;
+        // 自动刷新、手动刷新和健康检查都只接受非空的上游目录。
+        if parsed.models.is_empty() {
+            return Err(GatewayError::Upstream {
+                status: 502,
+                message: "upstream returned an empty model list".into(),
+            });
+        }
         let is_id_part = |part: &str| {
             !part.is_empty()
                 && part

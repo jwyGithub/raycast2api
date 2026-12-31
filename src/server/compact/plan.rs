@@ -15,7 +15,7 @@ pub const SUMMARIZATION_PROMPT: &str = "You are performing a CONTEXT CHECKPOINT 
 
 /// The fixed prefix marking a compaction summary (Codex:
 /// `SUMMARY_PREFIX`), so `is_summary` can recognize prior summaries.
-pub const SUMMARY_PREFIX: &str = "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work. Here is the summary produced by the other language model, use the information in this summary to assist with your own analysis:";
+pub const SUMMARY_PREFIX: &str = crate::core::SUMMARY_PREFIX;
 
 /// Rough token estimate: ~4 UTF-8 bytes per token.
 pub(super) fn approx_tokens(text: &str) -> u64 {
@@ -28,7 +28,7 @@ pub(super) fn approx_tokens(text: &str) -> u64 {
 /// the bytes/2 estimate of the same request. A web-search stream is known to
 /// include provider-internal search tokens in its final usage, so the wire
 /// estimate is the usable client-facing count.
-pub(crate) fn clamp_input_usage(input_tokens: u32, estimate: u64) -> u32 {
+pub(in crate::server) fn clamp_input_usage(input_tokens: u32, estimate: u64) -> u32 {
     let estimate = estimate.max(1);
     if u64::from(input_tokens) > estimate {
         crate::trace_info!(
@@ -51,7 +51,7 @@ pub(super) fn is_summary(message: &Message) -> bool {
 }
 
 /// The outcome of a compaction attempt.
-pub(crate) enum Compaction {
+pub(in crate::server) enum Compaction {
     /// Nothing needed (or possible) — run the request as-is.
     NotNeeded,
     /// History to summarize, excluding the current user turn.
@@ -60,7 +60,7 @@ pub(crate) enum Compaction {
     Cached(String),
 }
 
-pub(crate) async fn apply(
+pub(in crate::server) async fn apply(
     cache: &CompactCache,
     mut request: CanonicalRequest,
     plan: Compaction,
@@ -99,7 +99,7 @@ pub(crate) async fn apply(
 /// Run the summarization completion over `messages` and return the
 /// [`SUMMARY_PREFIX`]-prefixed summary. The summarization prompt replaces the
 /// client's system prompt and tools; the call is a plain completion.
-pub(crate) async fn summarize_messages(
+pub(in crate::server) async fn summarize_messages(
     request: &CanonicalRequest,
     messages: Vec<Message>,
     send: impl FnOnce(
@@ -149,7 +149,7 @@ pub(crate) async fn summarize_messages(
 
 /// Decide whether the request needs compaction, and compute the rewritten
 /// history when it does (without the summary yet).
-pub(crate) async fn plan(
+pub(in crate::server) async fn plan(
     cache: &CompactCache,
     request: &CanonicalRequest,
     model: &crate::raycast::wire::RaycastRawModel,
@@ -273,7 +273,7 @@ pub(super) fn rebuild(messages: &[Message], summary_text: &str) -> Vec<Message> 
 
 /// Estimate the token footprint of a canonical request: every message text,
 /// tool-call arguments, the system prompt and the tool schemas (~bytes/4).
-pub(crate) fn estimate_request_tokens(request: &CanonicalRequest) -> usize {
+pub(in crate::server) fn estimate_request_tokens(request: &CanonicalRequest) -> usize {
     let mut bytes = message_bytes(&request.messages);
     if let Some(system) = &request.system {
         bytes += system.len();
@@ -290,6 +290,6 @@ pub(crate) fn estimate_request_tokens(request: &CanonicalRequest) -> usize {
 /// densest real tokenization (1 token per 2 UTF-8 bytes). Real dense-script
 /// (CJK) requests land well below it; only pollution — server-side web-search
 /// tokens folded into the final usage — exceeds it by a wide margin.
-pub(crate) fn wire_token_ceiling(request: &CanonicalRequest) -> u64 {
+pub(in crate::server) fn wire_token_ceiling(request: &CanonicalRequest) -> u64 {
     (estimate_request_tokens(request) as u64) * TOKEN_CEILING_MULTIPLIER
 }

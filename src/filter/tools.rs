@@ -11,11 +11,11 @@ pub(crate) struct ToolAliases {
 }
 
 impl ToolAliases {
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.reverse.is_empty()
     }
 
-    pub fn restore(
+    pub(crate) fn restore(
         &self,
         call: &mut ToolCall,
         growth_left: &mut usize,
@@ -77,7 +77,7 @@ fn rewrite_selection(
 }
 
 impl FilterRun<'_> {
-    pub fn description(&mut self, text: &mut String) -> Result<(), GatewayError> {
+    fn description(&mut self, text: &mut String) -> Result<(), GatewayError> {
         // 自定义工具将输入语法拼在说明末尾，语法必须原样保留。
         if !self.includes(Scope::ToolDescription) || text.starts_with("Input grammar:\n") {
             return Ok(());
@@ -155,7 +155,7 @@ impl FilterRun<'_> {
         Ok(changed)
     }
 
-    pub fn arguments(
+    pub(crate) fn arguments(
         &mut self,
         text: &mut String,
         aliases: &ToolAliases,
@@ -216,7 +216,7 @@ impl FilterRun<'_> {
         Ok(())
     }
 
-    pub fn tools(&mut self, tools: &mut [Value]) -> Result<ToolAliases, GatewayError> {
+    pub(crate) fn tools(&mut self, tools: &mut [Value]) -> Result<ToolAliases, GatewayError> {
         let mut aliases = ToolAliases::default();
         let rename = self.includes(Scope::ToolName);
         let parameters = self.includes(Scope::ToolParameters);
@@ -266,7 +266,7 @@ impl FilterRun<'_> {
         Ok(aliases)
     }
 
-    pub fn reference(
+    pub(crate) fn reference(
         &mut self,
         name: &mut String,
         aliases: &ToolAliases,
@@ -278,7 +278,7 @@ impl FilterRun<'_> {
         Ok(())
     }
 
-    pub fn preview(&mut self, scope: Scope, text: &mut String) -> Result<(), GatewayError> {
+    pub(crate) fn preview(&mut self, scope: Scope, text: &mut String) -> Result<(), GatewayError> {
         match scope {
             Scope::ToolParameters => {
                 let mut schema: Value = serde_json::from_str(text).map_err(|_| {

@@ -1,10 +1,7 @@
-//! Components ④ & ⑦ plus the upstream transport — the **only** Raycast-coupled
-//! layer. Everything specific to talking to Raycast's backend lives here: the
-//! request [`builder`], the SSE [`parser`], the wire types, the signed
-//! [`client`], the low-level SSE byte decoder, and first-payload stream
-//! [`peek`] (the request signature lives in the top-level
-//! [`crate::signature`] module). Swapping the upstream provider is a change
-//! confined to this module; `core` and the client protocols never see it.
+//! Raycast request [`builder`], signed [`client`], wire types and SSE decoding.
+//! The [`peek`] and [`stream`] modules coordinate the first payload and subsequent
+//! events. Account dispatch and model discovery also use these wire types.
+//! Request signing lives in [`crate::signature`].
 
 pub mod builder;
 pub(crate) mod capabilities;
@@ -13,6 +10,7 @@ mod constants;
 pub mod endpoints;
 pub mod parser;
 pub mod peek;
+mod proxy;
 pub mod sse;
 pub mod stream;
 pub mod title;

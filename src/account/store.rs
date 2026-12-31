@@ -8,6 +8,7 @@ use diesel::prelude::*;
 use diesel::sql_types::Text;
 use diesel::sqlite::Sqlite;
 
+use super::AvailabilityDecision;
 use crate::account::wire::{AccountInfo, AccountRecord};
 use crate::core::page::Page;
 use crate::error::GatewayError;
@@ -511,7 +512,6 @@ impl AccountStore {
         })
     }
 
-    /// 按 email 取单个账号;不存在返回 `None`。
     pub fn set_use_status(&self, email: &str, status: &str) -> Result<(), GatewayError> {
         if !matches!(status, "enable" | "disable") {
             return Err(GatewayError::BadRequest(
@@ -526,13 +526,11 @@ impl AccountStore {
                 ))
                 .execute(&mut *self.db.lock())
                 .map_err(sql_err)?;
-            if n == 0 {
-                return Err(GatewayError::NotFound("account not found".into()));
-            }
-            Ok(())
+            require_updated(n)
         })
     }
 
+    /// 按 email 取单个账号;不存在返回 `None`。
     pub fn get(&self, email: &str) -> Result<Option<AccountRow>, GatewayError> {
         crate::storage::db::blocking(|| {
             let mut conn = self.db.lock();
@@ -694,10 +692,8 @@ impl AccountStore {
     }
 
     /// 摘除(401 / 额度耗尽)。
-    pub fn mark_unavailable(&self, email: &str, reason: &str) {
-        crate::storage::db::blocking(|| {
-            self.set_available(email, false, Some(reason));
-        })
+    pub fn mark_unavailable(&self, email: &str, reason: &str) -> Result<(), GatewayError> {
+        self.set_available(email, false, Some(reason))
     }
 
     pub fn update_tokens(
@@ -751,39 +747,75 @@ impl AccountStore {
         })
     }
 
-    pub fn mark_cooldown(&self, email: &str, until_unix_secs: i64, reason: &str) {
+    pub fn mark_cooldown(
+        &self,
+        email: &str,
+        until_unix_secs: i64,
+        reason: &str,
+    ) -> Result<(), GatewayError> {
         crate::storage::db::blocking(|| {
             let mut conn = self.db.lock();
-            let _ = diesel::update(accounts::table.filter(accounts::email.eq(email)))
+            let n = diesel::update(accounts::table.filter(accounts::email.eq(email)))
                 .set((
                     accounts::cooldown_until.eq(Some(until_unix_secs)),
                     accounts::unavailable_reason.eq(Some(reason)),
                     accounts::updated_at.eq(unix_secs().to_string()),
                 ))
-                .execute(&mut *conn);
+                .execute(&mut *conn)
+                .map_err(sql_err)?;
+            require_updated(n)
         })
     }
 
-    pub fn set_available(&self, email: &str, available: bool, reason: Option<&str>) {
+    pub fn set_available(
+        &self,
+        email: &str,
+        available: bool,
+        reason: Option<&str>,
+    ) -> Result<(), GatewayError> {
         crate::storage::db::blocking(|| {
             let now = unix_secs().to_string();
             let mut conn = self.db.lock();
-            let _ = diesel::update(accounts::table.filter(accounts::email.eq(email)))
+            let n = diesel::update(accounts::table.filter(accounts::email.eq(email)))
                 .set((
                     accounts::available.eq(i32::from(available)),
                     accounts::unavailable_reason.eq(reason),
                     accounts::updated_at.eq(now),
                 ))
-                .execute(&mut *conn);
+                .execute(&mut *conn)
+                .map_err(sql_err)?;
+            require_updated(n)
         })
     }
 
+    /// 手动恢复只更新资料，保留恢复操作设定的可用状态。
     pub fn update_info(&self, email: &str, info: &AccountInfo) -> Result<(), GatewayError> {
+        self.update_info_with_availability(email, info, AvailabilityDecision::Keep)
+    }
+
+    pub(super) fn update_info_with_availability(
+        &self,
+        email: &str,
+        info: &AccountInfo,
+        decision: AvailabilityDecision,
+    ) -> Result<(), GatewayError> {
         crate::storage::db::blocking(|| {
+            // 同一条 UPDATE 提交额度与状态，Keep 时不覆盖并发写入的状态和原因。
+            let availability = match decision {
+                AvailabilityDecision::MarkUnavailable(reason) => Some((false, Some(reason))),
+                AvailabilityDecision::MarkAvailable => Some((true, None)),
+                AvailabilityDecision::Keep => None,
+            };
             let now = unix_secs().to_string();
             let mut conn = self.db.lock();
-            diesel::update(accounts::table.filter(accounts::email.eq(email)))
+            let n = diesel::update(accounts::table.filter(accounts::email.eq(email)))
                 .set((
+                    availability.map(|(available, reason)| {
+                        (
+                            accounts::available.eq(i32::from(available)),
+                            accounts::unavailable_reason.eq(reason),
+                        )
+                    }),
                     accounts::has_pro_features.eq(info.has_pro_features.map(i32::from)),
                     accounts::tier.eq(info.tier.as_deref()),
                     accounts::sub_status.eq(info.sub_status.as_deref()),
@@ -799,9 +831,16 @@ impl AccountStore {
                 ))
                 .execute(&mut *conn)
                 .map_err(sql_err)?;
-            Ok(())
+            require_updated(n)
         })
     }
+}
+
+fn require_updated(rows: usize) -> Result<(), GatewayError> {
+    if rows == 0 {
+        return Err(GatewayError::NotFound("account not found".into()));
+    }
+    Ok(())
 }
 
 fn sql_err(e: diesel::result::Error) -> GatewayError {

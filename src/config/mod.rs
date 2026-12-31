@@ -1,4 +1,7 @@
-//! Gateway configuration and compatibility exports.
+//! [`ConfigFile`] loads startup configuration. [`Settings`] holds validated runtime values.
+//! Cooldown, pool and endpoint constants remain available here for compatibility.
+//! New code should import them from [`crate::account::dispatcher`], [`crate::proxies`]
+//! or [`crate::raycast::endpoints`].
 
 mod constants;
 mod runtime;

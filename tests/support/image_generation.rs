@@ -55,7 +55,7 @@ impl Drop for ImageFixture {
 }
 
 impl ImageFixture {
-    pub async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let direct_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = direct_listener.local_addr().unwrap();
         let direct = Arc::new(AtomicUsize::new(0));
@@ -287,7 +287,7 @@ impl ImageFixture {
         }
     }
 
-    pub async fn post(&self, path: &str, key: &str, body: Value) -> Response {
+    pub(crate) async fn post(&self, path: &str, key: &str, body: Value) -> Response {
         self.app
             .clone()
             .oneshot(

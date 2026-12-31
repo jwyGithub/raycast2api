@@ -1,8 +1,8 @@
-//! src/log/wire.rs
-//! 请求日志的对外 JSON 形状:列表元信息与日志详情。
+//! 请求日志列表、详情与过滤命中元数据。
 
-use crate::filter::FilterHit;
 use serde::Serialize;
+
+pub use crate::filter::{FilterHit, Scope as FilterScope};
 
 /// `POST /v1/logs/list` 的一条列表项 —— 不含 body,只有元信息与各体大小。
 #[derive(Debug, Serialize)]

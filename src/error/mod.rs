@@ -1,5 +1,6 @@
-//! Unified gateway error type, rendered as an OpenAI-style error response:
-//! `{ "error": { "message", "type", "code" } }`.
+//! Gateway errors, account failure classification and HTTP status mapping.
+//! The default response uses the OpenAI error envelope. Messages handlers
+//! use [`crate::protocol::messages::error`] for Anthropic responses.
 
 mod account;
 mod convert;

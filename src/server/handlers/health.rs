@@ -38,11 +38,11 @@ pub async fn ready(State(state): State<SharedState>) -> Response {
     }
 
     match state.dispatcher.fetch_models().await {
-        Ok(models) if !models.is_empty() => {
+        Ok(_) => {
             state.health.mark_working();
             Json(json!({ "status": "ready" })).into_response()
         }
-        _ => {
+        Err(_) => {
             state.health.mark_failed();
             (
                 StatusCode::SERVICE_UNAVAILABLE,

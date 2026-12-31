@@ -1,16 +1,6 @@
-//! 出口地区解析 —— chat 请求 `locale` / `<user-preferences>` 块的来源。
-//!
-//! 真客户端的 locale/timezone 来自运行机器的系统区域与本地时区;网关扮演
-//! 的是"某台机器",这两个值必须与出口 IP 的地理一致,否则 locale/
-//! timezone/IP 三者交叉就是异常信号。**不提供手动配置**:运行环境即身份,
-//! 排除配置与运行之间的差异性。
-//!
-//! dev 网关是**账号级代理**:选号发生在请求体构建之后,所以解析挂在
-//! dispatcher 的 `for_account` 之后——direct 账号经直连探测,代理账号经
-//! 该账号自己的代理探测(`ip-api.com/json`,免费无 key,响应自带 IANA
-//! timezone),结果按**账号代理 id** 缓存 `EGRESS_CACHE_TTL`:
-//!
-//! 同一出口共享一次探测，不同出口可并行。等待和探测共用超时预算，失败时回落到本机地区。
+//! [`EgressResolver`] 在选号后按实际出口解析对话所用的语言和时区。
+//! 同一出口共享一次探测，不同出口可并行。每个代理 ID 只保留一份结果，
+//! 配置版本变化或缓存过期后重新查询。等待和探测共用超时预算，失败时回落到本机地区。
 
 mod constants;
 
@@ -32,6 +22,7 @@ pub struct Region {
 }
 
 struct CacheEntry {
+    revision: Option<String>,
     region: Region,
     expires: Instant,
 }
@@ -72,6 +63,15 @@ impl EgressResolver {
         cache_key: &str,
         proxy_client: Option<&reqwest::Client>,
     ) -> Region {
+        self.resolve_versioned(cache_key, None, proxy_client).await
+    }
+
+    pub(crate) async fn resolve_versioned(
+        &self,
+        cache_key: &str,
+        revision: Option<&str>,
+        proxy_client: Option<&reqwest::Client>,
+    ) -> Region {
         let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
         let slot = {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -84,7 +84,10 @@ impl EgressResolver {
         let Ok(mut entry) = timeout_at(deadline, slot.lock()).await else {
             return self.machine_identity();
         };
-        if let Some(hit) = entry.as_ref().filter(|hit| hit.expires > Instant::now()) {
+        if let Some(hit) = entry
+            .as_ref()
+            .filter(|hit| hit.revision.as_deref() == revision && hit.expires > Instant::now())
+        {
             return hit.region.clone();
         }
         let started = Instant::now();
@@ -118,6 +121,7 @@ impl EgressResolver {
             }
         };
         *entry = Some(CacheEntry {
+            revision: revision.map(str::to_owned),
             region: region.clone(),
             expires: Instant::now() + ttl,
         });

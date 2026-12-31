@@ -68,11 +68,13 @@ fn preferred_available_returns_usable_account_or_none() {
     assert_ne!(first, next, "轮询必须继续正常推进;粘性查询不改变池顺序");
 
     // 摘除后:None,回退轮询。
-    store.mark_unavailable("b@test", "test removal");
+    store.mark_unavailable("b@test", "test removal").unwrap();
     assert!(store.preferred_available("b@test").is_none());
     // 冷却中:None。
     upsert_enabled(&store, &rec("b@test", "rca_test")).unwrap();
-    store.mark_cooldown("b@test", crate::util::unix_secs() as i64 + 3600, "cooldown");
+    store
+        .mark_cooldown("b@test", crate::util::unix_secs() as i64 + 3600, "cooldown")
+        .unwrap();
     assert!(store.preferred_available("b@test").is_none());
     // 不存在的账号:None。
     assert!(store.preferred_available("ghost@test").is_none());
@@ -129,7 +131,7 @@ fn upsert_three_states() {
 fn update_resets_availability() {
     let s = store();
     upsert_enabled(&s, &rec("a@x", "t1")).unwrap();
-    s.mark_unavailable("a@x", "token 失效 (401)");
+    s.mark_unavailable("a@x", "token 失效 (401)").unwrap();
     assert!(!all(&s)[0].available);
     // 带 token 更新 → 恢复
     upsert_enabled(&s, &rec("a@x", "t9")).unwrap();
@@ -178,7 +180,7 @@ fn rotation_cycles_and_skips_unavailable() {
     assert_eq!(s.next_available().unwrap().email, "a@x");
     assert_eq!(s.next_available().unwrap().email, "b@x");
     // 摘除 b 后,轮到 c,再循环 a、c
-    s.mark_unavailable("b@x", "额度耗尽");
+    s.mark_unavailable("b@x", "额度耗尽").unwrap();
     assert_eq!(s.next_available().unwrap().email, "c@x");
     assert_eq!(s.next_available().unwrap().email, "a@x");
     assert_eq!(s.next_available().unwrap().email, "c@x");
@@ -191,7 +193,8 @@ fn cooldown_skips_account_until_expiry() {
     upsert_enabled(&s, &rec("b@x", "tb")).unwrap();
 
     // a 进入冷却:轮询只剩 b。
-    s.mark_cooldown("a@x", unix_secs() as i64 + 600, "限额 25/h");
+    s.mark_cooldown("a@x", unix_secs() as i64 + 600, "限额 25/h")
+        .unwrap();
     assert_eq!(s.next_available().unwrap().email, "b@x");
     assert_eq!(s.next_available().unwrap().email, "b@x");
     let a = &all(&s)[0];
@@ -199,7 +202,8 @@ fn cooldown_skips_account_until_expiry() {
     assert!(a.cooldown_until.is_some());
 
     // 冷却到期自动恢复。
-    s.mark_cooldown("a@x", unix_secs() as i64 - 1, "已过期");
+    s.mark_cooldown("a@x", unix_secs() as i64 - 1, "已过期")
+        .unwrap();
     assert_eq!(s.next_available().unwrap().email, "a@x");
 }
 
@@ -211,7 +215,7 @@ fn no_available_account_errors() {
         GatewayError::NoAccount(_)
     ));
     upsert_enabled(&s, &rec("a@x", "ta")).unwrap();
-    s.mark_unavailable("a@x", "x");
+    s.mark_unavailable("a@x", "x").unwrap();
     assert!(matches!(
         s.next_available().unwrap_err(),
         GatewayError::NoAccount(_)
@@ -246,8 +250,62 @@ fn update_info_writes_quota_and_availability() {
     assert!(row.info_fetched_at.is_some());
 
     // set_available 独立操作
-    s.set_available("a@x", false, Some("额度耗尽"));
+    s.set_available("a@x", false, Some("额度耗尽")).unwrap();
     assert!(!all(&s)[0].available);
-    s.set_available("a@x", true, None);
+    s.set_available("a@x", true, None).unwrap();
     assert!(all(&s)[0].available);
+}
+
+#[test]
+fn quota_and_availability_commit_together_and_report_write_failures() {
+    let store = store();
+    let email = "quota@test";
+    upsert_enabled(&store, &rec(email, "test")).unwrap();
+    let refresh = |remaining| {
+        let info = AccountInfo {
+            remaining_credits: remaining,
+            ..Default::default()
+        };
+        store.update_info_with_availability(
+            email,
+            &info,
+            crate::account::quota_refresh::decide(&info),
+        )
+    };
+    refresh(Some(5.0)).unwrap();
+    store
+        .db
+        .lock()
+        .batch_execute(
+            "CREATE TRIGGER reject_state BEFORE UPDATE OF available, cooldown_until ON accounts
+         BEGIN SELECT RAISE(ABORT, 'state write failed'); END;",
+        )
+        .unwrap();
+    assert!(matches!(refresh(Some(0.0)), Err(GatewayError::Internal(_))));
+    let row = store.preferred_available(email).unwrap();
+    assert_eq!(row.remaining_credits, Some(5.0));
+    assert!(store.mark_unavailable(email, "test").is_err());
+    assert!(store.mark_cooldown(email, i64::MAX, "test").is_err());
+
+    store
+        .db
+        .lock()
+        .batch_execute("DROP TRIGGER reject_state")
+        .unwrap();
+    refresh(Some(0.0)).unwrap();
+    assert!(store.preferred_available(email).is_none());
+    refresh(None).unwrap();
+    let row = store.get(email).unwrap().unwrap();
+    assert!(!row.available);
+    assert_eq!(row.unavailable_reason.as_deref(), Some("额度耗尽"));
+    refresh(Some(1.0)).unwrap();
+    assert!(
+        store
+            .preferred_available(email)
+            .unwrap()
+            .unavailable_reason
+            .is_none()
+    );
+    store.delete(Some(email), None).unwrap();
+    assert!(matches!(refresh(Some(1.0)), Err(GatewayError::NotFound(_))));
 }

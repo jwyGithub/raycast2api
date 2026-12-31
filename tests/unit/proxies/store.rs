@@ -35,7 +35,9 @@ fn imports_disable_rotation_and_settings_survive_reopen() {
         accounts.set_use_status("a@test", "enable").unwrap();
         assert_eq!(accounts.next_available().unwrap().proxy, proxy.id);
         assert!(proxies.delete(&proxy.id).is_err());
-        accounts.mark_unavailable("a@test", "token invalid");
+        accounts
+            .mark_unavailable("a@test", "token invalid")
+            .unwrap();
         accounts.set_use_status("a@test", "disable").unwrap();
         accounts.reinstate("a@test").unwrap();
         assert_eq!(accounts.count_available(), 0);
@@ -83,6 +85,11 @@ fn old_accounts_migrate_as_enabled_and_new_imports_are_disabled() {
 
 #[tokio::test]
 async fn test_uses_selected_proxy_persists_latency_and_rejects_stale_results() {
+    let target = ProbeTarget {
+        url: "http://chat.invalid/chat",
+        exit_url: "http://ip.invalid/json",
+        user_agent: "local-probe-test",
+    };
     let path = std::env::temp_dir().join(format!("r2a-latency-{}.db", new_ulid()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -107,6 +114,11 @@ async fn test_uses_selected_proxy_persists_latency_and_rejects_stale_results() {
                 request
                     .to_ascii_lowercase()
                     .contains("proxy-authorization: basic dxnlcjpwyxnz")
+            );
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("user-agent: local-probe-test")
             );
             if index == 1 {
                 entered_send.take().unwrap().send(()).unwrap();
@@ -137,12 +149,7 @@ async fn test_uses_selected_proxy_persists_latency_and_rejects_stale_results() {
         }
     });
     let latency = store
-        .test_url(
-            &proxy.id,
-            Duration::from_secs(1),
-            "http://chat.invalid/chat",
-            "http://ip.invalid/json",
-        )
+        .test_url(&proxy.id, Duration::from_secs(1), target)
         .await
         .unwrap()
         .probe
@@ -155,12 +162,7 @@ async fn test_uses_selected_proxy_persists_latency_and_rejects_stale_results() {
     let id = proxy.id.clone();
     let testing = tokio::spawn(async move {
         task_store
-            .test_url(
-                &id,
-                Duration::from_secs(1),
-                "http://chat.invalid/chat",
-                "http://ip.invalid/json",
-            )
+            .test_url(&id, Duration::from_secs(1), target)
             .await
     });
     entered_receive.await.unwrap();
@@ -170,12 +172,7 @@ async fn test_uses_selected_proxy_persists_latency_and_rejects_stale_results() {
     assert_eq!(store.get(&proxy.id).unwrap().latency_ms, None);
     assert!(
         store
-            .test_url(
-                &proxy.id,
-                Duration::from_secs(1),
-                "http://chat.invalid/chat",
-                "http://ip.invalid/json"
-            )
+            .test_url(&proxy.id, Duration::from_secs(1), target,)
             .await
             .is_err()
     );
@@ -184,4 +181,41 @@ async fn test_uses_selected_proxy_persists_latency_and_rejects_stale_results() {
     drop(store);
     drop(reopened);
     std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn changing_proxy_address_invalidates_cached_region() {
+    async fn local_proxy(region: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = axum::Router::new()
+            .fallback(move || async move { axum::Json(serde_json::json!({"countryCode":region})) });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (port, server)
+    }
+    let state = crate::server::state::compact_test_state();
+    let (p1, s1) = local_proxy("JP").await;
+    let (p2, s2) = local_proxy("US").await;
+    let row = state.proxies.save(None, input(p1)).unwrap();
+    state
+        .accounts
+        .upsert(&record("region@example.com"))
+        .unwrap();
+    state
+        .proxies
+        .set_account_proxy("region@example.com", &row.id)
+        .unwrap();
+    let account = state.accounts.get("region@example.com").unwrap().unwrap();
+    let client = state.dispatcher.client.for_account(&account).unwrap();
+    let first = client.resolve_region(&state.regions).await.unwrap();
+    assert_eq!(first, crate::geo::country_identity("JP"));
+
+    let new = state.proxies.save(Some(&row.id), input(p2)).unwrap();
+    assert_eq!(new.id, row.id);
+    assert_ne!(new.revision, row.revision);
+    let client = state.dispatcher.client.for_account(&account).unwrap();
+    let second = client.resolve_region(&state.regions).await.unwrap();
+    s1.abort();
+    s2.abort();
+    assert_eq!(second, crate::geo::country_identity("US"));
 }

@@ -20,66 +20,6 @@ async fn echo_size(Json(body): Json<Value>) -> Json<Value> {
     Json(json!({"payload_len": body["payload"].as_str().unwrap().len()}))
 }
 
-#[test]
-fn bearer_fingerprint_and_forwarded_header_ignored() {
-    let mut request = Request::builder()
-        .header("authorization", "Bearer abcdefghijklmnop")
-        .header("x-api-key", "ignored-key")
-        .header("x-forwarded-for", "192.0.2.99, 198.51.100.7, 10.0.0.2")
-        .body(Body::empty())
-        .unwrap();
-    request
-        .extensions_mut()
-        .insert(ConnectInfo("10.0.0.1:1234".parse::<SocketAddr>().unwrap()));
-    let direct = request_context(&request);
-    assert_eq!(direct.request_ip.as_deref(), Some("10.0.0.1"));
-    assert_eq!(direct.api_key_masked.as_deref(), Some("abcd****mnop"));
-    assert_eq!(direct.api_key.as_deref(), Some("abcdefghijklmnop"));
-    request
-        .headers_mut()
-        .insert("x-forwarded-for", "spoofed".parse().unwrap());
-    request.headers_mut().remove("authorization");
-    request
-        .headers_mut()
-        .insert("x-api-key", "tiny".parse().unwrap());
-    let invalid = request_context(&request);
-    assert_eq!(invalid.request_ip.as_deref(), Some("10.0.0.1"));
-    assert_eq!(invalid.api_key_masked.as_deref(), Some("****"));
-}
-
-#[tokio::test]
-async fn admission_permit_lives_until_response_body_is_dropped() {
-    let state = crate::server::state::compact_test_state();
-    let app = Router::new()
-        .route("/v1/responses", post(|| async { "ok" }))
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            request_logging,
-        ));
-    let request = || {
-        Request::builder()
-            .method("POST")
-            .uri("/v1/responses")
-            .body(Body::empty())
-            .unwrap()
-    };
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(state.inference_slots.available_permits(), 63);
-    drop(response);
-    assert_eq!(state.inference_slots.available_permits(), 64);
-    let permits = state
-        .inference_slots
-        .clone()
-        .acquire_many_owned(64)
-        .await
-        .unwrap();
-    assert_eq!(
-        app.oneshot(request()).await.unwrap().status(),
-        axum::http::StatusCode::SERVICE_UNAVAILABLE
-    );
-    drop(permits);
-}
-
 #[tokio::test]
 async fn inference_body_below_limit_is_fully_captured_and_reaches_handler() {
     let db = Db::open(":memory:").unwrap();

@@ -510,6 +510,16 @@ async fn error_envelope_shape() {
     assert_eq!(body["error"]["message"], "bad input");
 }
 
+#[test]
+fn messages_rate_limit_keeps_retry_after() {
+    let response = MessagesOutbound::render_error(GatewayError::RateLimited {
+        retry_after_secs: 17,
+        message: "limited".into(),
+    });
+    assert_eq!(response.status(), 429);
+    assert_eq!(response.headers()["retry-after"], "17");
+}
+
 /// The ordered list of SSE event names in a batch of frames.
 fn events(frames: &[raycast2api::protocol::messages::outbound::SseFrame]) -> Vec<&str> {
     frames.iter().map(|f| f.event).collect()

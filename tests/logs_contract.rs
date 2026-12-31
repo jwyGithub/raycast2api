@@ -8,6 +8,7 @@ use http_body_util::BodyExt;
 use raycast2api::account::store::AccountStore;
 use raycast2api::config::Settings;
 use raycast2api::log::store::RequestLogStore;
+use raycast2api::log::wire::{FilterHit, FilterScope};
 use raycast2api::server::build_router;
 use raycast2api::server::state::AppState;
 use raycast2api::storage::db::Db;
@@ -25,7 +26,10 @@ fn test_vision_store(db: &Db) -> Arc<raycast2api::vision::VisionStore> {
 }
 
 fn app() -> (axum::Router, Arc<RequestLogStore>) {
-    let db = Db::open(":memory:").unwrap();
+    app_with_db(Db::open(":memory:").unwrap())
+}
+
+fn app_with_db(db: Db) -> (axum::Router, Arc<RequestLogStore>) {
     let store = Arc::new(AccountStore::new(db.clone()));
     let statistics = Arc::new(raycast2api::statistics::store::StatisticsStore::new(
         db.clone(),
@@ -94,6 +98,17 @@ async fn request(
 
 async fn get(app: &axum::Router, uri: &str, key: Option<&str>) -> (StatusCode, Value) {
     request(app, Method::GET, uri, None, key).await
+}
+
+#[test]
+fn filter_hit_has_a_public_scope_and_round_trips_log_json() {
+    let value = json!({
+        "id": 7, "name": "redact", "match_mode": "literal", "count": 2,
+        "scopes": { "tool_arguments": 2 }
+    });
+    let hit: FilterHit = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(hit.scopes.get(&FilterScope::ToolArguments), Some(&2));
+    assert_eq!(serde_json::to_value(hit).unwrap(), value);
 }
 
 #[tokio::test]
@@ -216,6 +231,29 @@ async fn detail_unknown_id_is_404() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn detail_reports_database_failure_as_500() {
+    use diesel::connection::SimpleConnection;
+    let db = Db::open(":memory:").unwrap();
+    let (app, log) = app_with_db(db.clone());
+    log.insert_request_without_body("sample", "POST", "/v1/messages");
+    assert!(log.try_detail("sample").unwrap().is_some());
+    db.lock()
+        .batch_execute("ALTER TABLE request_logs RENAME TO request_logs_offline")
+        .unwrap();
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/v1/logs/detail",
+        Some(json!({"request_id": "sample"})),
+        Some("test-key"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["code"], 500);
+    assert_eq!(body["message"], "日志详情查询失败");
 }
 
 #[tokio::test]

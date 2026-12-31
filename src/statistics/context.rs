@@ -91,7 +91,7 @@ pub(crate) struct CallContext {
 }
 
 impl CallContext {
-    pub fn new(
+    pub(crate) fn new(
         request: &CanonicalRequest,
         provider: &str,
         model: &str,

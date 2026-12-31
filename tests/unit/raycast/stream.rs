@@ -1,5 +1,8 @@
 use super::*;
-use crate::{core::message::ToolCall, storage::db::Db};
+use crate::{
+    core::{message::ToolCall, response::FinishReason},
+    storage::db::Db,
+};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -750,8 +753,8 @@ async fn two_web_searches_in_one_stream_keep_their_own_round_trips() {
             json!({"text": "mid"}),
             json!({"notification_type": "tool_calls",
                    "tool_calls": [{"name": "web_search", "id": "toolu_b", "arguments": "{\"queries\": [\"second\"]}"}]}),
-            json!({"references": [{"title": "two", "url": "https://two.example"}], "text": ""}),
             json!({"notification_type": "tool_completed", "content": raw2}),
+            json!({"references": [{"title": "two", "url": "https://two.example"}], "text": "after"}),
             finish(),
         ]),
         log(),
@@ -789,33 +792,93 @@ async fn two_web_searches_in_one_stream_keep_their_own_round_trips() {
         .unwrap();
     assert!(positions[0] < text_pos, "{events:?}");
     assert!(text_pos < positions[1], "{events:?}");
+    assert_eq!(events[positions[1] + 1], text("after"), "{events:?}");
 }
 
-/// references 等不到 tool_completed(流尾冲刷):按已有内容补发,
-/// raw_result 缺失由 outbound 回退路径兜底。
 #[tokio::test]
-async fn web_search_references_without_tool_completed_flush_before_finish() {
+async fn incomplete_search_cannot_consume_the_next_result_and_flushes_before_late_finish() {
     let events: Vec<_> = canonical_events_with_retry(
         response(&[
-            json!({"references": [{"title": "T", "url": "https://example.com"}], "text": ""}),
-            finish(),
+            json!({"references":[{"url":"https://first.example"}]}),
+            json!({"notification_type":"tool_calls","tool_calls":[{"name":"web_search","id":"second","arguments":"{}"}]}),
+            json!({"notification_type":"tool_completed","content":"second result"}),
+            json!({"references":[{"url":"https://second.example"}]}),
+            json!({"references":[{"url":"https://third.example"}]}),
+            json!({"finish_reason":"tool_calls"}),
+            json!({"complete":true}),
+            json!({"usage":{"input_tokens":3,"output_tokens":6}}),
         ]),
         log(),
-        std::time::Duration::from_secs(20),
-        || panic!("complete stream must not be replayed"),
+        std::time::Duration::from_secs(2),
+        || panic!("completed stream"),
     )
     .collect()
     .await;
-    let search_pos = events
-        .iter()
-        .position(|event| matches!(event, CanonicalEvent::WebSearchReferences(s) if !s.references.is_empty()))
-        .expect("flushed before finish");
-    let finish_pos = events
-        .iter()
-        .position(|event| matches!(event, CanonicalEvent::Finish { .. }))
-        .unwrap();
-    assert!(search_pos < finish_pos, "{events:?}");
+    use CanonicalEvent::{Finish, WebSearchReferences as Search};
+    let [
+        Search(first),
+        Search(marker),
+        Search(second),
+        Search(third),
+        Finish { reason, usage },
+    ] = events.as_slice()
+    else {
+        panic!("unexpected order: {events:?}")
+    };
+    assert_eq!(first.references[0].url, "https://first.example");
+    assert!(first.raw_result.is_none());
+    assert!(marker.references.is_empty());
+    assert_eq!(second.call.as_ref().unwrap().id, "second");
+    assert_eq!(second.raw_result.as_deref(), Some("second result"));
+    assert_eq!(third.references[0].url, "https://third.example");
+    assert_eq!(*reason, FinishReason::ToolCalls);
+    assert_eq!((usage.input_tokens, usage.output_tokens), (3, 6));
+}
+
+#[tokio::test]
+async fn error_replaces_pending_finish_after_flushing_references() {
+    let events: Vec<_> = canonical_events_with_retry(
+        response(&[
+            json!({"references":[{"url":"https://first.example"}]}),
+            json!({"finish_reason":"stop"}),
+            json!({"error":{"http_status":429,"message":"limited"},"usage":{"input_tokens":3}}),
+            finish(),
+        ]),
+        log(),
+        std::time::Duration::from_secs(2),
+        || panic!("upstream error"),
+    )
+    .collect()
+    .await;
     assert!(
-        matches!(&events[search_pos], CanonicalEvent::WebSearchReferences(s) if s.raw_result.is_none())
+        matches!(events.as_slice(), [CanonicalEvent::WebSearchReferences(search), CanonicalEvent::Error{status:429,..}] if search.references.len() == 1),
+        "{events:?}"
     );
+}
+
+#[tokio::test]
+async fn incomplete_references_flush_before_finish_or_truncation_without_retry() {
+    for terminal in [Some(finish()), Some(json!({"finish_reason":"stop"})), None] {
+        let mut payloads = vec![json!({"references":[{"url":"https://example.com"}]})];
+        let truncated = terminal.is_none();
+        payloads.extend(terminal);
+        let events: Vec<_> = canonical_events_with_retry(
+            response(&payloads),
+            log(),
+            std::time::Duration::from_secs(2),
+            || panic!("references were delivered"),
+        )
+        .collect()
+        .await;
+        let [CanonicalEvent::WebSearchReferences(search), last] = events.as_slice() else {
+            panic!("unexpected order: {events:?}");
+        };
+        assert_eq!(search.references.len(), 1);
+        assert!(search.raw_result.is_none());
+        if truncated {
+            assert_eq!(*last, premature_error());
+        } else {
+            assert!(matches!(last, CanonicalEvent::Finish { .. }));
+        }
+    }
 }

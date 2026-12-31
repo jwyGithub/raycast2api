@@ -24,7 +24,9 @@ fn expired_trial_is_removed_even_without_pro_credits() {
         trial_days_left: Some(0),
         ..Default::default()
     };
-    apply_decision(&store, "trial@test", &info);
+    store
+        .update_info_with_availability("trial@test", &info, decide(&info))
+        .unwrap();
     assert!(!store.get("trial@test").unwrap().unwrap().available);
 }
 
@@ -50,16 +52,16 @@ fn refresh_errors_only_remove_explicitly_rejected_accounts() {
         (429, "Too many requests", false),
         (503, "Service unavailable", false),
     ] {
-        store.set_available("refresh@x", true, None);
-        let err = record_refresh_error(
+        store.set_available("refresh@x", true, None).unwrap();
+        record_refresh_error(
             &store,
             "refresh@x",
-            GatewayError::Upstream {
+            &GatewayError::Upstream {
                 status,
                 message: message.into(),
             },
-        );
-        assert!(matches!(err, GatewayError::Upstream { status: s, .. } if s == status));
+        )
+        .unwrap();
         let row = store.get("refresh@x").unwrap().unwrap();
         assert_eq!(row.available, !unavailable, "{status}: {message}");
         if unavailable {
@@ -74,15 +76,19 @@ fn refresh_errors_only_remove_explicitly_rejected_accounts() {
     record_refresh_error(
         &store,
         "refresh@x",
-        GatewayError::Internal("network error".into()),
-    );
+        &GatewayError::Internal("network error".into()),
+    )
+    .unwrap();
     assert!(store.get("refresh@x").unwrap().unwrap().available);
-    store.mark_unavailable("refresh@x", "existing reason");
+    store
+        .mark_unavailable("refresh@x", "existing reason")
+        .unwrap();
     record_refresh_error(
         &store,
         "refresh@x",
-        GatewayError::Internal("network error".into()),
-    );
+        &GatewayError::Internal("network error".into()),
+    )
+    .unwrap();
     assert!(!store.get("refresh@x").unwrap().unwrap().available);
 }
 

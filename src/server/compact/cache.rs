@@ -27,13 +27,13 @@ pub(super) fn redis_cache_key(redis: &RedisKv, kind: &str, hash: &[u8; 32]) -> S
 
 /// Identifies the exact input whose token count arrives at stream completion.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct UsageKey {
+pub(in crate::server) struct UsageKey {
     pub(super) prefix_hash: [u8; 32],
     pub(super) covered_messages: usize,
 }
 
 impl UsageKey {
-    pub(crate) fn new(request: &CanonicalRequest) -> Self {
+    pub(in crate::server) fn new(request: &CanonicalRequest) -> Self {
         let hashes = prompt_prefix_hashes(request);
         let total = request.messages.len();
         // Never assign a full measurement to a shorter cacheable prefix.
@@ -52,12 +52,12 @@ pub(super) struct CachedUsage {
 
 /// Bounded input-token measurements; stores hashes rather than conversation text.
 #[derive(Default)]
-pub struct UsageCache {
+pub(super) struct UsageCache {
     pub(super) entries: Mutex<VecDeque<CachedUsage>>,
 }
 
 impl UsageCache {
-    pub(crate) async fn record(&self, key: UsageKey, input_tokens: u32) {
+    pub(super) async fn record(&self, key: UsageKey, input_tokens: u32) {
         // Missing upstream usage is parsed as zero and cannot calibrate a prefix.
         if input_tokens == 0 || key.covered_messages == 0 {
             return;
@@ -91,7 +91,7 @@ impl UsageCache {
     }
 
     #[cfg(test)]
-    pub(crate) async fn estimate_tokens(&self, request: &CanonicalRequest) -> Option<u64> {
+    pub(super) async fn estimate_tokens(&self, request: &CanonicalRequest) -> Option<u64> {
         self.lookup(&prompt_prefix_hashes(request))
             .await
             .map(|entry| tokens_with_suffix(request, entry))
@@ -114,7 +114,10 @@ pub struct CompactCache {
 
 impl CompactCache {
     #[cfg(test)]
-    pub(crate) async fn estimate_tokens(&self, request: &CanonicalRequest) -> Option<u64> {
+    pub(in crate::server) async fn estimate_tokens(
+        &self,
+        request: &CanonicalRequest,
+    ) -> Option<u64> {
         self.usage.estimate_tokens(request).await
     }
 
@@ -163,7 +166,7 @@ impl CompactCache {
         }
     }
 
-    pub(crate) async fn record_usage(&self, key: UsageKey, input_tokens: u32) {
+    pub(in crate::server) async fn record_usage(&self, key: UsageKey, input_tokens: u32) {
         if input_tokens == 0 || key.covered_messages == 0 {
             return;
         }
@@ -172,7 +175,10 @@ impl CompactCache {
             .await;
     }
 
-    pub(crate) async fn estimate_input_tokens(&self, request: &CanonicalRequest) -> Option<u64> {
+    pub(in crate::server) async fn estimate_input_tokens(
+        &self,
+        request: &CanonicalRequest,
+    ) -> Option<u64> {
         let hashes = prompt_prefix_hashes(request);
         let local = self.usage.lookup(&hashes).await;
         let start = local.map_or(1, |(covered, _)| covered + 1);
@@ -303,7 +309,7 @@ pub(super) struct CachedSummary {
 
 /// Per-model-id summary cache shared across requests.
 #[derive(Default)]
-pub struct SummaryCache {
+pub(super) struct SummaryCache {
     pub(super) entries: Mutex<HashMap<String, Vec<CachedSummary>>>,
 }
 

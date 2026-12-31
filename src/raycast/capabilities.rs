@@ -44,7 +44,7 @@ pub fn model_supports_image_generation(model: &RaycastRawModel) -> bool {
 /// neither — every Gemini and the older Claude models in the 2026-12-24
 /// catalog — get no `mid_conversation` field at all, and BYOK `node-extension`
 /// models never do, whatever their abilities say.
-pub fn model_mid_conversation(
+pub(super) fn model_mid_conversation(
     model: &RaycastRawModel,
 ) -> Option<super::wire::RaycastMidConversation> {
     use super::wire::RaycastMidConversation;

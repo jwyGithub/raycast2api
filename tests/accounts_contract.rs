@@ -285,12 +285,14 @@ async fn delete_supports_status_and_requires_email_status_match() {
             .upsert(&serde_json::from_value(account_body(email, token)).unwrap())
             .unwrap();
     }
-    store.mark_cooldown(
-        "cooldown@x",
-        raycast2api::util::unix_secs() as i64 + 600,
-        "test",
-    );
-    store.mark_unavailable("unavailable@x", "test");
+    store
+        .mark_cooldown(
+            "cooldown@x",
+            raycast2api::util::unix_secs() as i64 + 600,
+            "test",
+        )
+        .unwrap();
+    store.mark_unavailable("unavailable@x", "test").unwrap();
 
     let (status, _) = call(
         &app,

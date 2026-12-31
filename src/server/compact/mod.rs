@@ -1,4 +1,6 @@
-//! Server-side **auto compact** for long conversations.
+//! Responses history compaction and shared input token estimates.
+//! The private `plan` module decides which turns to summarize and rebuilds the
+//! history. `cache` holds usage and summaries behind [`CompactCache`].
 //!
 //! Ported from the Codex harness's local compaction path
 //! (`codex-rs/core/src/compact.rs` + `prompts/templates/compact`). Codex
@@ -33,8 +35,8 @@ mod constants;
 mod plan;
 
 pub use cache::CompactCache;
-pub(crate) use cache::UsageKey;
-pub(crate) use plan::{
+pub(super) use cache::UsageKey;
+pub(super) use plan::{
     Compaction, apply, clamp_input_usage, estimate_request_tokens, plan, summarize_messages,
     wire_token_ceiling,
 };

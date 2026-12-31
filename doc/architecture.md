@@ -1,218 +1,98 @@
-# raycast2api 架构与流程图
+# raycast2api 架构与请求流程
 
-> 2026-11-12：本文保留总体设计；当前实现、修复清单与验证范围以 [项目架构与优化记录](./architecture-optimization-2026-11-12.md) 为准。
-
-> 目标:作为**协议转换中间层**,把 Claude Code(Anthropic 协议)与 Codex / OpenAI 兼容客户端(OpenAI 协议)的标准请求,转换为 Raycast AI 后端所需的参数;再把 Raycast 的响应按**请求来源路径**反向转换回 Anthropic 或 OpenAI 协议。
->
-> ✅ **Raycast AI 后端协议已抓包确认**,详见 [`raycast-backend-protocol.md`](./raycast-backend-protocol.md)。核心事实:后端接口为 `POST https://backend.raycast.com/api/v1/ai/chat_completions`,**始终以 SSE 流式返回**(请求体无 `stream` 字段);"非流式"由网关聚合流后一次性返回。
-
----
+本文对应 2026-12-31 的工作树。按请求排查问题时，先从下表找到处理器，再沿请求和响应两个方向定位。重构前的问题、变更依据和测试结果见[架构评审与修复记录](./architecture-review-2026-12-31.md)。
 
 ## 1. 支持的入口路径
 
-| 路径 | 协议族 | 典型客户端 | 说明 |
-| --- | --- | --- | --- |
-| `POST /v1/messages` | Anthropic 标准 | Claude Code | Anthropic Messages API |
-| `POST /v1/responses` | OpenAI 标准 | Codex | OpenAI Responses API |
-| `POST /v1/chat/completions` | OpenAI 兼容 | 各类 OpenAI 兼容客户端 | OpenAI Chat Completions API |
+[路由入口](../src/server/mod.rs) 将[推理接口](../src/server/handlers/inference/mod.rs)与[管理接口](../src/server/handlers/management/mod.rs)挂到 `/v1`。协议由路由决定。推理接口接受全局 API Key 或获准的托管 Key。
 
-三种路径均需同时支持 **流式(SSE)** 与 **非流式** 响应。协议判定**以路径为准**(而非请求头/字段探测)。
+| 方法与路径 | 处理器 | 主要行为 |
+|---|---|---|
+| `POST /v1/chat/completions` | [chat.rs](../src/server/handlers/inference/chat.rs) | Chat Completions 的 JSON 或 SSE |
+| `POST /v1/messages` | [messages.rs](../src/server/handlers/inference/messages.rs) | Anthropic Messages 的 JSON 或 SSE |
+| `POST /v1/responses` | [responses.rs](../src/server/handlers/inference/responses.rs) | Responses 的 JSON 或 SSE，支持显式压缩与长历史自动压缩 |
+| `POST /v1/messages/count_tokens` | [messages.rs](../src/server/handlers/inference/messages.rs) | 用历史用量和请求大小在本地估算输入量，无需发起生成 |
+| `GET /v1/models` | [models.rs](../src/server/handlers/inference/models.rs) | 查询模型目录，按托管 Key 的权限筛选 |
+| `POST /v1/images/generations` | [images.rs](../src/server/handlers/inference/images.rs) | 校验模型和权限，收集生成结果，以 JSON 返回 Base64 图片 |
 
-HTTP 入口按职责分为 `server/handlers/inference/`（三种推理协议与模型列表）和 `server/handlers/management/`（控制台登录、账号、日志与统计）。各目录的 `mod.rs` 组装本组路由，`server/mod.rs` 统一挂载与配置中间件；登录在 API-key 鉴权层外单独注册，健康探针与兜底处理保留在公共位置。
-
----
+管理路由接受控制台会话或全局 API Key。`/v1/images/workbench/generations` 属于管理路由，和 Images 共用[生图执行](../src/server/image_generation.rs)，由[工作台处理器](../src/server/handlers/management/imagegen.rs)发送进度与图片事件。`/v1/login`、`/v1/session` 和 `/v1/logout` 单独挂载。`/health` 和 `/ready` 允许匿名探测，控制台静态资源由 [page.rs](../src/server/page.rs) 提供。
 
 ## 2. 总体架构
 
-```mermaid
-flowchart TB
-    subgraph Clients["客户端"]
-        CC["Claude Code<br/>(Anthropic 协议)"]
-        CX["Codex<br/>(OpenAI Responses)"]
-        OAI["OpenAI 兼容客户端"]
-    end
+项目只有一个 Cargo 包。[二进制入口](../src/main.rs) 调用 [app](../src/app/mod.rs)，先校验配置、绑定端口，再创建数据库连接和共享状态。启动恢复会把上次遗留的未完成统计标为中断。后台任务负责清理日志和刷新额度。服务退出时停止后台任务，等待已提交的日志写完。
 
-    subgraph GW["raycast2api 网关"]
-        direction TB
-        subgraph Router["① 入口路由层"]
-            R1["POST /v1/messages"]
-            R2["POST /v1/responses"]
-            R3["POST /v1/chat/completions"]
-        end
-
-        subgraph InAdapt["② 请求适配层 (inbound)"]
-            IA1["Anthropic → 内部模型"]
-            IA2["Responses → 内部模型"]
-            IA3["ChatCompletions → 内部模型"]
-        end
-
-        IR["③ 统一内部请求模型<br/>(Canonical Request)<br/>携带 protocol 标签 + stream 标志"]
-
-        RB["④ Raycast 请求构造器<br/>内部模型 → Raycast chat_completions 参数"]
-
-        RESP["⑦ Raycast 响应解析器<br/>Raycast SSE 流 → 内部模型"]
-
-        IResp["⑥ 统一内部响应模型<br/>(Canonical Response)"]
-
-        subgraph OutAdapt["⑤ 响应适配层 (outbound)"]
-            OA1["内部模型 → Anthropic"]
-            OA2["内部模型 → Responses"]
-            OA3["内部模型 → ChatCompletions"]
-        end
-    end
-
-    subgraph Backend["后端"]
-        RAY["Raycast AI 后端<br/>backend.raycast.com/api/v1/ai/chat_completions<br/>(始终 SSE 流式)"]
-    end
-
-    CC --> R1
-    CX --> R2
-    OAI --> R3
-
-    R1 --> IA1
-    R2 --> IA2
-    R3 --> IA3
-
-    IA1 --> IR
-    IA2 --> IR
-    IA3 --> IR
-
-    IR --> RB
-    RB -->|"HTTP 请求"| RAY
-
-    RAY -->|"响应 / SSE 流"| RESP
-    RESP --> IResp
-    IResp --> OutAdapt
-
-    OA1 -->|"按来源=/v1/messages"| CC
-    OA2 -->|"按来源=/v1/responses"| CX
-    OA3 -->|"按来源=/v1/chat/completions"| OAI
-
-    classDef backend fill:#d1ecf1,stroke:#0c5460,color:#0c5460;
-    class RB,RESP,RAY backend;
-```
-
-**核心设计:统一内部模型(Canonical Model)**
-- 三种入口协议先各自转成同一个 `Canonical Request`,后端只需对接一种内部表示。
-- 内部请求上携带 `protocol`(来源路径)与 `stream` 标志,响应阶段据此选择正确的 outbound 适配器,保证"从哪条路径进来,就按哪条路径的协议出去"。
-- 新增/替换后端(如 Raycast 协议变更)只影响 ④ 与 ⑦,不触碰入口与出口适配。
-
----
-
-## 3. 请求方向转换流程(inbound)
+[库入口](../src/lib.rs) 组织 HTTP、业务服务和存储模块。下图的箭头表示请求如何执行。图中的编号沿用协议模块注释，便于对照调用位置。
 
 ```mermaid
 flowchart TB
-    START(["收到 HTTP 请求"]) --> ROUTE{"按路径路由"}
-
-    ROUTE -->|"/v1/messages"| P1["解析 Anthropic 请求体<br/>model / messages / system<br/>max_tokens / stream / tools"]
-    ROUTE -->|"/v1/responses"| P2["解析 Responses 请求体<br/>model / input / instructions<br/>stream / tools"]
-    ROUTE -->|"/v1/chat/completions"| P3["解析 ChatCompletions 请求体<br/>model / messages<br/>stream / tools"]
-
-    P1 --> N["归一化到 Canonical Request"]
-    P2 --> N
-    P3 --> N
-
-    N --> NDETAIL["统一字段:<br/>- messages[] (role/content)<br/>- system 提示<br/>- 生成参数 (max_tokens/temperature…)<br/>- tools / tool_choice<br/>- protocol 标签<br/>- stream 标志"]
-
-    NDETAIL --> MAP["模型名映射<br/>客户端模型名 → Raycast model + provider<br/>(think 需求 → 选 -reasoning 模型 + 补 reasoning_effort)"]
-    MAP --> BUILD["构造 Raycast chat_completions 请求体<br/>content 包成 {text};生成 message_id/thread_id/buffer_id<br/>tool_calls / tool 结果结构转换"]
-    BUILD --> SEND(["POST backend.raycast.com/api/v1/ai/chat_completions"])
-
-    classDef backend fill:#d1ecf1,stroke:#0c5460,color:#0c5460;
-    class BUILD backend;
+    HTTP["① 路由与鉴权"] --> Context["请求上下文与日志采集"]
+    Context --> Chat["② 对话协议解析"]
+    Chat --> Request["③ CanonicalRequest"]
+    Request --> Pipeline["模型解析、准入与按需压缩"]
+    Pipeline --> Builder["④ Raycast 对话请求构造"]
+    Builder --> Dispatch["账号调度与附件处理"]
+    Dispatch --> Client["上游客户端"]
+    Context --> Images["Images 与管理工作台"]
+    Images --> Generate["生图执行与图片转存"]
+    Generate --> Client
+    Context --> Models["模型查询"]
+    Models --> Catalog["模型目录与刷新"]
+    Context --> Count["本地输入量估算"]
+    Count --> Cache["历史用量缓存"]
+    Context --> Admin["其他管理操作"]
+    Admin --> Stores["各业务模块的存储与服务"]
 ```
 
-**要点**
-- 三种协议的消息结构差异在归一化阶段抹平(如 Anthropic 的 `system` 顶层字段、Responses 的 `instructions` / `input`、ChatCompletions 的 `messages[0].role=="system"`)。
-- Raycast 的 `messages[].content` **必须**是对象 `{text}`;思考历史作为独立 assistant 消息用 `<think>...</think>` 承载。
-- 模型名映射表把客户端模型名映射到 Raycast `model` + `provider`(anthropic/openai);需要思考时选带 `-reasoning` 后缀的模型并补 `reasoning_effort`。
-- 工具调用回程需做结构转换:SSE 里是扁平 `{name,arguments,id}`,写回请求 `messages[].tool_calls` 时是嵌套 `{id,type:"function",function:{name,arguments}}`。
-- 字段细节以 [`raycast-backend-protocol.md`](./raycast-backend-protocol.md) 为准。
+## 3. 请求方向转换流程
 
----
+1. [鉴权](../src/server/middleware/auth.rs) 区分推理和管理请求，并将托管 Key 身份交给后续处理。[请求上下文](../src/server/middleware/request_context.rs) 为三个对话接口和 Images 申请全局并发名额。工作台复用请求 ID 和统计上下文，不占推理接口的全局名额。[日志采集](../src/server/middleware/request_logging.rs) 在上下文建立后读取入站正文，本地计数只记录耗时。
+2. [协议适配器](../src/protocol/mod.rs) 统一 Messages 的 `system`、Responses 的 `instructions` 和 `input`、Chat Completions 的 `messages` 等输入。对话请求保留来源协议、是否流式、消息、工具和生成参数，见 [CanonicalRequest](../src/core/request.rs)。
+3. [推理流程](../src/server/pipeline.rs) 固定内容过滤快照，经 [AppState](../src/server/state.rs) 解析别名和目标模型，再检查托管 Key 的权限、额度与并发。[模型目录](../src/model/catalog.rs) 管理本地缓存、刷新锁、失败退避和 Redis 副本。刷新得到空列表时保留上一份可用目录。
+4. Responses 在需要时通过 [plan.rs](../src/server/compact/plan.rs) 选择历史截断点、生成摘要并重建请求。[cache.rs](../src/server/compact/cache.rs) 复用匹配前缀的用量和摘要。摘要标记归 [core](../src/core/constants.rs) 管理，压缩与[会话标题](../src/raycast/title.rs)都能识别回放的摘要。
+5. [请求构造器](../src/raycast/builder.rs) 根据模型能力转换消息、工具调用与工具结果。[调度器](../src/account/dispatcher.rs) 选择账号和出口，调用[附件处理](../src/account/dispatcher/attachments.rs)，负责换号和重试。对话可跳过上传失败的图片，生图参考图失败会返回错误。
 
-## 4. 响应方向转换流程(outbound)
+## 4. 响应方向转换流程
+
+对话上游返回 SSE。客户端的 `stream` 决定网关如何交付结果。下图描述普通对话的正常结束路径。
 
 ```mermaid
-flowchart TB
-    RECV(["收到 Raycast SSE 流"]) --> STREAM{"客户端要 stream?"}
-
-    STREAM -->|"否 (非流式客户端)"| NS1["消费整条 SSE 直到 event: complete<br/>拼接 reasoning/text、归并 tool_calls、汇总 usage"]
-    NS1 --> NS2["组装 Canonical Response<br/>(完整文本 + 工具调用 + usage)"]
-    NS2 --> NSSW{"按 protocol 来源"}
-    NSSW -->|"messages"| NSA["序列化为 Anthropic Message 对象"]
-    NSSW -->|"responses"| NSB["序列化为 Responses 对象"]
-    NSSW -->|"chat/completions"| NSC["序列化为 ChatCompletion 对象"]
-    NSA --> NSEND(["返回 JSON"])
-    NSB --> NSEND
-    NSC --> NSEND
-
-    STREAM -->|"是 (流式客户端)"| S1["逐事件读取 Raycast SSE<br/>reasoning / text / tool_calls / finish_reason / complete"]
-    S1 --> S2["解析增量:思考 delta / 文本 delta / 工具调用 / 结束"]
-    S2 --> SSW{"按 protocol 来源"}
-    SSW -->|"messages"| SA["发 Anthropic SSE 事件<br/>message_start / content_block_delta<br/>/ message_delta / message_stop"]
-    SSW -->|"responses"| SB["发 Responses SSE 事件<br/>response.created / .output_text.delta<br/>/ .completed"]
-    SSW -->|"chat/completions"| SC["发 ChatCompletions SSE chunk<br/>choices[].delta / [DONE]"]
-    SA --> SEND2(["按客户端协议持续推送"])
-    SB --> SEND2
-    SC --> SEND2
-
-    classDef backend fill:#d1ecf1,stroke:#0c5460,color:#0c5460;
-    class NS1,S1 backend;
+flowchart LR
+    Up["上游 SSE"] --> Decode["⑦ 分帧、解析与事件排序"]
+    Decode --> Events["⑥ CanonicalEvent"]
+    Events -->|流式| Encoder["⑤ 协议流编码器"]
+    Events -->|非流式| Aggregate["⑥ CanonicalResponse"]
+    Aggregate --> Render["⑤ 协议 JSON 渲染"]
+    Encoder --> SSE["客户端 SSE"]
+    Render --> JSON["客户端 JSON"]
 ```
 
-**要点**
-- 后端**永远流式**,所以 NS1/S1 都在消费同一种 Raycast SSE;区别只是"是否为客户端聚合"。
-- 非流式客户端:消费完整条 SSE(直到 `event: complete`)→ 组装内部响应 → 一次性序列化为目标协议 JSON。
-- 流式客户端:把 Raycast 的增量事件实时翻译成目标协议的 SSE 事件序列。三种协议的 SSE **事件命名与结构差异较大**,由各自 outbound 适配器负责:
-  - **Anthropic**:`message_start` → 多个 `content_block_start/delta/stop`(思考走 `thinking_delta`,正文走 `text_delta`) → `message_delta` → `message_stop`
-  - **OpenAI Responses**:`response.created` → `response.output_text.delta` → `response.completed`(事件名带类型)
-  - **OpenAI ChatCompletions**:连续 `data: {chunk}`,以 `data: [DONE]` 结束
-- **provider 无关**:Raycast 出站 SSE 无论 anthropic/openai 都用 `reasoning`+`text` 字段,出站适配器只按**客户端来源协议**分支,不按 provider 分支。
-- Raycast 的 `input_tokens` 包含缓存读取和写入。Messages 将总输入拆成普通输入 `input_tokens`、缓存读取 `cache_read_input_tokens` 和缓存写入 `cache_creation_input_tokens`，三者相加等于总输入。OpenAI 协议保持输入总量，缓存命中在详情中单列。
-- Messages 的 JSON 响应与 SSE 结束前的 `message_delta` 使用相同的 `usage`。Raycast 在推理结束时才提供用量，因此 `message_start` 先返回零值。流式客户端应读取 `message_delta.usage` 作为最终用量。
-- [缓存写入量的推算](./raycast-backend-protocol.md#34-usage-字段)只影响 Messages 的用量展示。上下文压缩仍使用总输入，托管 API Key 仍按上游原始费用结算。
-- `finish_reason`（`stop` 或 `tool_calls`）按各协议字段名映射。
+[stream.rs](../src/raycast/stream.rs) 处理上游读流、超时、重试和结束。[stream/state.rs](../src/raycast/stream/state.rs) 只保留单次尝试的搜索结果、引用与结束状态。结束原因先到时可继续接收迟到的用量。搜索请求按顺序关联，交错执行多个搜索仍需可靠的调用 ID。
 
----
+| 客户端 | 流式交付 | 非流式交付 |
+|---|---|---|
+| [Chat Completions](../src/protocol/chat_completions/outbound.rs) | `choices[].delta`，最后发送 `[DONE]` | `choices[].message` |
+| [Messages](../src/protocol/messages/outbound.rs) | `message_start`、内容块、`message_delta`、`message_stop` | 消息内容块与 `stop_reason` |
+| [Responses](../src/protocol/responses/outbound.rs) | [流编码器](../src/protocol/responses/outbound/stream.rs) 管理输出项、序号和终帧。可在压缩前发送 `response.created` | 直接构造响应对象，压缩结果与流式终帧复用同一结构 |
 
-## 5. 组件职责一览
+- **用量**　Messages 在 `message_start` 先给出零值，最终以 `message_delta.usage` 为准。普通输入、缓存读取和缓存写入相加得到总输入。OpenAI 协议保留输入总量。[缓存写入量推算](./raycast-backend-protocol.md#34-usage-字段)只影响展示，压缩使用总输入，Key 按上游费用结算。
+- **错误**　[GatewayError](../src/error/mod.rs) 统一状态映射和重试提示。[Messages 错误渲染](../src/protocol/messages/error.rs) 处理该协议的错误体。响应开始后，流编码器按各自协议发送错误事件。
+- **结束和取消**　全局名额与托管 Key 名额跟随响应体，在读完或丢弃时归还。[调用尝试](../src/statistics/attempt.rs) 追踪完成、失败或取消。诊断日志的写入与费用结算分开处理。
 
-| 编号 | 组件 | 职责 | 是否依赖 Raycast 协议 |
-| --- | --- | --- | --- |
-| ① | 入口路由层 | 按路径分发,校验鉴权/请求体 | 否 |
-| ② | 请求适配层 | 三协议请求体 → 内部模型 | 否 |
-| ③ | 内部请求模型 | 统一表示 + 来源标签 | 否 |
-| ④ | Raycast 请求构造器 | 内部模型 → Raycast chat_completions 请求体 | **是**(见协议文档) |
-| ⑤ | 响应适配层 | 内部模型 → 三协议(流/非流) | 否 |
-| ⑥ | 内部响应模型 | 统一表示增量/完整响应 | 否 |
-| ⑦ | Raycast 响应解析器 | Raycast SSE 流 → 内部模型 | **是**(见协议文档) |
-| A1 | 账号存储 (`account/store`) | accounts 表 CRUD、轮询选号、可用性/冷却/额度字段 | 否 |
-| A2 | 额度刷新 (`account/quota_refresh`) | 定时/手动拉 /me + /ai/credits + trial_status,决策可用性 | 是 |
-| A3 | token 换新 (`account/token_renewal`) | 401 自动换新(rotation 原子落盘)、`invalid_grant` 判死 | 是(见协议文档 §6) |
-| A4 | 账号 API (`server/handlers/management/accounts`) | 列表/单账号(live)/upsert/删除/恢复/手动刷新 | 否 |
+## 5. 模块职责与公开边界
 
-> 依赖方向:`A2/A3 → A1`,`A4 → A2/A3/A1`；`account/dispatcher` 在聊天或模型查询的 401 分支调用 `A3`。
-> `RaycastClient::for_account` 从账号记录选择直连或单个代理；只有账号勾选回退时才允许代理失败后直连。
-> 自动 token 刷新先重新读取该账号记录，再按其出口设置请求，不使用全局代理配置。
+| 边界 | 维护约定 |
+|---|---|
+| 库调用方 | 二进制的 [app/state.rs](../src/app/state.rs) 和 `tests/*.rs` 集成测试都从库外导入接口。保留 `config` 的兼容导出、账号额度决策、代理请求与探测结果、`server::compact::SUMMARY_PREFIX` 以及 Responses 的 `StreamEncoder` 和 `SseFrame` 路径。 |
+| HTTP 层内部 | [推理路由分类](../src/server/handlers/inference/mod.rs)、推理流程和压缩计划限于 `server`。管理接口与推理接口共享模型列表转换，代理管理的请求体和处理器只供该路由组使用。 |
+| 跨模块业务 | `key` 与 `filter` 是库内模块。[日志类型](../src/log/wire.rs) 公开 `FilterHit` 和 `FilterScope`，调用方可读取命中次数与位置，无需接触规则存储或执行过程。 |
+| 单元测试 | `tests/unit/` 和部分 `tests/support/` 文件通过 `#[cfg(test)]` 挂到受测模块。集成测试依赖的 `geo::test_region` 保持公开，库内生图夹具只在测试构建中可见。 |
 
----
+[账号存储](../src/account/store.rs) 负责账号状态，额度刷新和凭据续期分别由 [quota_refresh.rs](../src/account/quota_refresh.rs) 和 [token_renewal.rs](../src/account/token_renewal.rs) 执行。[代理](../src/proxies/mod.rs) 管理客户端和出口配置，[探测](../src/proxies/probe.rs) 与[存储](../src/proxies/store.rs)分开。[地区缓存](../src/geo/mod.rs) 在配置版本变化时失效。上游客户端仍使用账号记录，模型解析仍使用上游模型类型，改动这些类型时需同步核对调用方。
 
-## 6. 抓包已确认 & 仍待补全
+[存储基础设施](../src/storage/mod.rs) 提供 SQLite 连接、表声明与 Redis 连接。各业务模块负责建表、查询与事务。[图片存储](../src/vision/store.rs) 在 SQLite 中保存元数据，文件按内容去重，默认位于账号数据库旁的 `vision/`。配置控制台密码时启动需要 Redis。模型目录、用量和摘要缓存可使用本地副本。
 
-抓包(`charles/think_tools.har`)已确认的 Raycast AI 后端细节,详见 [`raycast-backend-protocol.md`](./raycast-backend-protocol.md):
+## 6. 变更验证与参考
 
-1. ✅ **请求**:`POST https://backend.raycast.com/api/v1/ai/chat_completions`;鉴权 `Authorization: Bearer rca_<token>` + `x-raycast-*` 签名头;请求体字段(`model`/`provider`/`messages`(`content` 为 `{text}`)/`tools`/`tool_choice`/`reasoning_effort`/`system_instructions` 等)。
-2. ✅ **响应**:**始终 SSE**(无 `stream` 开关);事件为 `reasoning`/`text` 增量、`tool_calls` 终结、`finish_reason`+`usage` 收尾、`event: complete` 终止。
-3. ✅ **think vs 非 think**:think 模型名带 `-reasoning` + 有 `reasoning_effort`,响应含 `reasoning` 增量与 `thought_signature`。
-
-4. ✅ **TLS 指纹**:客户端为 .NET 10 壳 + 内嵌 Node 26.13.1(OpenSSL 3.5.9 + undici),对话请求 ClientHello 为 Node 默认栈(JA3 hash `d67b094811e5145139d7cea5f014309f`,JA4 `t13d5212h1_b262b3658495_8e6e362c5eac`);实测快照与复查方法见 [`raycast-tls-fingerprint-2026-11-22.md`](./raycast-tls-fingerprint-2026-11-22.md)。目前无证据表明后端校验 TLS 指纹,网关 rustls 栈保持现状。
-
-仍待补全:
-
-- ⏳ **签名算法** `x-raycast-signature-v2` 的计算方式(预期复用用户 token + deviceid)。
-- ⏳ **完整模型清单**及各自 `provider`/是否支持 think(需抓模型列表接口)。
-- ⏳ **错误响应结构**(本包无失败样本)。
-
-> ④/⑦ 现已有明确实现依据;入口与出口协议适配层(①②③⑤⑥)与后端协议解耦,后端若变更只影响 ④/⑦。
+- 调整公开路径时，同时编译二进制和集成测试。库开启 `unreachable_pub` 与 `unnameable_types` 检查。用 `cargo clippy --locked --all-targets -- -D warnings` 检查目标，再用严格 Rustdoc 分别生成公开文档和含私有项的文档。
+- 修改推理路由时，同步检查路径、方法、鉴权、日志与响应格式。对应测试见 [Key 权限](../tests/unit/key/store.rs)、[会话边界](../tests/dashboard_contract.rs)和[请求生命周期](../tests/unit/server/middleware/request_context.rs)。完整验证命令见[评审记录](./architecture-review-2026-12-31.md#实施顺序与基线验证)。
+- 运行与协议细节见 [Redis 会话与缓存](./redis.md)、[统计与结算](./statistics.md)、[上游协议记录](./raycast-backend-protocol.md)和[对话时序示例](./sequence-diagrams.md)。早期设计取舍见 [2026-11-12 优化记录](./architecture-optimization-2026-11-12.md)。

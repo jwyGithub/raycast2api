@@ -21,6 +21,7 @@ async fn statistics_record_each_network_channel_and_pending_header_cancellation(
     client.http = reqwest::Client::builder().no_proxy().build().unwrap();
     client.account_route = AccountRoute::Proxy(AccountProxy {
         id: "unreachable".into(),
+        revision: "v1".into(),
         fallback_direct: true,
         http: reqwest::Client::builder()
             .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
@@ -184,6 +185,7 @@ async fn account_proxy_fallback_handles_network_failure_without_replaying_http_e
     let proxy = |http: reqwest::Client, fallback_direct| {
         AccountRoute::Proxy(AccountProxy {
             id: "selected-proxy".into(),
+            revision: "v1".into(),
             fallback_direct,
             chat_http: http.clone(),
             http,

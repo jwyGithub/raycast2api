@@ -15,16 +15,7 @@ use crate::account::wire::AccountInfo;
 use crate::error::GatewayError;
 use crate::raycast::client::RaycastClient;
 
-/// 刷新后一个账号的可用性决策。
-#[derive(Debug, Clone, PartialEq)]
-pub enum AvailabilityDecision {
-    /// 摘除,携带原因(额度耗尽)。
-    MarkUnavailable(&'static str),
-    /// 恢复可用(查询成功即证明 token 有效,且有余额)。
-    MarkAvailable,
-    /// 额度未知,不动当前状态。
-    Keep,
-}
+pub use super::AvailabilityDecision;
 
 /// 纯决策:剩余额度 <= 0 摘除;> 0 恢复;未知保持。
 ///
@@ -99,80 +90,46 @@ async fn refresh_account(
     client: &RaycastClient,
     account: &AccountRow,
 ) -> Result<(), GatewayError> {
-    let selected = client.for_account(account)?;
-    let client = &selected;
-    match fetch_info(client, &account.access_token).await {
-        Ok(Some(info)) => {
-            store.update_info(&account.email, &info)?;
-            apply_decision(store, &account.email, &info);
-            Ok(())
-        }
-        // 401:token 失效 —— 有 refresh_token 就自动换新重试一次,
-        // 换新失败(invalid_grant/网络)才摘号。
-        Ok(None) => {
-            match crate::account::token_renewal::auto_renew(store, client, account).await {
-                Ok(token) => {
-                    // 新 token 生效:重查一次额度信息,走同一套决策。
-                    match fetch_info(client, &token).await {
-                        Ok(Some(info)) => {
-                            store.update_info(&account.email, &info)?;
-                            apply_decision(store, &account.email, &info);
-                            crate::trace_info!(
-                                "quota",
-                                "account refresh: {} auto-renewed (available={})",
-                                account.email,
-                                store
-                                    .get(&account.email)
-                                    .ok()
-                                    .flatten()
-                                    .map(|r| r.available)
-                                    .unwrap_or(false)
-                            );
-                            Ok(())
-                        }
-                        Ok(None) => {
-                            store.mark_unavailable(&account.email, "token 自动刷新后仍失效 (401)");
-                            Err(GatewayError::TokenInvalid {
-                                message: "token 自动刷新后仍失效 (401)".into(),
-                            })
-                        }
-                        Err(err) => Err(record_refresh_error(store, &account.email, err)),
-                    }
-                }
-                Err(err @ GatewayError::TokenInvalid { .. }) => {
-                    store.mark_unavailable(&account.email, "token 失效，无法续期");
-                    Err(err)
-                }
-                Err(err) => Err(err),
+    let client = client.for_account(account)?;
+    let email = &account.email;
+    let mut result = fetch_info(&client, &account.access_token).await;
+    if matches!(result, Ok(None)) {
+        let token = match super::token_renewal::auto_renew(store, &client, account).await {
+            Ok(token) => token,
+            Err(err @ GatewayError::TokenInvalid { .. }) => {
+                store.mark_unavailable(email, "token 失效，无法续期")?;
+                return Err(err);
             }
+            Err(err) => return Err(err),
+        };
+        result = fetch_info(&client, &token).await;
+    }
+    match result {
+        Ok(Some(info)) => store.update_info_with_availability(email, &info, decide(&info)),
+        Ok(None) => {
+            let reason = "token 自动刷新后仍失效 (401)";
+            store.mark_unavailable(email, reason)?;
+            Err(GatewayError::TokenInvalid {
+                message: reason.into(),
+            })
         }
-        Err(err) => Err(record_refresh_error(store, &account.email, err)),
+        Err(err) => {
+            record_refresh_error(store, email, &err)?;
+            Err(err)
+        }
     }
 }
 
 /// 明确的风控/订阅拒绝必须摘号;网络和其他上游错误保留原状态。
-pub(crate) fn record_refresh_error(
+pub(super) fn record_refresh_error(
     store: &AccountStore,
     email: &str,
-    err: GatewayError,
-) -> GatewayError {
+    err: &GatewayError,
+) -> Result<(), GatewayError> {
     if err.is_account_dead() {
-        store.mark_unavailable(email, &format!("账号不可用 ({err})"));
+        store.mark_unavailable(email, &format!("账号不可用 ({err})"))?;
     }
-    err
-}
-
-/// 把一次刷新的决策落库(所有刷新路径共用,保证判定规则唯一)。
-fn apply_decision(store: &Arc<AccountStore>, email: &str, info: &AccountInfo) {
-    match decide(info) {
-        AvailabilityDecision::MarkUnavailable(reason) => {
-            store.mark_unavailable(email, reason);
-        }
-        AvailabilityDecision::MarkAvailable => {
-            store.set_available(email, true, None);
-        }
-        AvailabilityDecision::Keep => {}
-    }
+    Ok(())
 }
 
 /// 拉一个账号的 me + credits(非 Pro 号再查 trial_status)。

@@ -30,14 +30,13 @@ pub(crate) fn is_first_turn(request: &RaycastChatRequest) -> bool {
         })
 }
 
-/// 网关/codex 压缩摘要回放识别:摘要以固定前缀开头(`compact::SUMMARY_PREFIX`,
-/// 服务端 rebuild 与客户端 compaction 回放共用该前缀约定)。
+/// 回放的摘要也会使用 user 角色，不能将它当成首轮提问。
 fn is_compaction_summary(message: &RaycastMessage) -> bool {
     message.role == "user"
         && message
             .content
             .text
-            .starts_with(crate::server::compact::SUMMARY_PREFIX)
+            .starts_with(crate::core::SUMMARY_PREFIX)
 }
 
 /// 提取标题要用的用户消息纯文本(标题请求只带这一条)。

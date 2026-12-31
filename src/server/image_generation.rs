@@ -275,7 +275,7 @@ pub(super) fn generate(
                                 Err(error @ GatewayError::TokenInvalid { .. }) => {
                                     state
                                         .dispatcher
-                                        .retire_account(&account.email, "token 失效，无法续期");
+                                        .retire_account(&account.email, "token 失效，无法续期")?;
                                     last_error = error;
                                     continue 'accounts;
                                 }
@@ -291,11 +291,11 @@ pub(super) fn generate(
                             if matches!(error, GatewayError::TokenInvalid { .. }) {
                                 state
                                     .dispatcher
-                                    .retire_account(&account.email, "token 失效，无法续期");
+                                    .retire_account(&account.email, "token 失效，无法续期")?;
                             } else if error.is_account_dead() {
                                 state
                                     .dispatcher
-                                    .retire_account(&account.email, &format!("账号不可用 ({error})"));
+                                    .retire_account(&account.email, &format!("账号不可用 ({error})"))?;
                             }
                             last_error = error;
                             continue 'accounts;

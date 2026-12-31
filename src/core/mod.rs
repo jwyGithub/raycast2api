@@ -1,13 +1,8 @@
-//! Components ③ & ⑥ — the **canonical (internal) model**.
+//! Canonical conversation requests, responses and stream events.
 //!
-//! This is the protocol- *and* provider-agnostic heart of the gateway. Inbound
-//! adapters normalize into [`CanonicalRequest`]; the Raycast layer builds from
-//! it and parses upstream events back into [`CanonicalEvent`] /
-//! [`CanonicalResponse`]; outbound adapters serialize those into the caller's
-//! protocol.
-//!
-//! It depends on neither the client protocols nor Raycast, so both sides can
-//! change independently as long as they meet in the middle here.
+//! Inbound adapters normalize requests into [`CanonicalRequest`]. The request
+//! also carries a private filter snapshot shared across retries and compaction.
+//! Outbound adapters render [`CanonicalEvent`] or an aggregated [`CanonicalResponse`].
 
 pub mod attachment;
 mod constants;
@@ -21,6 +16,7 @@ pub mod response;
 pub mod tools;
 pub mod usage;
 
+pub(crate) use constants::SUMMARY_PREFIX;
 pub use event::CanonicalEvent;
 pub use message::{Attachment, Message, Role, Thinking, ToolCall};
 pub use protocol::Protocol;
